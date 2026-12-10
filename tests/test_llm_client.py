@@ -1,10 +1,13 @@
-"""模型客户端测试：用 httpx.MockTransport 模拟网关，不发真实请求。
+"""模型客户端测试：用 httpx.MockTransport 和本地真 socket 模拟网关异常，不发外网请求。
 
 流式样例照着学校网关（vLLM）的真实返回格式写：思考在 delta.reasoning，
 工具参数分多块到达，最后一个 chunk 只带 usage。
 """
 
 import json
+import socket
+import threading
+import time
 
 import httpx
 import pytest
@@ -12,6 +15,7 @@ import pytest
 from margin import worker
 from margin.assembly import build_llm
 from margin.llm import LLMTimeout, OpenAICompatibleClient
+from margin.llm import client as llm_client
 from margin.settings import Settings
 
 TOOLS = [{"type": "function", "function": {"name": "search_docs", "parameters": {}}}]
@@ -87,7 +91,7 @@ def test_stream_that_runs_past_total_timeout_is_aborted():
                               headers={"content-type": "text/event-stream"})
 
     client = make_client(handler)
-    client.total_timeout = -1  # 截止时间设在过去：收到第一块时就已超时
+    client.total_timeout = -1  # 截止时间设在过去：开始前即超时
 
     with pytest.raises(LLMTimeout):
         client.chat(MESSAGES, TOOLS, 512, "auto", on_delta=lambda *d: None)
@@ -137,3 +141,205 @@ def test_worker_keeps_one_client_per_replica(monkeypatch):
         assert worker._llm.cache_info().currsize == 3
     finally:
         worker._llm.cache_clear()
+
+
+def _clear_proxies(monkeypatch) -> None:
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+                 "http_proxy", "https_proxy", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def _drain_http_headers(conn: socket.socket) -> None:
+    conn.settimeout(2.0)
+    buf = b""
+    while b"\r\n\r\n" not in buf:
+        piece = conn.recv(4096)
+        if not piece:
+            break
+        buf += piece
+
+
+def test_slow_headers_abort_at_total_timeout(monkeypatch):
+    """网关连上后迟迟不回响应头：到 total_timeout 准时抛 LLMTimeout，不会干等 60 秒单步读超时。"""
+    _clear_proxies(monkeypatch)
+    stop = threading.Event()
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    port = listener.getsockname()[1]
+
+    def serve() -> None:
+        try:
+            conn, _ = listener.accept()
+            with conn:
+                _drain_http_headers(conn)
+                stop.wait(1.0)
+        finally:
+            listener.close()
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    client = OpenAICompatibleClient(f"http://127.0.0.1:{port}/v1", "DeepSeek", total_timeout=0.25)
+    try:
+        t0 = time.monotonic()
+        with pytest.raises(LLMTimeout):
+            client.complete(MESSAGES, 128)
+        assert 0.2 <= time.monotonic() - t0 < 1.0
+    finally:
+        stop.set()
+        client.close()
+        thread.join(timeout=2.0)
+
+
+def test_newline_free_body_trickle_aborts_at_deadline_and_pool_recovers(monkeypatch):
+    """网关立刻回 200 头，随后每 50ms 吐几个字节但永不发换行符（旧 iter_lines 会一直攒着卡死）：
+    确认客户端确实已进入响应体读取并收到多块滴水后在 total_timeout 准时掐断；
+    且超时关闭半截连接后，同一个连接池的下一次正常请求（含跨包汉字与跨包 CRLF/裸 CR）照常成功。"""
+    _clear_proxies(monkeypatch)
+    stop = threading.Event()
+    trickled = threading.Event()
+    chunks_sent = 0
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(2)
+    port = listener.getsockname()[1]
+
+    def serve() -> None:
+        nonlocal chunks_sent
+        try:
+            conn1, _ = listener.accept()
+            with conn1:
+                conn1.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                _drain_http_headers(conn1)
+                conn1.sendall(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+                    b"Transfer-Encoding: chunked\r\n\r\n"
+                )
+                for _ in range(20):
+                    try:
+                        conn1.sendall(b"4\r\ndata\r\n")
+                        chunks_sent += 1
+                        if chunks_sent >= 3:
+                            trickled.set()
+                    except OSError:
+                        break
+                    if stop.wait(0.05):
+                        break
+
+            conn2, _ = listener.accept()
+            with conn2:
+                conn2.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                _drain_http_headers(conn2)
+                c1 = json.dumps(delta(reasoning="宁德"), ensure_ascii=False).encode()
+                c2 = json.dumps(delta(reasoning="时代"), ensure_ascii=False).encode()
+                # 第一条用 CRLF（稍后按 2 字节拆包会把 \r 和 \n 拆进两包），第二条用裸 \r
+                payload = b"data: " + c1 + b"\r\n\r\ndata: " + c2 + b"\rdata: [DONE]\r"
+                head = (
+                    f"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+                    f"Content-Length: {len(payload)}\r\n\r\n"
+                ).encode()
+                conn2.sendall(head)
+                for i in range(0, len(payload), 2):
+                    conn2.sendall(payload[i : i + 2])
+                    time.sleep(0.002)
+        finally:
+            listener.close()
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    client = OpenAICompatibleClient(f"http://127.0.0.1:{port}/v1", "DeepSeek", total_timeout=0.35)
+    try:
+        t0 = time.monotonic()
+        with pytest.raises(LLMTimeout):
+            client.chat(MESSAGES, TOOLS, 128, "auto", on_delta=lambda *_: None)
+        assert 0.3 <= time.monotonic() - t0 < 1.0
+        assert trickled.is_set() and chunks_sent >= 3
+
+        client.total_timeout = 3.0
+        deltas = []
+        resp = client.chat(MESSAGES, TOOLS, 128, "auto", on_delta=lambda *d: deltas.append(d))
+        assert resp.reasoning == "宁德时代"
+        assert deltas == [("reasoning", "宁德"), ("reasoning", "时代")]
+    finally:
+        stop.set()
+        client.close()
+        thread.join(timeout=2.0)
+
+
+def test_slow_dns_and_multi_address_connect_share_total_deadline(monkeypatch):
+    """域名解析卡住、或者一个域名解析出多个连不上的地址时，共享同一个 total_timeout，
+    不会每个候选地址各等一遍超时，也不会在解析超时后继续发起连接。"""
+    _clear_proxies(monkeypatch)
+    connect_calls = 0
+
+    def slow_getaddrinfo(host, port, family=0, type=0, *args):
+        time.sleep(0.6)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port))]
+
+    orig_socket = socket.socket
+
+    class CountingSocket(orig_socket):
+        def connect(self, address):
+            nonlocal connect_calls
+            connect_calls += 1
+            return super().connect(address)
+
+    monkeypatch.setattr(socket, "getaddrinfo", slow_getaddrinfo)
+    monkeypatch.setattr(socket, "socket", CountingSocket)
+    client = OpenAICompatibleClient("http://slow.invalid/v1", "DeepSeek", total_timeout=0.2)
+    try:
+        t0 = time.monotonic()
+        with pytest.raises(LLMTimeout):
+            client.complete(MESSAGES, 64)
+        assert 0.18 <= time.monotonic() - t0 < 0.8
+        assert connect_calls == 0
+    finally:
+        client.close()
+
+
+def test_step_read_timeout_before_total_deadline_keeps_httpx_exception(monkeypatch):
+    """单步读超时（早于总截止时间）仍保留 httpx.ReadTimeout，不被误判成总时长 LLMTimeout。"""
+    _clear_proxies(monkeypatch)
+    monkeypatch.setattr(llm_client, "READ_TIMEOUT", 0.15)
+    stop = threading.Event()
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    port = listener.getsockname()[1]
+
+    def serve() -> None:
+        try:
+            conn, _ = listener.accept()
+            with conn:
+                _drain_http_headers(conn)
+                stop.wait(1.0)
+        finally:
+            listener.close()
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    client = OpenAICompatibleClient(f"http://127.0.0.1:{port}/v1", "DeepSeek", total_timeout=3.0)
+    try:
+        with pytest.raises(httpx.ReadTimeout):
+            client.chat(MESSAGES, TOOLS, 128, "auto", on_delta=lambda *_: None)
+    finally:
+        stop.set()
+        client.close()
+        thread.join(timeout=2.0)
+
+
+def test_proxy_mounts_also_receive_deadline_backend(monkeypatch):
+    """配置了 HTTP_PROXY / HTTPS_PROXY 时，代理连接池同样装上 _DeadlineBackend。"""
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:17890")
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:17890")
+    client = OpenAICompatibleClient("https://gateway.example/v1", "DeepSeek")
+    try:
+        transports = [
+            t for t in [client.http._transport, *client.http._mounts.values()]
+            if isinstance(t, httpx.HTTPTransport)
+        ]
+        assert len(transports) >= 3
+        assert all(isinstance(t._pool._network_backend, llm_client._DeadlineBackend)
+                   for t in transports)
+    finally:
+        client.close()

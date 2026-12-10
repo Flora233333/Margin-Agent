@@ -13,7 +13,7 @@ from __future__ import annotations
 from functools import cache
 from pathlib import Path
 
-from pydantic import SecretStr
+from pydantic import PositiveInt, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -64,6 +64,12 @@ class Settings(BaseSettings):
     # 最多尝试 login_max_attempts 次
     login_max_attempts: int = 10
     login_window_seconds: int = 600
+
+    # ---- 资源治理（M3b）----
+    # 同一个模型在所有 worker 合计最多同时发起几个调用（学校网关到 4 个就 429，默认 3）。
+    # 某个模型要单独设上限时写 JSON，例如 MARGIN_MODEL_CONCURRENCY_OVERRIDES={"C2": 6}
+    model_max_concurrency: PositiveInt = 3
+    model_concurrency_overrides: dict[str, PositiveInt] = {}
 
 
 @cache

@@ -15,23 +15,37 @@ DeepSeek 官方 API、vLLM 部署的自训模型、LM Studio 都实现了同一�
     流式（传 on_delta）：服务端用 SSE 一小块一小块地推，每来一块思考 / 正文就回调一次，
     前端因此能“逐字”显示思考过程；工具调用的参数也是分块来的，在这里拼完整再返回。
 
-超时（D18）：模型网关偶尔会“挂住”不返回，没有超时的话 worker 会一直等下去。
+超时（D18、M3b-1）：模型网关偶尔会“挂住”不返回，或者慢吞吞滴水输出。
     连接     10 秒连不上就放弃
-    等数据   60 秒收不到任何数据就放弃（流式时对首块和块间都生效）
-    总时长   180 秒（实测单轮最长 120 秒，留了余量）；流式时每收到一块检查一次
-    httpx 的读超时只有一个值，区分不了“首块”和“块间”，所以块间也是 60 秒，而不是方案里的 30 秒；
-    更细的卡死判定由 M4 的监督者负责。
+    单步读   流式时 60 秒收不到任何数据就放弃
+    总时长   180 秒硬截止（实测单轮最长 120 秒，留了余量），且必须早于 Redis 并发名额的 210 秒寿命
+    为什么不能只靠 httpx.Timeout + response.iter_lines()：
+        1. httpcore 每次底层 recv / send 前都会把 socket 超时重设成固定的单步值（60 秒），
+           只要对端每 50 秒收发 1 个字节，单次操作永远不超时；
+        2. 域名解析和多地址依次试连默认不共享同一个倒计时；
+        3. 如果吐出的字节里一直没有换行符，iter_lines() 会在内部一直攒着不往下交，
+           外层 for 循环里的截止时间检查根本执行不到。
+    所以这里给底层 httpcore 换上 _DeadlineBackend：域名解析、多地址建连、TLS 握手、每次 send / recv
+    都按当前这次调用的剩余总时长实时裁剪超时，并改用 iter_bytes() 增量切行——
+    不管卡在哪个阶段，到 180 秒准时掐断关闭连接。
 """
 
 from __future__ import annotations
 
 import json
+import socket
+import ssl
+import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
+from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import Any, Protocol, TypeVar
 
+import httpcore
 import httpx
+from httpcore._backends.sync import TLSinTLSStream
+from httpcore._utils import is_socket_readable
 
 # 流式回调：on_delta(kind, text)，kind 是 "reasoning"（思考）或 "content"（正文）
 OnDelta = Callable[[str, str], None]
@@ -39,6 +53,13 @@ OnDelta = Callable[[str, str], None]
 CONNECT_TIMEOUT = 10
 READ_TIMEOUT = 60
 TOTAL_TIMEOUT = 180
+
+T = TypeVar("T")
+
+# 当前线程这次模型调用的 (截止时刻 monotonic, 配置的总时长秒数)。
+# 放在 ContextVar 而不是绑在连接上：keep-alive 连接会被不同线程、不同次调用复用
+# （例如 worker 里主线程和理解题目的后台线程共用同一个 Client），每次调用只受自己那 180 秒约束。
+_call_deadline: ContextVar[tuple[float, float] | None] = ContextVar("_call_deadline", default=None)
 
 
 class LLMTimeout(Exception):
@@ -66,6 +87,346 @@ class ChatModel(Protocol):
                  on_delta: OnDelta | None = None) -> LLMResponse: ...
 
 
+def _check_deadline(deadline: float, total_timeout: float) -> None:
+    if time.monotonic() >= deadline:
+        raise LLMTimeout(f"模型调用超过 {total_timeout} 秒")
+
+
+def _run_with_deadline(timeout: float | None, fn: Callable[[float | None], T]) -> T:
+    """在单次网络操作前把超时裁剪到“距离总截止时间的剩余秒数”。
+
+    一旦这次操作因超时抛错：
+        - 是被总截止压短导致超时的（clamped 或当前已过 deadline）-> 转成 LLMTimeout；
+        - 离总截止还早（如总限 180 秒，建连满 10 秒超时）-> 原样保留 ConnectTimeout / ReadTimeout。
+    """
+    state = _call_deadline.get()
+    if state is None:
+        return fn(timeout)
+    deadline, total_timeout = state
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise LLMTimeout(f"模型调用超过 {total_timeout} 秒")
+    clamped = timeout is None or remaining <= timeout
+    effective = remaining if clamped else timeout
+    try:
+        return fn(effective)
+    except httpcore.TimeoutException as exc:
+        if clamped or time.monotonic() >= deadline:
+            raise LLMTimeout(f"模型调用超过 {total_timeout} 秒") from exc
+        raise
+
+
+class _DeadlineTLSinTLSStream(TLSinTLSStream):
+    """HTTPS 代理之上再走 HTTPS 时，内层每次握手和读写循环同样按总截止时间重算剩余秒数。"""
+
+    def __init__(
+        self,
+        sock: socket.socket,
+        ssl_context: ssl.SSLContext,
+        server_hostname: str | None = None,
+        timeout: float | None = None,
+    ) -> None:
+        self._step_timeout = timeout
+        self._timeout_cls: type[httpcore.TimeoutException] = httpcore.ConnectTimeout
+        super().__init__(sock, ssl_context, server_hostname=server_hostname, timeout=timeout)
+
+    def _perform_io(self, func: Callable[..., Any]) -> Any:
+        while True:
+            errno = None
+            try:
+                ret = func()
+            except (ssl.SSLWantReadError, ssl.SSLWantWriteError) as exc:
+                errno = exc.errno
+            out = self._outgoing.read()
+            if out:
+                view = memoryview(out)
+                while view:
+                    n = _run_with_deadline(
+                        self._step_timeout, lambda t, data=view: self._send_once(data, t)
+                    )
+                    view = view[n:]
+            if errno == ssl.SSL_ERROR_WANT_READ:
+                buf = _run_with_deadline(self._step_timeout, self._recv_once)
+                if buf:
+                    self._incoming.write(buf)
+                else:
+                    self._incoming.write_eof()
+            if errno is None:
+                return ret
+
+    def _send_once(self, data: memoryview, timeout: float | None) -> int:
+        try:
+            self._sock.settimeout(timeout)
+            return self._sock.send(data)
+        except TimeoutError as exc:
+            raise self._timeout_cls from exc
+
+    def _recv_once(self, timeout: float | None) -> bytes:
+        try:
+            self._sock.settimeout(timeout)
+            return self._sock.recv(self.TLS_RECORD_SIZE)
+        except TimeoutError as exc:
+            raise self._timeout_cls from exc
+
+    def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+        self._step_timeout = timeout
+        self._timeout_cls = httpcore.ReadTimeout
+        try:
+            return super().read(max_bytes, timeout=timeout)
+        except OSError as exc:
+            raise httpcore.ReadError from exc
+
+    def write(self, buffer: bytes, timeout: float | None = None) -> None:
+        self._step_timeout = timeout
+        self._timeout_cls = httpcore.WriteTimeout
+        try:
+            super().write(buffer, timeout=timeout)
+        except OSError as exc:
+            raise httpcore.WriteError from exc
+
+
+class _DeadlineStream(httpcore.NetworkStream):
+    """直接包住底层 socket：每次 recv、每次部分 send 和 TLS 握手前都重算总截止剩余时间。"""
+
+    def __init__(self, sock: socket.socket) -> None:
+        self._sock = sock
+
+    def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+        def recv_once(effective: float | None) -> bytes:
+            try:
+                self._sock.settimeout(effective)
+                return self._sock.recv(max_bytes)
+            except TimeoutError as exc:
+                raise httpcore.ReadTimeout from exc
+            except OSError as exc:
+                raise httpcore.ReadError from exc
+
+        return _run_with_deadline(timeout, recv_once)
+
+    def write(self, buffer: bytes, timeout: float | None = None) -> None:
+        if not buffer:
+            return
+        view = memoryview(buffer)
+        while view:
+            def send_once(effective: float | None, data: memoryview = view) -> int:
+                try:
+                    self._sock.settimeout(effective)
+                    return self._sock.send(data)
+                except TimeoutError as exc:
+                    raise httpcore.WriteTimeout from exc
+                except OSError as exc:
+                    raise httpcore.WriteError from exc
+
+            sent = _run_with_deadline(timeout, send_once)
+            view = view[sent:]
+
+    def close(self) -> None:
+        self._sock.close()
+
+    def start_tls(
+        self,
+        ssl_context: ssl.SSLContext,
+        server_hostname: str | None = None,
+        timeout: float | None = None,
+    ) -> httpcore.NetworkStream:
+        # 无论进入握手前已超时、还是握手途中失败，都要关掉底层 TCP 连接，防止泄漏文件描述符
+        try:
+            if isinstance(self._sock, ssl.SSLSocket):
+                try:
+                    return _DeadlineTLSinTLSStream(
+                        self._sock, ssl_context, server_hostname=server_hostname, timeout=timeout
+                    )
+                except TimeoutError as exc:
+                    raise httpcore.ConnectTimeout from exc
+                except OSError as exc:
+                    raise httpcore.ConnectError from exc
+
+            def handshake(effective: float | None) -> ssl.SSLSocket:
+                try:
+                    self._sock.settimeout(effective)
+                    return ssl_context.wrap_socket(self._sock, server_hostname=server_hostname)
+                except TimeoutError as exc:
+                    raise httpcore.ConnectTimeout from exc
+                except OSError as exc:
+                    raise httpcore.ConnectError from exc
+
+            return _DeadlineStream(_run_with_deadline(timeout, handshake))
+        except BaseException:
+            self.close()
+            raise
+
+    def get_extra_info(self, info: str) -> Any:
+        if info == "ssl_object" and isinstance(self._sock, ssl.SSLSocket):
+            return self._sock._sslobj
+        if info == "client_addr":
+            return self._sock.getsockname()
+        if info == "server_addr":
+            return self._sock.getpeername()
+        if info == "socket":
+            return self._sock
+        if info == "is_readable":
+            return is_socket_readable(self._sock)
+        return None
+
+
+def _resolve_addrinfo(host: str, port: int, timeout: float | None) -> list[Any]:
+    """带超时上限的域名解析：getaddrinfo 本身不支持 socket 超时，用守护线程限制等待时长。"""
+    result: list[Any] = []
+    error: list[BaseException] = []
+    done = threading.Event()
+
+    def lookup() -> None:
+        try:
+            result.extend(socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM))
+        except BaseException as exc:
+            error.append(exc)
+        finally:
+            done.set()
+
+    if timeout is None:
+        lookup()
+    else:
+        threading.Thread(target=lookup, daemon=True).start()
+        if not done.wait(timeout):
+            raise httpcore.ConnectTimeout("DNS resolution timed out")
+    if error:
+        if isinstance(error[0], OSError):
+            raise httpcore.ConnectError(str(error[0])) from error[0]
+        raise error[0]
+    if not result:
+        raise httpcore.ConnectError("getaddrinfo returned an empty list")
+    return result
+
+
+class _DeadlineBackend(httpcore.SyncBackend):
+    """域名解析和多个候选地址依次试连共享同一个总截止时间，建连后返回 _DeadlineStream。"""
+
+    def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: Iterable[Any] | None = None,
+    ) -> httpcore.NetworkStream:
+        options = list(socket_options or [])
+        infos = _run_with_deadline(timeout, lambda t: _resolve_addrinfo(host, port, t))
+        last_exc: Exception | None = None
+        for af, socktype, proto, _, sockaddr in infos:
+            sock: socket.socket | None = None
+            try:
+                def connect_one(
+                    effective: float | None,
+                    family: Any = af,
+                    stype: Any = socktype,
+                    protocol: int = proto,
+                    addr: Any = sockaddr,
+                ) -> socket.socket:
+                    s = socket.socket(family, stype, protocol)
+                    try:
+                        for opt in options:
+                            s.setsockopt(*opt)
+                        s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                        if local_address is not None:
+                            s.bind((local_address, 0))
+                        s.settimeout(effective)
+                        s.connect(addr)
+                        return s
+                    except TimeoutError as exc:
+                        s.close()
+                        raise httpcore.ConnectTimeout from exc
+                    except OSError as exc:
+                        s.close()
+                        raise httpcore.ConnectError from exc
+                    except BaseException:
+                        s.close()
+                        raise
+
+                sock = _run_with_deadline(timeout, connect_one)
+                return _DeadlineStream(sock)
+            except (httpcore.ConnectError, httpcore.ConnectTimeout) as exc:
+                last_exc = exc
+        assert last_exc is not None
+        raise last_exc
+
+    def connect_unix_socket(
+        self,
+        path: str,
+        timeout: float | None = None,
+        socket_options: Iterable[Any] | None = None,
+    ) -> httpcore.NetworkStream:
+        options = list(socket_options or [])
+
+        def connect_uds(effective: float | None) -> socket.socket:
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)  # type: ignore[attr-defined]
+            try:
+                for opt in options:
+                    s.setsockopt(*opt)
+                s.settimeout(effective)
+                s.connect(path)
+                return s
+            except TimeoutError as exc:
+                s.close()
+                raise httpcore.ConnectTimeout from exc
+            except OSError as exc:
+                s.close()
+                raise httpcore.ConnectError from exc
+            except BaseException:
+                s.close()
+                raise
+
+        return _DeadlineStream(_run_with_deadline(timeout, connect_uds))
+
+
+def _install_deadline_backend(client: httpx.Client) -> None:
+    """把 httpx 默认建好的连接池网络后端替换成 _DeadlineBackend。
+
+    不直接给 httpx.Client 传 transport=...：httpx 在显式传入 transport 时会关闭环境变量代理
+    （HTTP_PROXY / HTTPS_PROXY）；让它先按默认流程建好传输层和代理挂载，再换底层 backend，
+    代理和证书配置都原样保留。
+    """
+    backend = _DeadlineBackend()
+    for transport in [client._transport, *client._mounts.values()]:
+        if isinstance(transport, httpx.HTTPTransport):
+            transport._pool._network_backend = backend
+
+
+def _iter_sse_lines(
+    response: httpx.Response, deadline: float, total_timeout: float
+) -> Iterator[str]:
+    """用 iter_bytes 增量切行（支持 LF、CRLF 和裸 CR）：
+    既防无换行慢速滴水卡住 iter_lines，又保证多字节 UTF-8 汉字和 CRLF 跨包时不会拆坏。"""
+    buf = bytearray()
+    pending_cr = False
+    for chunk in response.iter_bytes():
+        _check_deadline(deadline, total_timeout)
+        if not chunk:
+            continue
+        if pending_cr:
+            pending_cr = False
+            if chunk.startswith(b"\n"):
+                chunk = chunk[1:]
+                if not chunk:
+                    continue
+        if chunk.endswith(b"\r"):
+            pending_cr = True
+            # 末尾的 \r 已经是一行的结束；若下一包紧跟 \n，会在上面吃掉，不会多出空行
+            chunk = chunk[:-1] + b"\n"
+        chunk = chunk.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+        if b"\n" not in chunk:
+            buf.extend(chunk)
+            continue
+        buf.extend(chunk)
+        parts = buf.split(b"\n")
+        buf = bytearray(parts.pop())  # 末尾还没遇到换行符的半行留到下一包继续拼
+        for raw_line in parts:
+            _check_deadline(deadline, total_timeout)
+            yield raw_line.decode("utf-8")
+    _check_deadline(deadline, total_timeout)
+    if buf:
+        yield bytes(buf).decode("utf-8")
+
+
 class OpenAICompatibleClient:
     def __init__(self, base_url: str, model: str, api_key: str = "", *,
                  total_timeout: float = TOTAL_TIMEOUT,
@@ -78,9 +439,9 @@ class OpenAICompatibleClient:
         self.http = httpx.Client(
             base_url=base_url,
             headers={"Authorization": f"Bearer {api_key}"} if api_key else {},
-            # 非流式：整条回复生成完才开始返回数据，所以“等数据”的上限就是总时长
             timeout=httpx.Timeout(total_timeout, connect=CONNECT_TIMEOUT),
         )
+        _install_deadline_backend(self.http)
 
     def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]],
              max_tokens: int, tool_choice: str,
@@ -104,12 +465,33 @@ class OpenAICompatibleClient:
         return self._send(body, on_delta)
 
     def _send(self, body: dict[str, Any], on_delta: OnDelta | None) -> LLMResponse:
-        if on_delta is not None:
-            return self._chat_stream(body, on_delta)
+        if self.total_timeout <= 0:
+            raise LLMTimeout(f"模型调用超过 {self.total_timeout} 秒")
+        deadline = time.monotonic() + self.total_timeout
+        token = _call_deadline.set((deadline, self.total_timeout))
+        try:
+            if on_delta is not None:
+                return self._chat_stream(body, on_delta, deadline)
+            return self._chat_once(body, deadline)
+        except httpx.PoolTimeout as exc:
+            if self.total_timeout <= CONNECT_TIMEOUT or time.monotonic() >= deadline:
+                raise LLMTimeout(f"模型调用超过 {self.total_timeout} 秒") from exc
+            raise
+        finally:
+            _call_deadline.reset(token)
 
-        response = self.http.post("/chat/completions", json=body)
-        response.raise_for_status()  # 4xx/5xx 直接抛异常，由上层决定是否重试
-        data = response.json()
+    def _chat_once(self, body: dict[str, Any], deadline: float) -> LLMResponse:
+        """非流式调用：同样走 stream() 按块收响应体，防止服务端慢速滴水拖穿总时长。"""
+        connect = min(CONNECT_TIMEOUT, self.total_timeout)
+        timeout = httpx.Timeout(self.total_timeout, connect=connect, pool=connect)
+        with self.http.stream("POST", "/chat/completions", json=body, timeout=timeout) as response:
+            response.raise_for_status()
+            chunks: list[bytes] = []
+            for chunk in response.iter_bytes():
+                _check_deadline(deadline, self.total_timeout)
+                chunks.append(chunk)
+        _check_deadline(deadline, self.total_timeout)
+        data = json.loads(b"".join(chunks))
         choice = data["choices"][0]
         message = choice["message"]
         return LLMResponse(
@@ -120,7 +502,9 @@ class OpenAICompatibleClient:
             finish_reason=choice.get("finish_reason"),
         )
 
-    def _chat_stream(self, body: dict[str, Any], on_delta: OnDelta) -> LLMResponse:
+    def _chat_stream(
+        self, body: dict[str, Any], on_delta: OnDelta, deadline: float
+    ) -> LLMResponse:
         """SSE 流式调用。每行形如 `data: {chunk}`，最后一行是 `data: [DONE]`。
 
         一个 chunk 的 delta 里可能有：思考片段、正文片段、工具调用片段。
@@ -133,14 +517,13 @@ class OpenAICompatibleClient:
         calls: dict[int, dict[str, Any]] = {}
         usage: dict[str, Any] = {}
         finish_reason = None
-        deadline = time.monotonic() + self.total_timeout
 
-        timeout = httpx.Timeout(READ_TIMEOUT, connect=CONNECT_TIMEOUT)
+        connect = min(CONNECT_TIMEOUT, self.total_timeout)
+        step = min(READ_TIMEOUT, self.total_timeout)
+        timeout = httpx.Timeout(step, connect=connect, pool=connect)
         with self.http.stream("POST", "/chat/completions", json=body, timeout=timeout) as response:
             response.raise_for_status()
-            for line in response.iter_lines():
-                if time.monotonic() > deadline:  # 一直有数据、但总时长超了（例如模型反复输出）
-                    raise LLMTimeout(f"模型调用超过 {self.total_timeout} 秒")
+            for line in _iter_sse_lines(response, deadline, self.total_timeout):
                 if not line.startswith("data:"):
                     continue  # 空行、SSE 注释行（心跳）
                 data = line.removeprefix("data:").strip()
@@ -170,6 +553,7 @@ class OpenAICompatibleClient:
                     call["function"]["name"] += function.get("name") or ""
                     call["function"]["arguments"] += function.get("arguments") or ""
 
+        _check_deadline(deadline, self.total_timeout)
         return LLMResponse(
             content="".join(content) or None,
             reasoning="".join(reasoning) or None,

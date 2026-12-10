@@ -97,11 +97,16 @@ services:
       retries: 20
 
   redis:
-    # M2 起用于实时推送思考片段（不再是任务队列，任务队列在 rabbitmq）
+    # 实时推送思考片段（M2）、登录限流（M3a）、模型并发名额（M3b）。
+    # 开启 AOF 持久化（默认每秒刷盘一次）并挂命名卷：容器正常重启后已占用的模型名额和登录限流记录还在，
+    # 不会一重启就把计数器全清零；宿主机异常掉电最多丢最近约 1 秒的写入，若手工清空数据卷则从零重新计数
     image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "yes"]
     restart: unless-stopped
     ports:
       - "127.0.0.1:6379:6379"
+    volumes:
+      - redisdata:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -162,3 +167,4 @@ services:
 volumes:
   pgdata:
   rabbitmqdata:
+  redisdata:
