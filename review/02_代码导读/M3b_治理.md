@@ -112,3 +112,39 @@
 
 - [client.py](../../src/margin/llm/client.py) 的 `is_retryable_before_output` 与 `saw_done` 检查；
 - [semaphore.py](../../src/margin/semaphore.py) 的 `_call_once` 与 `_call_with_retry` 两层分工（一眼能看清 `finally` 还牌发生在 `stop_event.wait(delay)` 之前）。
+
+### M3b-4：每人每小时 20 次提交配额 + `/auth/me` 配额返回
+
+**改了什么**
+
+- 新增迁移 [migrations/versions/0009_quota_and_dispatch_cursor.py](../../migrations/versions/0009_quota_and_dispatch_cursor.py)，修改 [src/margin/models.py](../../src/margin/models.py)：
+  - `attempts` 表新增 `ix_attempts_created_at` B+ 树索引；
+  - 新建两列小表 `user_dispatch(owner_id PK FK users.id ON DELETE CASCADE, last_sent_at)` 供下一步 `M3b-5` 公平投递记录游标（不改 `users` 表，避免派单事务与用户提交配额锁撞在同一行上）。
+- 修改 [src/margin/settings.py](../../src/margin/settings.py)、[.env.example](../../.env.example)：新增 `hourly_submission_limit`（默认 `20`）。
+- 修改 [src/margin/runs.py](../../src/margin/runs.py)：
+  - 新增 `QuotaExceeded(retry_after)` 与 `count_recent_attempts`；
+  - `create_run` 与 `regenerate` 统一按“先锁 `users` 行（`FOR UPDATE`）→ 先处理不扣配额的前置分支（`create_run` 的幂等键回放、`regenerate` 的 `404` / `409`）→ 取 `clock_timestamp()` 统计近 1 小时 `attempts` → 写入新记录”的顺序执行。
+- 修改 [src/margin/api.py](../../src/margin/api.py)：`Me`（`GET /auth/me` 与 `POST /auth/login`）返回 `{ username, quota_used, quota_limit }`；`QuotaExceeded` 映射为 `HTTP 429` + `Retry-After` 头 + 中文分钟提示。
+- 测试：新增 [tests/test_quota_pg.py](../../tests/test_quota_pg.py)（提交 + 重新生成满额 `429`、满额时幂等重放仍 `202`、执行中重新生成优先 `409`、8 线程并发抢最后 1 个名额不穿限、滑动窗口与调低上限后的 `Retry-After` 计算、以及 500 条历史数据下的 `EXPLAIN` 索引命中测试）。
+
+**为什么**
+
+1. **为什么配额直接查 PG `attempts` 表而不另放 Redis**：每次提交或重新生成本来就要在 PG 事务里插入 `attempts` 行。直接在同一事务里查询，天然与业务落库同生共死——不会出现“Redis 扣了次数但 PG 写库失败白扣额度”或“Redis 重启配额清零”的双写不一致。
+2. **为什么必须先 `SELECT id FROM users ... FOR UPDATE`，且拿到锁后用 `clock_timestamp()` 而不是 `now()`**：PG 默认 `READ COMMITTED` 隔离级别下，两个并发请求不加锁会同时读到 `19` 并双双插入冲到 `21`；锁住当前用户在 `users` 表的行只串行化该用户自己的提交（仅 1～2 毫秒），丝毫不影响其他用户。而 PG 的 `now()` 返回事务开始时刻，若在等行锁上花了时间就会偏早，拿到锁后调 `clock_timestamp()` 才是真实当前时刻。
+
+**一个具体例子**
+
+用户 `alice` 在 `10:05` 到 `10:50` 之间一共提交 + 重新生成了 20 次：
+- `10:55` 她第 21 次提交新题 `k21`：锁住 `users` 行后查出近 1 小时有 20 条记录（最早一条是 `10:05`），抛 `QuotaExceeded(600)`，API 返回 `429`、`Retry-After: 600`、“本小时提交次数已达上限，请 10 分钟后再试”；
+- `10:56` 浏览器网络抖动重发了刚才已经成功的 `k20`：锁住 `users` 行后先命中 `(owner_id, idempotency_key)` 已有记录，直接返回 `202` 和原 `run_id`，不会被 `429` 误拦；
+- `11:06` 她再交 `k21`：`10:05` 那条已滑出 1 小时窗口，近 1 小时剩 19 条，顺利放行。
+
+**怎么验证的**
+
+- `conda run -n margin ruff check src tests scripts` 通过；
+- `conda run -n margin pytest` 与 `conda run -n margin pytest -m integration`（含 `0009` 迁移与 `EXPLAIN` 索引检查）通过。
+
+**建议重点看**
+
+- [runs.py](../../src/margin/runs.py) 的 `_lock_user`、`_check_quota` 以及 `create_run` / `regenerate` 里锁与分支的先后顺序；
+- [0009_quota_and_dispatch_cursor.py](../../migrations/versions/0009_quota_and_dispatch_cursor.py) 注释里“为什么 `user_dispatch` 不加在 `users` 表上”。

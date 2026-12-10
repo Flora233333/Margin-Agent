@@ -38,7 +38,7 @@ from .auth import CurrentUser
 from .db import get_engine
 from .event_hub import NEW_EVENTS, EventHub
 from .ratelimit import SlidingWindowLimiter
-from .runs import IdempotencyConflict, RunBusy, RunNotFound
+from .runs import IdempotencyConflict, QuotaExceeded, RunBusy, RunNotFound
 from .settings import get_settings
 
 SESSION_COOKIE = "margin_session"  # 放 session 令牌的 cookie 名
@@ -173,6 +173,8 @@ class LoginBody(BaseModel):
 
 class Me(BaseModel):
     username: str
+    quota_used: int
+    quota_limit: int
 
 
 class RunAccepted(BaseModel):
@@ -243,7 +245,22 @@ def run_busy(request: Request, exc: RunBusy) -> JSONResponse:
     return JSONResponse({"detail": "这道题还在执行中"}, status_code=409)
 
 
-# ---- 路由 ----
+@app.exception_handler(QuotaExceeded)
+def quota_exceeded(request: Request, exc: QuotaExceeded) -> JSONResponse:
+    minutes = math.ceil(exc.retry_after / 60)
+    return JSONResponse(
+        {"detail": f"本小时提交次数已达上限，请 {minutes} 分钟后再试"},
+        status_code=429,
+        headers={"Retry-After": str(exc.retry_after)},
+    )
+
+
+def _build_me(db: Engine, user_id: int, username: str) -> Me:
+    return Me(
+        username=username,
+        quota_used=runs.count_recent_attempts(db, user_id),
+        quota_limit=get_settings().hourly_submission_limit,
+    )
 # 普通 def 路由：FastAPI 放到线程池里执行，里面可以直接调用同步的数据库代码。
 
 @app.get("/health")
@@ -279,7 +296,7 @@ def login(body: LoginBody, request: Request, db: DB, response: Response,
         raise HTTPException(401, "用户名或密码不对")
     limiter.reset(key)
     set_session_cookie(response, auth.create_session(db, user.id))
-    return Me(username=user.username)
+    return _build_me(db, user.id, user.username)
 
 
 @app.post("/auth/logout", status_code=204)
@@ -294,8 +311,8 @@ def logout(request: Request, response: Response, db: DB) -> None:
 
 
 @app.get("/auth/me")
-def me(user: User) -> Me:
-    return Me(username=user.username)
+def me(db: DB, user: User) -> Me:
+    return _build_me(db, user.id, user.username)
 
 
 @app.post("/runs", status_code=202)
@@ -307,9 +324,18 @@ def create_run(
 
     请求头写作 Idempotency-Key，FastAPI 会把参数名 idempotency_key 自动对应过去。
     """
-    run_id, _ = runs.create_run(db, user.id, idempotency_key, body.question, body.options,
-                                body.answer_format, get_settings().llm_model,
-                                require_citation=body.require_citation)
+    settings = get_settings()
+    run_id, _ = runs.create_run(
+        db,
+        user.id,
+        idempotency_key,
+        body.question,
+        body.options,
+        body.answer_format,
+        settings.llm_model,
+        require_citation=body.require_citation,
+        hourly_limit=settings.hourly_submission_limit,
+    )
     return RunAccepted(run_id=run_id)
 
 
@@ -326,7 +352,10 @@ def get_run(run_id: int, db: DB, user: User) -> RunDetail:
 
 @app.post("/runs/{run_id}/regenerate", status_code=202)
 def regenerate(run_id: int, db: DB, user: User) -> RegenerateAccepted:
-    return RegenerateAccepted(attempt_no=runs.regenerate(db, user.id, run_id))
+    attempt_no = runs.regenerate(
+        db, user.id, run_id, hourly_limit=get_settings().hourly_submission_limit
+    )
+    return RegenerateAccepted(attempt_no=attempt_no)
 
 
 @app.get("/runs/{run_id}/events")

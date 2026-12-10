@@ -6,16 +6,19 @@
 
 from __future__ import annotations
 
+import math
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import Engine, func, select, text, update
-from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from .models import Attempt, Event, Outbox, Run, Step
+from .models import Attempt, Event, Outbox, Run, Step, User
 
 OUTBOX_CHANNEL = "outbox"  # LISTEN / NOTIFY 的频道名：有新的 outbox 待投递
 RUN_EVENTS_CHANNEL = "run_events"  # 频道名：某个 run 有新事件（附带 run_id），见 event_hub.py
+QUOTA_WINDOW = timedelta(hours=1)
+DEFAULT_HOURLY_LIMIT = 20
 
 
 class RunNotFound(Exception):
@@ -28,6 +31,14 @@ class IdempotencyConflict(Exception):
 
 class RunBusy(Exception):
     """这道题还有执行没结束，不能重新生成。"""
+
+
+class QuotaExceeded(Exception):
+    """这个用户最近 1 小时的新建执行次数已达上限；retry_after 是腾出 1 个名额还要等几秒。"""
+
+    def __init__(self, retry_after: int) -> None:
+        super().__init__(f"quota exceeded, retry after {retry_after}s")
+        self.retry_after = retry_after
 
 
 def add_event(session: Session, run_id: int, type_: str, payload: dict[str, Any]) -> int:
@@ -61,15 +72,27 @@ def notify_outbox(session: Session) -> None:
     session.execute(text(f"NOTIFY {OUTBOX_CHANNEL}"))
 
 
-def _enqueue_attempt(session: Session, run_id: int, attempt_no: int, trigger: str,
-                     model: str) -> None:
+def _enqueue_attempt(
+    session: Session,
+    run_id: int,
+    attempt_no: int,
+    trigger: str,
+    model: str,
+    *,
+    created_at: datetime | None = None,
+) -> None:
     """新建一次执行，并在同一个事务里写一条 outbox 记录（“要把它投递给 worker”）。
 
     这就是 Outbox 模式：不在这里直接发 Celery 消息。如果“写库”和“发消息”分两步，
     中间进程崩溃就会出现“任务记下了却永远没人执行”；写进同一个事务，要么都有，要么都没有。
     真正的投递由 dispatcher 读 outbox 表完成。
     """
-    attempt = Attempt(run_id=run_id, attempt_no=attempt_no, trigger=trigger, model=model)
+    values: dict[str, Any] = {
+        "run_id": run_id, "attempt_no": attempt_no, "trigger": trigger, "model": model,
+    }
+    if created_at is not None:
+        values["created_at"] = created_at
+    attempt = Attempt(**values)
     session.add(attempt)
     session.flush()  # 先把 INSERT 发给数据库，拿到自增的 attempt.id（事务还没提交）
     session.add(Outbox(attempt_id=attempt.id))
@@ -79,43 +102,129 @@ def _enqueue_attempt(session: Session, run_id: int, attempt_no: int, trigger: st
               {"attempt_id": attempt.id, "attempt_no": attempt_no, "trigger": trigger})
 
 
-def create_run(engine: Engine, owner_id: int, idempotency_key: str, question: str,
-               options: dict[str, str] | None, answer_format: str | None,
-               model: str, *, require_citation: bool = True) -> tuple[int, bool]:
+def _lock_user(session: Session, owner_id: int) -> None:
+    """锁住当前用户在 users 表的那一行，串行化同一个用户的并发提交。
+
+    为什么要加这把锁：PG 默认的 READ COMMITTED 下，用户在 19/20 时手快同时双击发出两条请求，
+    不加锁的话两条事务会同时数到 19、同时插入，冲破上限变成 21。
+    锁住用户自己的这一行后，第 2 条请求会在门口等第 1 条提交完再数（仅卡自己 1～2 毫秒，不卡别人）；
+    且 create_run 和 regenerate 都按“先锁 users -> 再锁 runs”的固定顺序拿锁，不会死锁。
+    """
+    session.execute(select(User.id).where(User.id == owner_id).with_for_update()).scalar_one()
+
+
+def _check_quota(session: Session, owner_id: int, hourly_limit: int) -> datetime:
+    """检查该用户近 1 小时新建的 attempt 数是否已满，未满返回数据库当前墙钟时刻。
+
+    时间取 clock_timestamp() 而不是 now()：PG 的 now() 返回的是“事务刚开始那一刻”的固定时间；
+    如果刚才在 _lock_user 等了一会儿锁，now() 就偏早了。先单独取出常量再传进 WHERE，
+    PG 才能走 ix_attempts_created_at 的 B+ 树范围索引（直接在 WHERE 里写 clock_timestamp()
+    属于 VOLATILE 表达式，优化器不能拿它做索引区间条件）。统一转 UTC 再加减，不受会话时区影响。
+    """
+    raw_now = session.scalar(select(func.clock_timestamp()))
+    assert raw_now is not None
+    now = raw_now.astimezone(UTC)
+    recent = session.scalars(
+        select(Attempt.created_at)
+        .join(Run, Run.id == Attempt.run_id)
+        .where(Run.owner_id == owner_id, Attempt.created_at > now - QUOTA_WINDOW)
+        .order_by(Attempt.created_at.asc())
+    ).all()
+    if len(recent) >= hourly_limit:
+        # 要等第 (已用 - 上限) 条滑出 1 小时窗口，窗口内才会少于 hourly_limit 条。
+        # 正常满额时 len(recent) == hourly_limit，取的就是最早那条 recent[0]；
+        # 若运行中临时把配置上限调低导致已用 > 上限，这个下标也能算出真正恢复可交的时刻。
+        unlock_at = recent[len(recent) - hourly_limit].astimezone(UTC) + QUOTA_WINDOW
+        wait = max(1, math.ceil((unlock_at - now).total_seconds()))
+        raise QuotaExceeded(wait)
+    return now
+
+
+def count_recent_attempts(engine: Engine, owner_id: int) -> int:
+    """统计这个用户最近 1 小时已用的提交次数（给 /auth/me 和侧栏配额条展示用）。
+
+    这里是独立只读会话、前面没有等锁，now() 就是当前时刻，且在 PG 中是 STABLE，可直接走时间索引。
+    """
+    with Session(engine) as session:
+        return (
+            session.scalar(
+                select(func.count())
+                .select_from(Attempt)
+                .join(Run, Run.id == Attempt.run_id)
+                .where(
+                    Run.owner_id == owner_id,
+                    Attempt.created_at > func.now() - QUOTA_WINDOW,
+                )
+            )
+            or 0
+        )
+
+
+def create_run(
+    engine: Engine,
+    owner_id: int,
+    idempotency_key: str,
+    question: str,
+    options: dict[str, str] | None,
+    answer_format: str | None,
+    model: str,
+    *,
+    require_citation: bool = True,
+    hourly_limit: int = DEFAULT_HOURLY_LIMIT,
+) -> tuple[int, bool]:
     """提交一道题，返回 (run_id, 是否新建)。answer_format 为 None 时由 worker 理解题目后判断。
 
-    幂等：前端每次提交带一个幂等键；网络超时后重试、用户连点两下，用的是同一个键，
-    只会建一个 run。靠的是 runs(owner_id, idempotency_key) 唯一约束 + ON CONFLICT DO NOTHING：
-    两个请求同时到达时，后一个的 INSERT 会等前一个事务结束，然后发现冲突、什么都不插。
+    顺序：先锁用户行 -> 先看是不是同一个幂等键的重试回放（回放不扣配额，满额也照常回原 run_id）
+    -> 确认为新题后再查 1 小时配额 -> 写入 Run、Attempt 和 Outbox。
     """
     with Session(engine) as session, session.begin():
-        run_id = session.execute(
-            insert(Run).values(owner_id=owner_id, idempotency_key=idempotency_key,
-                               question=question, options=options,
-                               answer_format=answer_format, model=model,
-                               require_citation=require_citation)
-            .on_conflict_do_nothing(index_elements=["owner_id", "idempotency_key"])
-            .returning(Run.id)
+        _lock_user(session, owner_id)
+        existing = session.execute(
+            select(Run).where(Run.owner_id == owner_id, Run.idempotency_key == idempotency_key)
         ).scalar_one_or_none()
-        if run_id is None:  # 这个键之前提交过
-            existing = session.execute(
-                select(Run).where(Run.owner_id == owner_id,
-                                  Run.idempotency_key == idempotency_key)
-            ).scalar_one()
-            if (existing.question, existing.options, existing.answer_format,
-                    existing.require_citation) != (
-                    question, options, answer_format, require_citation):
+        if existing is not None:
+            if (
+                existing.question,
+                existing.options,
+                existing.answer_format,
+                existing.require_citation,
+            ) != (question, options, answer_format, require_citation):
                 raise IdempotencyConflict
             return existing.id, False
-        _enqueue_attempt(session, run_id, attempt_no=1, trigger="submit", model=model)
-        return run_id, True
+
+        now = _check_quota(session, owner_id, hourly_limit)
+        run = Run(
+            owner_id=owner_id,
+            idempotency_key=idempotency_key,
+            question=question,
+            options=options,
+            answer_format=answer_format,
+            model=model,
+            require_citation=require_citation,
+            created_at=now,
+        )
+        session.add(run)
+        session.flush()
+        _enqueue_attempt(
+            session, run.id, attempt_no=1, trigger="submit", model=model, created_at=now
+        )
+        return run.id, True
 
 
-def regenerate(engine: Engine, owner_id: int, run_id: int) -> int:
-    """用户点“重新生成”：新建一次执行，从头再跑。旧的执行和步骤都保留。返回新的 attempt_no。"""
+def regenerate(
+    engine: Engine,
+    owner_id: int,
+    run_id: int,
+    *,
+    hourly_limit: int = DEFAULT_HOURLY_LIMIT,
+) -> int:
+    """用户点“重新生成”：新建一次执行，从头再跑（同样计入每小时配额）。返回新的 attempt_no。
+
+    顺序：先锁用户行和 run 行 -> 先判题是否存在（404）及是否在执行中（409）-> 最后查配额（429），
+    这样执行中误点重新生成仍优先提示“这道题还在执行中”，不存在的题也不会泄露配额状态。
+    """
     with Session(engine) as session, session.begin():
-        # FOR UPDATE 锁住这一行 run：两个“重新生成”请求同时到达时排队执行，
-        # 后一个能看到前一个刚建的 pending 执行，从而被拒绝，而不是建出两个
+        _lock_user(session, owner_id)
         run = session.execute(
             select(Run).where(Run.id == run_id, Run.owner_id == owner_id).with_for_update()
         ).scalar_one_or_none()
@@ -127,9 +236,12 @@ def regenerate(engine: Engine, owner_id: int, run_id: int) -> int:
         )
         if active:
             raise RunBusy
+        now = _check_quota(session, owner_id, hourly_limit)
         attempt_no = session.scalar(
             select(func.max(Attempt.attempt_no)).where(Attempt.run_id == run_id)) + 1
-        _enqueue_attempt(session, run_id, attempt_no, trigger="regenerate", model=run.model)
+        _enqueue_attempt(
+            session, run_id, attempt_no, trigger="regenerate", model=run.model, created_at=now
+        )
         return attempt_no
 
 

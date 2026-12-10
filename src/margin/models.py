@@ -4,7 +4,8 @@
     users ─< runs ─< attempts ─< steps
       │         │          └──< outbox
       │         └──< events
-      └──< sessions（登录状态，M3a）
+      ├──< sessions（登录状态，M3a）
+      └─── user_dispatch（最近一次派单时间，M3b）
     block_vectors（向量检索用，和业务表无关）
 
     run      = 用户提交的一道题
@@ -111,6 +112,8 @@ class Attempt(Base):
         # 算空位、找重发要找“已发出、还没被领取”的 attempt（dispatcher.free_slots / resend_lost）：
         # 只收录 pending 的行，正常时只有刚提交的几条，查询不随历史变慢（迁移 0007）
         Index("ix_attempts_pending", "id", postgresql_where=text("status = 'pending'")),
+        # 配额要数“最近 1 小时新建的 attempt”（runs.py）：直接定位到索引末尾，不扫旧账（迁移 0009）
+        Index("ix_attempts_created_at", "created_at"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -185,6 +188,21 @@ class Outbox(Base):
     next_attempt_at: Mapped[datetime] = mapped_column(server_default=func.now())
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     sent_at: Mapped[datetime | None]
+
+
+class UserDispatch(Base):
+    """每个用户最近一次被 dispatcher 派发任务的时间（迁移 0009，M3b-5 公平轮转投递用）。
+
+    单独放一张表而不是加在 users 上：dispatcher 派单时涉及 RabbitMQ 网络确认，不碰 users 表就不会和
+    用户提交新题时的配额行锁互相阻塞。
+    """
+
+    __tablename__ = "user_dispatch"
+
+    owner_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    last_sent_at: Mapped[datetime]
 
 
 class BlockVector(Base):

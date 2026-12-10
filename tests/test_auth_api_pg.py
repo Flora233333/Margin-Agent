@@ -39,13 +39,15 @@ def test_login_sets_httponly_cookie_and_stores_only_its_hash(db, make_client):
     response = login(client, "test_a")
 
     assert response.status_code == 200
-    assert response.json() == {"username": "test_a"}
+    assert response.json() == {"username": "test_a", "quota_used": 0, "quota_limit": 20}
     cookie = response.headers["set-cookie"]
     assert cookie.startswith(f"{SESSION_COOKIE}=")
     assert "HttpOnly" in cookie and "Max-Age=604800" in cookie and "Path=/" in cookie
     token = response.cookies[SESSION_COOKIE]
     assert [r.token_hash for r in session_rows(db)] == [hashlib.sha256(token.encode()).hexdigest()]
-    assert client.get("/auth/me").json() == {"username": "test_a"}
+    assert client.get("/auth/me").json() == {
+        "username": "test_a", "quota_used": 0, "quota_limit": 20,
+    }
 
 
 @pytest.mark.parametrize(("username", "password"), [

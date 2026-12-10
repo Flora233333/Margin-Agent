@@ -70,6 +70,8 @@ class Settings(BaseSettings):
     # 某个模型要单独设上限时写 JSON，例如 MARGIN_MODEL_CONCURRENCY_OVERRIDES={"C2": 6}
     model_max_concurrency: PositiveInt = 3
     model_concurrency_overrides: dict[str, PositiveInt] = {}
+    # 每个用户任意滑动 1 小时内最多新建几次执行（提交新题和点“重新生成”都算，幂等重放不算）
+    hourly_submission_limit: PositiveInt = 20
 
 
 @cache

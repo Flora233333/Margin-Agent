@@ -127,4 +127,4 @@ def test_login_is_refused_when_redis_is_down(db, make_client):
     response = client.post("/auth/login", json=RIGHT)
 
     assert (response.status_code, response.json()) == (503, {"detail": "暂时无法登录，请稍后再试"})
-    assert client.get("/auth/me").json() == {"username": "dev"}
+    assert client.get("/auth/me").json() == {"username": "dev", "quota_used": 0, "quota_limit": 20}
