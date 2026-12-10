@@ -1,14 +1,16 @@
-"""dispatcher 队列状态探测的超时保护单元测试（真本地 TCP socket，不依赖 RabbitMQ 容器）。"""
+"""dispatcher 队列状态探测遇到超时或断连时的处理。"""
 
 from __future__ import annotations
 
 import socket
 import threading
 import time
+from unittest.mock import Mock
 
+from amqp.exceptions import ConnectionForced
 from kombu import Connection
 
-from margin.dispatcher import read_queue_state
+from margin import dispatcher
 
 
 def test_tcp_connected_but_silent_broker_times_out_and_closes_socket():
@@ -33,7 +35,7 @@ def test_tcp_connected_but_silent_broker_times_out_and_closes_socket():
         ready.wait(timeout=1)
 
         start = time.monotonic()
-        state = read_queue_state(f"amqp://guest:guest@127.0.0.1:{port}//", timeout=0.2)
+        state = dispatcher.read_queue_state(f"amqp://guest:guest@127.0.0.1:{port}//", timeout=0.2)
         elapsed = time.monotonic() - start
 
         assert state is None
@@ -89,9 +91,12 @@ def test_post_connect_queue_declare_hang_times_out_and_collects(monkeypatch):
     monkeypatch.setattr(Connection, "default_channel", property(lambda self: FakeChannel()))
     monkeypatch.setattr(Connection, "collect", fake_collect)
 
+    # 如果实际超时失效，由对端结束发送，让 recv 收到 EOF，测试能报错退出。
+    peer_deadline = threading.Timer(2.0, server_sock.shutdown, args=(socket.SHUT_WR,))
+    start = time.monotonic()
+    peer_deadline.start()
     try:
-        start = time.monotonic()
-        state = read_queue_state("amqp://guest:guest@127.0.0.1:5672//", timeout=0.2)
+        state = dispatcher.read_queue_state("amqp://guest:guest@127.0.0.1:5672//", timeout=0.2)
         elapsed = time.monotonic() - start
 
         assert state is None
@@ -104,5 +109,18 @@ def test_post_connect_queue_declare_hang_times_out_and_collects(monkeypatch):
             eof = b""
         assert eof == b""
     finally:
+        peer_deadline.cancel()
+        peer_deadline.join()
         client_sock.close()
         server_sock.close()
+
+
+def test_broker_closes_connection_during_queue_probe(monkeypatch):
+    """broker 在查询途中主动断开时，放弃本轮探测并关闭本地连接。"""
+    conn = Mock(spec=Connection)
+    conn.default_channel.queue_declare.side_effect = ConnectionForced("broker is shutting down")
+    monkeypatch.setattr(dispatcher, "Connection", lambda *args, **kwargs: conn)
+
+    assert dispatcher.read_queue_state("amqp://guest:guest@127.0.0.1:5672//") is None
+    conn.collect.assert_called_once_with()
+    conn.release.assert_not_called()

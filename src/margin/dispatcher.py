@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 
 import psycopg
-from amqp.exceptions import NotFound
+from amqp.exceptions import NotFound, RecoverableConnectionError
 from celery import Celery
 from kombu import Connection
 from kombu.exceptions import OperationalError
@@ -192,8 +192,9 @@ def read_queue_state(broker_url: str, *,
         conn.release()
         closed = True
         return QueueState(ready=0, consumers=0)
-    except (OperationalError, OSError):
-        log.warning("读不到 RabbitMQ 队列状态：这一轮不投递、不判重发")
+    except (OperationalError, OSError, RecoverableConnectionError) as exc:
+        # 建连异常由 Kombu 包装，但查询途中 broker 主动断开时，py-amqp 会直接抛异常。
+        log.warning("读不到 RabbitMQ 队列状态（%s）：这一轮不投递、不判重发", type(exc).__name__)
         return None
     finally:
         if not closed:
@@ -327,17 +328,16 @@ def seconds_until_due(engine: Engine, capacity: int) -> float:
     return max(0.0, min(float(due), TICK_SECONDS))
 
 
-def inspect_once(engine: Engine, broker_url: str, *,
-                 probe_timeout: float = PROBE_TIMEOUT_SECONDS) -> QueueState | None:
+def inspect_once(engine: Engine, broker_url: str) -> QueueState | None:
     """一轮巡检：先在 PG 里回收过期租约，再探测 RabbitMQ 队列状态并按条件重发丢失的消息。
 
-    把 expire_leases 放在队列探测前面：它只查 PG、不依赖队列状态；即使 RabbitMQ 假死导致探测等满
-    probe_timeout 才放弃，过期租约也已经先一步回收完毕，不会被 broker 故障拖延。
+    把 expire_leases 放在队列探测前面：它只查 PG、不依赖队列状态，即使 RabbitMQ 没有回复，
+    过期租约也已经先一步回收完毕。
     """
     expired = lease.expire_leases(engine)
     if expired:
         log.warning("租约过期，判为失败：attempt %s", expired)
-    queue = read_queue_state(broker_url, timeout=probe_timeout)
+    queue = read_queue_state(broker_url)
     resent, failed = resend_lost(engine, queue)
     if resent:
         # M6 接监控：重发次数 > 0 就告警，说明消息中转站出了问题

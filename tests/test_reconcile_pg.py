@@ -1,18 +1,17 @@
-"""重发 resend_lost 的集成测试（真实 PostgreSQL；队列状态作为参数传入，不连 RabbitMQ）。
+"""dispatcher 巡检的集成测试（真实 PostgreSQL，代入队列状态）。
 
 场景都是“消息已发出（outbox 是 sent），attempt 却还是 pending”，区别在于发出多久了、能不能下判断。
 M1.6 起只看时间：发出 1 分钟还没 claim 就重发，间隔 2、4 分钟，3 次后再过 8 分钟判失败（D28）。
 默认不跑；运行：conda run -n margin pytest -m integration
 """
 
-import socket
-import threading
+from unittest.mock import Mock
 
 import pytest
 from sqlalchemy import select, text
 
-from margin import lease, runs
-from margin.dispatcher import QueueState, inspect_once, resend_lost
+from margin import dispatcher, lease, runs
+from margin.dispatcher import QueueState, resend_lost
 from margin.models import Attempt, Outbox
 
 pytestmark = pytest.mark.integration
@@ -105,37 +104,22 @@ def test_gives_up_eight_minutes_after_third_resend_and_allows_regenerate(db):
     assert runs.regenerate(db, OWNER, 1) == 2
 
 
-def test_hung_broker_probe_does_not_block_lease_expiration(db):
-    """RabbitMQ 接通 TCP 后假死不回包：同一轮巡检仍能按时收回 PG 里的过期租约，不被探测卡死。"""
+def test_lease_expired_before_unavailable_broker_is_probed(db, monkeypatch):
+    """探测 RabbitMQ 开始时，PG 里的过期租约已经回收。"""
     submit(db)
     assert lease.claim(db, 1, "worker-a") is not None
     with db.begin() as conn:
         conn.execute(text("UPDATE attempts SET lease_until = now() - interval '10 seconds'"
                           " WHERE id = 1"))
 
-    release = threading.Event()
-    accepted: list[socket.socket] = []
+    def unavailable_broker(_broker_url):
+        with db.connect() as conn:
+            attempt = conn.execute(select(Attempt).where(Attempt.id == 1)).one()
+        assert (attempt.status, attempt.error) == ("failed", "lease_expired")
+        return None
 
-    def silent_broker(srv: socket.socket) -> None:
-        client, _ = srv.accept()
-        accepted.append(client)
-        release.wait(timeout=3)
-        client.close()
+    probe = Mock(side_effect=unavailable_broker)
+    monkeypatch.setattr(dispatcher, "read_queue_state", probe)
 
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as srv:
-        srv.bind(("127.0.0.1", 0))
-        srv.listen(1)
-        port = srv.getsockname()[1]
-        thread = threading.Thread(target=silent_broker, args=(srv,), daemon=True)
-        thread.start()
-        try:
-            queue = inspect_once(db, f"amqp://guest:guest@127.0.0.1:{port}//", probe_timeout=0.2)
-        finally:
-            release.set()
-            thread.join(timeout=1)
-
-    assert queue is None
-    assert len(accepted) == 1
-    with db.connect() as conn:
-        attempt = conn.execute(select(Attempt).where(Attempt.id == 1)).one()
-    assert (attempt.status, attempt.error) == ("failed", "lease_expired")
+    assert dispatcher.inspect_once(db, "amqp://unused") is None
+    probe.assert_called_once()
