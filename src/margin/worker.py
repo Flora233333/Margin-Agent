@@ -15,6 +15,7 @@ import logging
 import os
 import re
 import socket
+import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from functools import cache
@@ -34,6 +35,7 @@ from .harness.tools.base import ToolError
 from .live import DeltaPublisher, make_redis
 from .llm import ChatModel, describe_error
 from .retrieval import Corpus, HybridRetriever
+from .semaphore import GovernedChatModel, ModelSemaphore, SlotWaitCancelled
 from .settings import get_settings
 from .understand import understand
 
@@ -107,6 +109,17 @@ def _live_redis() -> redis.Redis:
     return make_redis(get_settings().redis_url)
 
 
+@cache
+def _semaphore() -> ModelSemaphore:
+    """跨进程模型并发信号量：每个子进程一个，复用上面的 Redis 连接池。"""
+    settings = get_settings()
+    return ModelSemaphore(
+        _live_redis(),
+        default_limit=settings.model_max_concurrency,
+        overrides=settings.model_concurrency_overrides,
+    )
+
+
 # 理解题目的结果里 finalize 要用的两样：猜的答案格式、结论说明
 # （例如“甲公司 · 2023 年营业收入（亿元）”）
 Guess = tuple[str, str | None]
@@ -117,7 +130,11 @@ LABEL_UNIT = re.compile(r"[（(]([^（）()]+)[）)]\s*$")
 
 def _understand(engine: Engine, held: lease.Lease, llm: ChatModel) -> Guess:
     """理解题目并写库（在另一个线程里和 Harness 并行），返回猜的答案格式和结论说明。"""
-    understood = understand(llm, held.task["question"])
+    try:
+        understood = understand(llm, held.task["question"])
+    except SlotWaitCancelled:
+        # 主线程已经失败退出，后台理解线程无需再等模型名额，直接收工
+        return "text", None
     try:
         lease.save_understanding(engine, held, understood)
     except lease.LeaseLost:
@@ -181,7 +198,7 @@ def _tools_with_guessed_format(guess: Callable[[], Guess]) -> dict[str, Any]:
 
 def execute(engine: Engine, load: Callable[[], tuple[Corpus, HybridRetriever]],
             make_llm: Callable[[str], ChatModel], live_redis: redis.Redis, attempt_id: int,
-            worker: str) -> None:
+            worker: str, *, semaphore: ModelSemaphore | None = None) -> None:
     """执行一个 attempt。拆成普通函数（而不是直接写在 Celery 任务里），测试可以直接调用。
 
     load 是“加载语料和检索器”的函数（测试里传一个直接返回小语料的函数）。
@@ -200,9 +217,26 @@ def execute(engine: Engine, load: Callable[[], tuple[Corpus, HybridRetriever]],
     # 引用编号按这次执行里的步骤顺序累计（citations.py）。
     # M4 做“接管后从断点继续”时，要先用已经写进库的步骤把它恢复出来
     numbers = CitationNumbers()
-    llm = make_llm(held.model)
+    publish = DeltaPublisher(live_redis, held.run_id, held.attempt_id, held.epoch)
+    stop_waiting = threading.Event()
+    keeper = lease.LeaseKeeper(engine, held, on_lost=stop_waiting.set)
+
+    raw_llm = make_llm(held.model)
+    llm: ChatModel = (
+        GovernedChatModel(
+            raw_llm,
+            held.model,
+            semaphore,
+            stop_event=stop_waiting,
+            lease_lost=keeper.lost,
+            verify_lease=lambda: lease.renew(engine, held),
+            on_waiting=lambda waiting: publish(0, "waiting", "1" if waiting else ""),
+        )
+        if semaphore is not None
+        else raw_llm
+    )
     # 退出 with 时先等理解题目的线程结束，再停止续租：那个线程写库也要校验租约
-    with lease.LeaseKeeper(engine, held), ThreadPoolExecutor(max_workers=1) as pool:
+    with keeper, ThreadPoolExecutor(max_workers=1) as pool:
         tools = TOOLS
         understood = None
         # 第一次执行才理解题目；重新生成时标题已经有了，不再调用
@@ -212,7 +246,6 @@ def execute(engine: Engine, load: Callable[[], tuple[Corpus, HybridRetriever]],
         if held.task["answer_format"] is None:
             stored: Guess = (held.guessed_format or "text", held.answer_label)
             tools = _tools_with_guessed_format(understood.result if understood else lambda: stored)
-        publish = DeltaPublisher(live_redis, held.run_id, held.attempt_id, held.epoch)
         try:
             # 理解题目不用语料，已经在另一个线程里和加载同时进行。
             # 加载出错（语料路径不对等）和模型报错一样走下面的 except：这次执行判失败
@@ -238,15 +271,26 @@ def execute(engine: Engine, load: Callable[[], tuple[Corpus, HybridRetriever]],
             log.warning("attempt %s 执行权已被取代，停止执行", attempt_id)
             return
         except Exception as exc:
-            # 网关报错、超时等：这次执行判为失败，用户可以点“重新生成”（M4 加自动重试）
+            # 先按亮取消开关阻止后台理解线程继续抢牌发请求，再写失败状态（M4 加自动重试）
+            stop_waiting.set()
             log.exception("attempt %s 执行失败", attempt_id)
-            lease.fail(engine, held, describe_error(exc))
+            try:
+                lease.fail(engine, held, describe_error(exc))
+            except lease.LeaseLost:
+                log.warning("attempt %s 写失败结果时执行权已被取代", attempt_id)
             return
-        lease.finish(engine, held, trace.final, trace.violation, written)
+        finally:
+            # 无论正常跑完还是中途抛错跳出，离开前叫醒可能仍在排队等名额的后台理解线程
+            stop_waiting.set()
+        try:
+            lease.finish(engine, held, trace.final, trace.violation, written)
+        except lease.LeaseLost:
+            log.warning("attempt %s 写完成结果时执行权已被取代", attempt_id)
+            return
     log.info("attempt %s 完成：%s", attempt_id, trace.violation or trace.final)
 
 
 @celery_app.task(name="margin.execute_attempt")
 def execute_attempt(attempt_id: int) -> None:
     execute(get_engine(), _components, lambda model: _llm_for(model, attempt_id),
-            _live_redis(), attempt_id, worker_id())
+            _live_redis(), attempt_id, worker_id(), semaphore=_semaphore())

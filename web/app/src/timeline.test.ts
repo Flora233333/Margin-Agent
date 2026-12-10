@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { applyEvent, EMPTY_TIMELINE, isSettled, type StreamEvent, type Timeline, understoodOf } from './timeline'
+import { applyEvent, EMPTY_TIMELINE, isSettled, type StreamEvent, type Timeline, understoodOf, workLabel } from './timeline'
 
 function play(events: StreamEvent[], from: Timeline = EMPTY_TIMELINE): Timeline {
   return events.reduce(applyEvent, from)
@@ -89,5 +89,49 @@ describe('理解题目与撰写回答（M2.5）', () => {
     }
     const t = play([written, answer('迟到')], writing)
     expect([t.attempts[0].answer, t.attempts[0].written?.text]).toEqual(['', '营业收入[1]。'])
+  })
+})
+
+describe('排队等模型提示（M3b-2）', () => {
+  const waiting = (text: string, epoch = 1): StreamEvent => ({
+    type: 'delta', data: { attempt_id: 7, epoch, turn: 0, kind: 'waiting', text },
+  })
+  const finalizeStep: StreamEvent = {
+    type: 'step', seq: 4,
+    data: {
+      attempt_id: 7, step_no: 1, tool_name: 'finalize', arguments: '{}',
+      result: { ok: true }, reasoning: '交卷', citation_no: null,
+    },
+  }
+  const answer = (text: string): StreamEvent => ({
+    type: 'delta', data: { attempt_id: 7, epoch: 1, turn: 2, kind: 'answer', text },
+  })
+
+  test('第 0 步、普通步骤间、以及撰写回答拿到首个字前都能显示排队等模型，重复通知不触发新引用', () => {
+    const t0 = play([queued(1, 7), started(2, 7), waiting('1')])
+    expect(workLabel(t0.attempts[0])).toBe('排队等模型…')
+    // 后端周期重发 waiting='1' 时状态没变，返回原 timeline 引用，不引起多余重绘
+    expect(applyEvent(t0, waiting('1'))).toBe(t0)
+
+    const t1 = play([delta(7, 1, 0, '开始思考')], t0)
+    expect(t1.attempts[0].waiting).toBe(false)
+    expect(workLabel(t1.attempts[0])).toBe('正在思考 · 已完成 0 步')
+
+    // Harness 已 finalize 交卷，轮到 compose 抢模型名额：还没吐出第一个回答字前优先显示排队等模型
+    const afterFinalize = play([step(3, 7, 0), finalizeStep, waiting('1')], t1)
+    expect(workLabel(afterFinalize.attempts[0])).toBe('排队等模型 · 已完成 2 步')
+
+    const writing = play([answer('营业收入')], afterFinalize)
+    expect(writing.attempts[0].waiting).toBe(false)
+    expect(workLabel(writing.attempts[0])).toBe('正在撰写回答 · 已完成 2 步')
+  })
+
+  test('SSE 断线重连漏收 waiting 清除片段时，caught_up 会自动复位，不会永久卡在排队等模型', () => {
+    const stuck = play([queued(1, 7), started(2, 7), step(3, 7, 0), waiting('1')])
+    expect(workLabel(stuck.attempts[0])).toBe('排队等模型 · 已完成 1 步')
+
+    const reconnected = applyEvent(stuck, { type: 'caught_up' })
+    expect(reconnected.attempts[0].waiting).toBe(false)
+    expect(workLabel(reconnected.attempts[0])).toBe('正在执行 · 已完成 1 步')
   })
 })

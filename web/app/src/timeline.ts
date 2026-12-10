@@ -30,7 +30,8 @@ export interface Delta {
   attempt_id: number
   epoch: number
   turn: number
-  kind: 'reasoning' | 'content' | 'answer' // answer：Harness 结束后撰写的回答正文（src/margin/compose.py）
+  // answer：Harness 结束后撰写的回答正文（compose.py）；waiting：排队等模型并发名额超过 2 秒（M3b-2）
+  kind: 'reasoning' | 'content' | 'answer' | 'waiting'
   text: string
 }
 
@@ -62,6 +63,7 @@ export type StreamEvent =
     }
   | { type: 'attempt_failed'; seq: number; data: { attempt_id: number; error: string } }
   | { type: 'delta'; data: Delta }
+  | { type: 'caught_up' }
 
 /** 正在输出、还没有对应 step 事件的那一轮 */
 export interface LiveTurn {
@@ -77,6 +79,7 @@ export interface Attempt {
   status: AttemptStatus
   steps: StepEvent[]
   live: LiveTurn | null
+  waiting: boolean // 正在排队等模型名额（超过 2 秒置 true；收到实际输出或重连 caught_up 时清零）
   understood: Understood | null // 这次执行里理解了题目（只有第一次执行有；重新生成沿用标题）
   answer: string // 正在逐字输出的回答正文；answer_written 到了清空
   written: Written | null
@@ -93,8 +96,15 @@ export interface Timeline {
 
 export const EMPTY_TIMELINE: Timeline = { lastSeq: 0, attempts: [], current: null }
 
-function updateAttempt(timeline: Timeline, id: number, change: (a: Attempt) => Attempt): Attempt[] {
-  return timeline.attempts.map((a) => (a.id === id ? change(a) : a))
+function updateAttempt(timeline: Timeline, id: number, change: (a: Attempt) => Attempt): Timeline {
+  let changed = false
+  const attempts = timeline.attempts.map((a) => {
+    if (a.id !== id) return a
+    const next = change(a)
+    if (next !== a) changed = true
+    return next
+  })
+  return changed ? { ...timeline, attempts } : timeline
 }
 
 function applyDelta(timeline: Timeline, delta: Delta): Timeline {
@@ -102,9 +112,15 @@ function applyDelta(timeline: Timeline, delta: Delta): Timeline {
   if (current?.attemptId !== delta.attempt_id || current.epoch !== delta.epoch) {
     return timeline // 规则 2：不是当前执行的片段
   }
-  const attempts = updateAttempt(timeline, delta.attempt_id, (a) => {
+  return updateAttempt(timeline, delta.attempt_id, (a) => {
+    if (delta.kind === 'waiting') {
+      const nextWaiting = delta.text !== ''
+      return a.status === 'running' && a.waiting !== nextWaiting ? { ...a, waiting: nextWaiting } : a
+    }
     if (delta.kind === 'answer') {
-      return a.status === 'running' && !a.written ? { ...a, answer: a.answer + delta.text } : a
+      return a.status === 'running' && !a.written
+        ? { ...a, waiting: false, answer: a.answer + delta.text }
+        : a
     }
     const lastStep = a.steps.at(-1)
     if (a.status !== 'running' || (lastStep && delta.turn <= lastStep.step_no)) {
@@ -113,14 +129,18 @@ function applyDelta(timeline: Timeline, delta: Delta): Timeline {
     // 新的一轮开始：上一轮的片段丢弃（正常情况下它已被 step 替换）
     const live = a.live?.turn === delta.turn ? a.live : { turn: delta.turn, reasoning: '', content: '' }
     const kind = delta.kind as 'reasoning' | 'content'
-    return { ...a, live: { ...live, [kind]: live[kind] + delta.text } }
+    return { ...a, waiting: false, live: { ...live, [kind]: live[kind] + delta.text } }
   })
-  return { ...timeline, attempts }
 }
 
 export function applyEvent(timeline: Timeline, event: StreamEvent): Timeline {
   if (event.type === 'delta') {
     return applyDelta(timeline, event.data)
+  }
+  if (event.type === 'caught_up') {
+    // 断线期间可能漏收了 waiting="" 清除片段（pub/sub 不补发）：补发结束时先复位，若仍在排队后端 2 秒内会重发
+    const attemptId = timeline.current?.attemptId ?? -1
+    return updateAttempt(timeline, attemptId, (a) => (a.waiting ? { ...a, waiting: false } : a))
   }
   if (event.seq <= timeline.lastSeq) {
     return timeline // 规则 1：重复的持久事件
@@ -130,54 +150,48 @@ export function applyEvent(timeline: Timeline, event: StreamEvent): Timeline {
     case 'attempt_queued': {
       const { attempt_id, attempt_no, trigger } = event.data
       const attempt: Attempt = {
-        id: attempt_id, no: attempt_no, trigger, status: 'queued', steps: [], live: null,
+        id: attempt_id, no: attempt_no, trigger, status: 'queued', steps: [], live: null, waiting: false,
         understood: null, answer: '', written: null, final: null, violation: null, error: null,
       }
       return { ...next, attempts: [...timeline.attempts, attempt] }
     }
     case 'attempt_started': {
       const { attempt_id, epoch } = event.data
-      return {
-        ...next,
-        current: { attemptId: attempt_id, epoch },
-        attempts: updateAttempt(timeline, attempt_id, (a) => ({ ...a, status: 'running', live: null })),
-      }
+      return updateAttempt(
+        { ...next, current: { attemptId: attempt_id, epoch } },
+        attempt_id,
+        (a) => ({ ...a, status: 'running', live: null, waiting: false }),
+      )
     }
     case 'run_understood': {
       // 持久事件里没有 attempt_id：理解题目发生在当时正在执行的那一次
       const attemptId = timeline.current?.attemptId ?? -1
-      return { ...next, attempts: updateAttempt(timeline, attemptId, (a) => ({ ...a, understood: event.data })) }
+      return updateAttempt(next, attemptId, (a) => ({ ...a, understood: event.data }))
     }
     case 'answer_written': {
       const { attempt_id, ...written } = event.data
-      return { ...next, attempts: updateAttempt(timeline, attempt_id, (a) => ({ ...a, written, answer: '' })) }
+      return updateAttempt(next, attempt_id, (a) => ({ ...a, written, answer: '', waiting: false }))
     }
     case 'step': {
       const step = event.data
-      return {
-        ...next,
-        attempts: updateAttempt(timeline, step.attempt_id, (a) => ({
-          ...a,
-          steps: [...a.steps, step],
-          live: a.live && a.live.turn > step.step_no ? a.live : null,
-        })),
-      }
+      return updateAttempt(next, step.attempt_id, (a) => ({
+        ...a,
+        steps: [...a.steps, step],
+        live: a.live && a.live.turn > step.step_no ? a.live : null,
+        waiting: false,
+      }))
     }
     case 'attempt_finished': {
       const { attempt_id, final, violation } = event.data
-      return {
-        ...next,
-        attempts: updateAttempt(timeline, attempt_id, (a) => ({
-          ...a, status: 'completed', final, violation, live: null,
-        })),
-      }
+      return updateAttempt(next, attempt_id, (a) => ({
+        ...a, status: 'completed', final, violation, live: null, waiting: false,
+      }))
     }
     case 'attempt_failed': {
       const { attempt_id, error } = event.data
-      return {
-        ...next,
-        attempts: updateAttempt(timeline, attempt_id, (a) => ({ ...a, status: 'failed', error, live: null })),
-      }
+      return updateAttempt(next, attempt_id, (a) => ({
+        ...a, status: 'failed', error, live: null, waiting: false,
+      }))
     }
   }
 }
@@ -191,4 +205,37 @@ export function understoodOf(timeline: Timeline): Understood | null {
 export function isSettled(timeline: Timeline): boolean {
   const latest = timeline.attempts.at(-1)
   return latest !== undefined && (latest.status === 'completed' || latest.status === 'failed')
+}
+
+/** Harness 已经交了答案或放弃作答：之后就是撰写回答 */
+export function hasEndedHarness(attempt: Attempt): boolean {
+  const last = attempt.steps.at(-1)
+  return !!last && (last.tool_name === 'finalize' || last.tool_name === 'escalate') && last.result.ok === true
+}
+
+/** 过程区折叠栏标题 */
+export function workLabel(attempt: Attempt): string {
+  const n = attempt.steps.length
+  switch (attempt.status) {
+    case 'queued':
+      return '排队中，等待 worker 领取…'
+    case 'running':
+      if (attempt.live) {
+        return `正在思考 · 已完成 ${n} 步`
+      }
+      // 放在撰写回答判断前面：compose 调模型前若在等名额且尚未吐出首个字，优先如实显示在等模型
+      if (attempt.waiting && attempt.answer === '' && !attempt.written) {
+        return n === 0 ? '排队等模型…' : `排队等模型 · 已完成 ${n} 步`
+      }
+      if (hasEndedHarness(attempt)) {
+        return `正在撰写回答 · 已完成 ${n} 步`
+      }
+      // worker 领取后先加载语料（约 2 秒，索引缓存丢了要重建约 100 秒，M1.6 起挪到领取之后），
+      // 这段时间既没有步骤、也没有思考片段，说“已完成 0 步”像是卡住了
+      return n === 0 ? '正在准备资料…' : `正在执行 · 已完成 ${n} 步`
+    case 'completed':
+      return `思考与检索 · ${n} 步`
+    case 'failed':
+      return `思考与检索 · ${n} 步 · 未完成`
+  }
 }

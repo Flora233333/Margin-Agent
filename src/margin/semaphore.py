@@ -23,12 +23,17 @@
 from __future__ import annotations
 
 import logging
+import random
 import secrets
-from collections.abc import Mapping
+import threading
+import time
+from collections.abc import Callable, Mapping
+from typing import Any
 
 import redis
 
-from .llm.client import TOTAL_TIMEOUT
+from .lease import LeaseLost
+from .llm.client import TOTAL_TIMEOUT, ChatModel, LLMResponse, LLMTimeout, OnDelta, call_deadline
 
 log = logging.getLogger(__name__)
 
@@ -107,3 +112,133 @@ class ModelSemaphore:
                 "归还模型 %s 的并发名额失败，将由 %.0f 秒到期自动收回",
                 model, self.ttl_ms / 1000, exc_info=True,
             )
+
+
+# 抢不到名额时的轮询间隔（带随机抖动，防多个 worker 同一毫秒醒来齐刷刷扑向 Redis）
+POLL_MIN_SECONDS = 0.2
+POLL_MAX_SECONDS = 0.5
+# 排队超过 2 秒才通知前端显示“排队等模型…”（短暂等几百毫秒不闪提示）；仍在排队时按同样间隔重发，
+# 这样用户中途刷新页面或 SSE 断线重连后，也能在 2 秒内恢复看到排队状态
+WAIT_NOTICE_SECONDS = 2.0
+# 单次排队等名额的硬上限（10 分钟），防配置错误或极端堆积下永久死等
+MAX_WAIT_SECONDS = 600.0
+
+
+class SlotWaitCancelled(Exception):
+    """主线程已结束或报错退出，通知后台仍在排队等名额的线程（如理解题目）立即收工。"""
+
+
+class GovernedChatModel:
+    """给底层 ChatModel 套上并发治理外壳（PLAN §5.10 M3b-2）：
+
+    主循环每一步、后台理解题目、收尾撰写回答共用同一个实例——
+    每次调用前先向 Redis 申请该模型的并发名额，拿到名额并核对租约仍有效后才真正发 HTTP 请求，
+    HTTP 响应流关闭后立刻在 finally 里归还名额。
+    """
+
+    def __init__(
+        self,
+        inner: ChatModel,
+        model: str,
+        semaphore: ModelSemaphore,
+        *,
+        stop_event: threading.Event | None = None,
+        lease_lost: threading.Event | None = None,
+        verify_lease: Callable[[], bool] | None = None,
+        on_waiting: Callable[[bool], None] | None = None,
+    ) -> None:
+        self.inner = inner
+        self.model = model
+        self.semaphore = semaphore
+        self.stop_event = stop_event or threading.Event()
+        self.lease_lost = lease_lost or threading.Event()
+        self.verify_lease = verify_lease
+        self.on_waiting = on_waiting
+        self._wait_lock = threading.Lock()
+        # 主线程和理解线程可能同时在排队：只有最后一个排队超 2 秒的线程离开时才清掉前端提示
+        self._notified_waiters = 0
+
+    def chat(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        max_tokens: int,
+        tool_choice: str,
+        on_delta: OnDelta | None = None,
+    ) -> LLMResponse:
+        return self._call(
+            lambda: self.inner.chat(messages, tools, max_tokens, tool_choice, on_delta=on_delta)
+        )
+
+    def complete(
+        self,
+        messages: list[dict[str, Any]],
+        max_tokens: int,
+        on_delta: OnDelta | None = None,
+    ) -> LLMResponse:
+        return self._call(lambda: self.inner.complete(messages, max_tokens, on_delta=on_delta))
+
+    def _check_stopped(self) -> None:
+        if self.lease_lost.is_set():
+            raise LeaseLost
+        if self.stop_event.is_set():
+            raise SlotWaitCancelled
+
+    def _acquire_slot(self) -> tuple[str, float]:
+        wait_start = time.monotonic()
+        next_notice_at = wait_start + WAIT_NOTICE_SECONDS
+        announced = False
+        try:
+            while True:
+                self._check_stopped()
+                # 从向 Redis 申请之前就开始算本次调用的 180 秒预算：
+                # 确保“验租约 + HTTP 全程”绝不会吃光 Redis 名额 210 秒寿命留出的 30 秒安全余量
+                acquired_at = time.monotonic()
+                token = self.semaphore.try_acquire(self.model)
+                if token is not None:
+                    return token, acquired_at
+
+                now = time.monotonic()
+                if now - wait_start >= MAX_WAIT_SECONDS:
+                    raise LLMTimeout(f"等待模型 {self.model} 并发名额超过 {MAX_WAIT_SECONDS} 秒")
+
+                if now >= next_notice_at:
+                    if not announced:
+                        announced = True
+                        with self._wait_lock:
+                            self._notified_waiters += 1
+                    if self.on_waiting is not None:
+                        self.on_waiting(True)
+                    next_notice_at = now + WAIT_NOTICE_SECONDS
+
+                delay = random.uniform(POLL_MIN_SECONDS, POLL_MAX_SECONDS)
+                until_deadline = (wait_start + MAX_WAIT_SECONDS) - now
+                until_notice = next_notice_at - now
+                sleep_for = max(0.0, min(delay, until_deadline, until_notice))
+                if self.stop_event.wait(sleep_for):
+                    self._check_stopped()
+        finally:
+            if announced:
+                should_clear = False
+                with self._wait_lock:
+                    self._notified_waiters -= 1
+                    if self._notified_waiters == 0:
+                        should_clear = True
+                if should_clear and not self.lease_lost.is_set() and self.on_waiting is not None:
+                    self.on_waiting(False)
+
+    def _call(self, fn: Callable[[], LLMResponse]) -> LLMResponse:
+        token, acquired_at = self._acquire_slot()
+        try:
+            self._check_stopped()
+            if self.verify_lease is not None and not self.verify_lease():
+                self.lease_lost.set()
+                self.stop_event.set()
+                raise LeaseLost
+            # 复核租约（网络查 PG）期间如果主线程恰好报错退出了，这里再看一眼，避免多发一次模型请求
+            self._check_stopped()
+            budget = float(getattr(self.inner, "total_timeout", TOTAL_TIMEOUT))
+            with call_deadline(acquired_at + budget, budget):
+                return fn()
+        finally:
+            self.semaphore.release(self.model, token)

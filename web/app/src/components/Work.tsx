@@ -11,37 +11,9 @@
 import { type ReactNode, useEffect, useState } from 'react'
 import { type AnswerFormat, FORMAT_LABEL } from '../api'
 import { FOLD_DELAY_MS } from '../motion'
-import type { Attempt } from '../timeline'
+import { type Attempt, hasEndedHarness, workLabel } from '../timeline'
 import { Icon } from './Icons'
 import { StageItem, ThoughtItem, ToolItem, UnderstandItem } from './StepItem'
-
-/** Harness 已经交了答案或放弃作答：之后就是撰写回答 */
-function ended(attempt: Attempt): boolean {
-  const last = attempt.steps.at(-1)
-  return !!last && (last.tool_name === 'finalize' || last.tool_name === 'escalate') && last.result.ok === true
-}
-
-function label(attempt: Attempt): string {
-  const n = attempt.steps.length
-  switch (attempt.status) {
-    case 'queued':
-      return '排队中，等待 worker 领取…'
-    case 'running':
-      if (ended(attempt)) {
-        return `正在撰写回答 · 已完成 ${n} 步`
-      }
-      if (attempt.live) {
-        return `正在思考 · 已完成 ${n} 步`
-      }
-      // worker 领取后先加载语料（约 2 秒，索引缓存丢了要重建约 100 秒，M1.6 起挪到领取之后），
-      // 这段时间既没有步骤、也没有思考片段，说“已完成 0 步”像是卡住了
-      return n === 0 ? '正在准备资料…' : `正在执行 · 已完成 ${n} 步`
-    case 'completed':
-      return `思考与检索 · ${n} 步`
-    case 'failed':
-      return `思考与检索 · ${n} 步 · 未完成`
-  }
-}
 
 /**
  * 过程区标题：文字变了时，旧文字上移淡出、新文字从下方淡入（base.css 的 .is-leaving / .is-entering，两段叠在同一格里）。
@@ -101,7 +73,7 @@ export function Work({ attempt, watched, citeNos, understanding }: Props) {
   const live = attempt.live ? [attempt.live.reasoning, attempt.live.content].filter(Boolean).join('\n\n') : ''
   const understood = attempt.understood
   // 旧题（M2.5 之前）结束时没有撰写的回答，不显示这一项
-  const composing = attempt.answer !== '' || attempt.written !== null || (running && ended(attempt))
+  const composing = attempt.answer !== '' || attempt.written !== null || (running && hasEndedHarness(attempt))
   const written = attempt.written
 
   const items: ReactNode[] = []
@@ -131,7 +103,7 @@ export function Work({ attempt, watched, citeNos, understanding }: Props) {
     // 撰写中正文不在下面逐字显示（写完才按顺序出场），这里显示写了多少字，表示它在动
     const detail = written
       ? written.error ? '没有写成，下面显示提交的答案和依据' : `引用 ${written.citations?.length ?? 0} 处`
-      : attempt.answer && `已写 ${attempt.answer.length} 字`
+      : attempt.answer ? `已写 ${attempt.answer.length} 字` : attempt.waiting && '排队等模型…'
     items.push(
       <StageItem key="compose" icon="note" title={written ? '撰写回答' : '正在撰写回答…'}
         detail={detail || undefined} current={!written} />,
@@ -143,7 +115,7 @@ export function Work({ attempt, watched, citeNos, understanding }: Props) {
     <section className={classes}>
       <button className="work-head" type="button" aria-expanded={open} onClick={() => setUserOpen(!open)}>
         <Icon name="chev" className="icon chev" />
-        <SwapLabel text={label(attempt)} />
+        <SwapLabel text={workLabel(attempt)} />
         <span className="pulse" aria-hidden="true">
           <i />
           <i />

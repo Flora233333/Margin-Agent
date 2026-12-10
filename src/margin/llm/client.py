@@ -38,6 +38,7 @@ import ssl
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Protocol, TypeVar
@@ -64,6 +65,16 @@ _call_deadline: ContextVar[tuple[float, float] | None] = ContextVar("_call_deadl
 
 class LLMTimeout(Exception):
     """一次模型调用超过了总时长上限。"""
+
+
+@contextmanager
+def call_deadline(deadline: float, total_timeout: float) -> Iterator[None]:
+    """由外层治理层（如信号量借牌时刻）先行锚定本次调用的最晚截止时间。"""
+    token = _call_deadline.set((deadline, total_timeout))
+    try:
+        yield
+    finally:
+        _call_deadline.reset(token)
 
 
 @dataclass
@@ -465,32 +476,38 @@ class OpenAICompatibleClient:
         return self._send(body, on_delta)
 
     def _send(self, body: dict[str, Any], on_delta: OnDelta | None) -> LLMResponse:
-        if self.total_timeout <= 0:
-            raise LLMTimeout(f"模型调用超过 {self.total_timeout} 秒")
+        outer = _call_deadline.get()
+        budget = self.total_timeout if outer is None else min(self.total_timeout, outer[1])
+        if budget <= 0:
+            raise LLMTimeout(f"模型调用超过 {budget} 秒")
         deadline = time.monotonic() + self.total_timeout
-        token = _call_deadline.set((deadline, self.total_timeout))
+        if outer is not None:
+            deadline = min(deadline, outer[0])
+        _check_deadline(deadline, budget)
+        token = _call_deadline.set((deadline, budget))
         try:
             if on_delta is not None:
-                return self._chat_stream(body, on_delta, deadline)
-            return self._chat_once(body, deadline)
+                return self._chat_stream(body, on_delta, deadline, budget)
+            return self._chat_once(body, deadline, budget)
         except httpx.PoolTimeout as exc:
-            if self.total_timeout <= CONNECT_TIMEOUT or time.monotonic() >= deadline:
-                raise LLMTimeout(f"模型调用超过 {self.total_timeout} 秒") from exc
+            if budget <= CONNECT_TIMEOUT or time.monotonic() >= deadline:
+                raise LLMTimeout(f"模型调用超过 {budget} 秒") from exc
             raise
         finally:
             _call_deadline.reset(token)
 
-    def _chat_once(self, body: dict[str, Any], deadline: float) -> LLMResponse:
+    def _chat_once(self, body: dict[str, Any], deadline: float, budget: float) -> LLMResponse:
         """非流式调用：同样走 stream() 按块收响应体，防止服务端慢速滴水拖穿总时长。"""
-        connect = min(CONNECT_TIMEOUT, self.total_timeout)
-        timeout = httpx.Timeout(self.total_timeout, connect=connect, pool=connect)
+        remaining = max(0.001, deadline - time.monotonic())
+        connect = min(CONNECT_TIMEOUT, remaining)
+        timeout = httpx.Timeout(remaining, connect=connect, pool=connect)
         with self.http.stream("POST", "/chat/completions", json=body, timeout=timeout) as response:
             response.raise_for_status()
             chunks: list[bytes] = []
             for chunk in response.iter_bytes():
-                _check_deadline(deadline, self.total_timeout)
+                _check_deadline(deadline, budget)
                 chunks.append(chunk)
-        _check_deadline(deadline, self.total_timeout)
+        _check_deadline(deadline, budget)
         data = json.loads(b"".join(chunks))
         choice = data["choices"][0]
         message = choice["message"]
@@ -503,7 +520,7 @@ class OpenAICompatibleClient:
         )
 
     def _chat_stream(
-        self, body: dict[str, Any], on_delta: OnDelta, deadline: float
+        self, body: dict[str, Any], on_delta: OnDelta, deadline: float, budget: float
     ) -> LLMResponse:
         """SSE 流式调用。每行形如 `data: {chunk}`，最后一行是 `data: [DONE]`。
 
@@ -518,12 +535,13 @@ class OpenAICompatibleClient:
         usage: dict[str, Any] = {}
         finish_reason = None
 
-        connect = min(CONNECT_TIMEOUT, self.total_timeout)
-        step = min(READ_TIMEOUT, self.total_timeout)
+        remaining = max(0.001, deadline - time.monotonic())
+        connect = min(CONNECT_TIMEOUT, remaining)
+        step = min(READ_TIMEOUT, remaining)
         timeout = httpx.Timeout(step, connect=connect, pool=connect)
         with self.http.stream("POST", "/chat/completions", json=body, timeout=timeout) as response:
             response.raise_for_status()
-            for line in _iter_sse_lines(response, deadline, self.total_timeout):
+            for line in _iter_sse_lines(response, deadline, budget):
                 if not line.startswith("data:"):
                     continue  # 空行、SSE 注释行（心跳）
                 data = line.removeprefix("data:").strip()
@@ -553,7 +571,7 @@ class OpenAICompatibleClient:
                     call["function"]["name"] += function.get("name") or ""
                     call["function"]["arguments"] += function.get("arguments") or ""
 
-        _check_deadline(deadline, self.total_timeout)
+        _check_deadline(deadline, budget)
         return LLMResponse(
             content="".join(content) or None,
             reasoning="".join(reasoning) or None,

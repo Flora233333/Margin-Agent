@@ -17,9 +17,10 @@ from __future__ import annotations
 
 import logging
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import Engine, func, select, update
 from sqlalchemy.exc import OperationalError
@@ -29,7 +30,9 @@ from .harness import Step
 from .models import Attempt, Run
 from .models import Step as StepRow
 from .runs import add_event, notify_outbox
-from .understand import Understanding
+
+if TYPE_CHECKING:
+    from .understand import Understanding
 
 log = logging.getLogger(__name__)
 
@@ -215,9 +218,17 @@ class LeaseKeeper:
     M4 在这里加上超时检查和卡死判定（监督者）。
     """
 
-    def __init__(self, engine: Engine, lease: Lease) -> None:
+    def __init__(
+        self,
+        engine: Engine,
+        lease: Lease,
+        *,
+        on_lost: Callable[[], None] | None = None,
+    ) -> None:
         self.engine = engine
         self.lease = lease
+        self.lost = threading.Event()  # 一旦发现租约已被取代就置位，排队抢模型名额的线程可立即撤退
+        self._on_lost = on_lost
         self._stop = threading.Event()
         # daemon：主线程退出时不用等它
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -227,7 +238,9 @@ class LeaseKeeper:
         while not self._stop.wait(RENEW_EVERY_SECONDS):
             try:
                 if not renew(self.engine, self.lease):
-                    # 已被取代：不用通知主线程，它下一次提交步骤时会被拒绝并停止
+                    self.lost.set()
+                    if self._on_lost is not None:
+                        self._on_lost()
                     log.warning("attempt %s 的租约已失效，停止续租", self.lease.attempt_id)
                     return
             except OperationalError:

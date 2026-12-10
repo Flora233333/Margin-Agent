@@ -83,7 +83,7 @@ export function useRunStream(runId: number, onSettled: () => void) {
       source.addEventListener('delta', (e) => apply({ type: 'delta', data: JSON.parse(e.data) }))
       source.addEventListener('ping', alive)
       source.addEventListener('caught_up', () => {
-        alive()
+        apply({ type: 'caught_up' })
         setCaughtUp(true)
       })
       source.onerror = () => {

@@ -4,17 +4,19 @@
 """
 
 import json
+import secrets
 import threading
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
 from fakes import FakeLLM, call
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from margin import lease, live, runs
+from margin import semaphore as semaphore_mod
 from margin.dispatcher import (
     TICK_SECONDS,
     dispatch_once,
@@ -23,7 +25,8 @@ from margin.dispatcher import (
     wait_for_notify,
 )
 from margin.live import make_redis
-from margin.models import Outbox, Run
+from margin.models import Attempt, Outbox, Run
+from margin.semaphore import ModelSemaphore
 from margin.worker import execute
 
 pytestmark = pytest.mark.integration
@@ -420,3 +423,196 @@ def test_redis_down_does_not_fail_the_attempt(db, load):
 
     detail = runs.get_run(db, OWNER, run_id)
     assert (detail["status"], len(detail["attempts"][0]["steps"])) == ("completed", 2)
+
+
+# ---- 模型并发治理与“排队等模型…”（M3b-2）----
+
+class CountingLLM:
+    """包在 FakeLLM 外面统计同一时刻有几个线程真正进了底层模型调用。"""
+
+    def __init__(self, inner: FakeLLM, hold_seconds: float = 0.04) -> None:
+        self.inner = inner
+        self.hold_seconds = hold_seconds
+        self._lock = threading.Lock()
+        self.active = 0
+        self.peak = 0
+
+    def _enter(self) -> None:
+        with self._lock:
+            self.active += 1
+            self.peak = max(self.peak, self.active)
+
+    def _exit(self) -> None:
+        with self._lock:
+            self.active -= 1
+
+    def chat(self, messages, tools, max_tokens, tool_choice, on_delta=None):
+        self._enter()
+        try:
+            time.sleep(self.hold_seconds)
+            return self.inner.chat(messages, tools, max_tokens, tool_choice, on_delta=on_delta)
+        finally:
+            self._exit()
+
+    def complete(self, messages, max_tokens, on_delta=None):
+        self._enter()
+        try:
+            time.sleep(self.hold_seconds)
+            return self.inner.complete(messages, max_tokens, on_delta=on_delta)
+        finally:
+            self._exit()
+
+
+def test_all_three_llm_paths_share_semaphore_and_publish_waiting(db, load, live_redis, monkeypatch):
+    """主循环、并行理解题目、撰写回答三处共用同一个模型信号量：
+    上限设为 1 时，即使理解题目在后台线程并行跑，底层同时在飞的调用峰值也严格为 1；
+    排队超阈值时通过 Redis pub/sub 发出 waiting='1'，离开队列后发出 waiting='' 清除。"""
+    monkeypatch.setattr(semaphore_mod, "POLL_MIN_SECONDS", 0.02)
+    monkeypatch.setattr(semaphore_mod, "POLL_MAX_SECONDS", 0.04)
+    monkeypatch.setattr(semaphore_mod, "WAIT_NOTICE_SECONDS", 0.12)
+
+    prefix = f"test:worker_sem:{secrets.token_hex(4)}:"
+    sem = ModelSemaphore(live_redis, default_limit=1, prefix=prefix)
+    blocker = sem.try_acquire("DeepSeek")
+    assert blocker is not None
+
+    run_id = submit(db, answer_format=None)
+    pubsub = live_redis.pubsub()
+    pubsub.subscribe(live.channel(run_id))
+    pubsub.get_message(timeout=1)
+
+    inner = FakeLLM(
+        [call("search_docs", reasoning="查年报", query="甲公司 营业收入"),
+         call("finalize", reasoning="提交", answers=["120.5"])],
+        understand=UNDERSTOOD,
+        compose="营业收入为120.5亿元。",
+    )
+    counted = CountingLLM(inner)
+
+    t = threading.Thread(
+        target=execute,
+        args=(db, load, lambda model: counted, live_redis, 1, "worker-a"),
+        kwargs={"semaphore": sem},
+        daemon=True,
+    )
+    try:
+        t.start()
+        time.sleep(0.22)  # 超过 0.12s 排队提示阈值，且此时名额仍被 blocker 占着
+        assert counted.peak == 0
+        sem.release("DeepSeek", blocker)
+        t.join(timeout=5.0)
+        assert not t.is_alive()
+
+        messages = []
+        while msg := pubsub.get_message(timeout=0.5):
+            messages.append(json.loads(msg["data"]))
+        waiting_msgs = [m["text"] for m in messages if m["kind"] == "waiting"]
+        assert "1" in waiting_msgs
+        assert waiting_msgs[-1] == ""
+
+        assert counted.peak == 1
+        assert sorted(inner.completions) == ["compose", "understand"]
+        detail = runs.get_run(db, OWNER, run_id)
+        assert (detail["status"], detail["title"]) == ("completed", "甲公司 2023 年营业收入")
+        assert live_redis.zcard(f"{prefix}DeepSeek") == 0
+    finally:
+        pubsub.close()
+        live_redis.delete(f"{prefix}DeepSeek")
+
+
+def test_main_thread_failure_wakes_queued_understand_immediately(db, live_redis, monkeypatch):
+    """主线程出错退出时，后台正在长睡眠排队等名额的理解线程会被立即拍醒退出，不会卡住线程池退出。"""
+    monkeypatch.setattr(semaphore_mod, "POLL_MIN_SECONDS", 5.0)
+    monkeypatch.setattr(semaphore_mod, "POLL_MAX_SECONDS", 5.0)
+
+    prefix = f"test:worker_sem:{secrets.token_hex(4)}:"
+    sem = ModelSemaphore(live_redis, default_limit=1, prefix=prefix)
+    blocker = sem.try_acquire("DeepSeek")
+    assert blocker is not None
+
+    run_id = submit(db, answer_format=None)
+    llm = FakeLLM([], understand=UNDERSTOOD)
+
+    def broken_load():
+        time.sleep(0.08)  # 让后台理解线程先进去睡在 5 秒的 stop_event.wait 上
+        raise FileNotFoundError("/data/blocks/blocks.jsonl")
+
+    try:
+        t0 = time.monotonic()
+        execute(db, broken_load, lambda model: llm, live_redis, 1, "worker-a", semaphore=sem)
+        elapsed = time.monotonic() - t0
+        assert elapsed < 1.0  # 远小于 5 秒轮询睡眠：证明是被 stop_waiting 立刻拍醒的
+        assert llm.completions == []
+        detail = runs.get_run(db, OWNER, run_id)
+        assert (detail["status"], detail["attempts"][0]["error"]) == ("failed", "FileNotFoundError")
+    finally:
+        sem.release("DeepSeek", blocker)
+        live_redis.delete(f"{prefix}DeepSeek")
+
+
+def test_lost_lease_while_waiting_for_slot_aborts_before_calling_llm(
+    db, load, live_redis, monkeypatch
+):
+    """排队期间租约已过期：等拿到名额后发 HTTP 前再验一次租约，发现已失效立刻退还名额并退出，
+    绝不白花一次大模型调用，且 understand 不会把 LeaseLost 吞掉。"""
+    monkeypatch.setattr(semaphore_mod, "POLL_MIN_SECONDS", 0.02)
+    monkeypatch.setattr(semaphore_mod, "POLL_MAX_SECONDS", 0.04)
+
+    prefix = f"test:worker_sem:{secrets.token_hex(4)}:"
+    sem = ModelSemaphore(live_redis, default_limit=1, prefix=prefix)
+    blocker = sem.try_acquire("DeepSeek")
+    assert blocker is not None
+
+    run_id = submit(db, answer_format=None)
+    llm = FakeLLM([call("finalize", answers=["120.5"])], understand=UNDERSTOOD)
+
+    t = threading.Thread(
+        target=execute,
+        args=(db, load, lambda model: llm, live_redis, 1, "worker-a"),
+        kwargs={"semaphore": sem},
+        daemon=True,
+    )
+    try:
+        t.start()
+        # 等 attempt 进入 running 并卡在等名额
+        deadline = time.monotonic() + 3.0
+        while runs.get_run(db, OWNER, run_id)["status"] != "running":
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+        time.sleep(0.06)
+
+        # 模拟失联超时：把租约拨到过去并由巡检判过期（epoch + 1）
+        with Session(db) as session, session.begin():
+            session.execute(
+                update(Attempt)
+                .where(Attempt.id == 1)
+                .values(lease_until=datetime.now(UTC) - timedelta(seconds=5))
+            )
+        assert lease.expire_leases(db) == [1]
+
+        # 释放名额：worker 抢到名额后 verify_lease 发现租约已丢，立刻归还名额且一次模型都不调
+        sem.release("DeepSeek", blocker)
+        t.join(timeout=3.0)
+        assert not t.is_alive()
+
+        assert llm.requests == []
+        assert llm.completions == []
+        assert live_redis.zcard(f"{prefix}DeepSeek") == 0
+        detail = runs.get_run(db, OWNER, run_id)
+        assert (detail["status"], detail["attempts"][0]["error"]) == ("failed", "lease_expired")
+    finally:
+        live_redis.delete(f"{prefix}DeepSeek")
+
+
+def test_semaphore_redis_down_fails_attempt_without_calling_llm(db, load, live_redis):
+    """治理用的 Redis 连不上时：拒绝裸奔调模型（后台 understand 也不吞 RedisError），直接判失败。"""
+    run_id = submit(db, answer_format=None)
+    llm = FakeLLM([call("finalize", answers=["120.5"])], understand=UNDERSTOOD)
+    broken_sem = ModelSemaphore(make_redis("redis://127.0.0.1:1/0"), default_limit=3)
+
+    execute(db, load, lambda model: llm, live_redis, 1, "worker-a", semaphore=broken_sem)
+
+    assert llm.requests == []
+    assert llm.completions == []
+    detail = runs.get_run(db, OWNER, run_id)
+    assert detail["status"] == "failed"
