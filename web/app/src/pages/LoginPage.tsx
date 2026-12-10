@@ -318,16 +318,35 @@ export function LoginPage({ onLoggedIn }: { onLoggedIn: (username: string) => vo
 
     let isDark = isDocumentDark()
     let themeBlend = isDark ? 1 : 0
+    let glDirty = true
     const mql = window.matchMedia('(prefers-color-scheme: dark)')
     const syncTheme = () => {
       isDark = isDocumentDark()
+      glDirty = true
+    }
+    const onVisibility = () => {
+      if (!document.hidden) {
+        glDirty = true
+      }
     }
     const observer = new MutationObserver(syncTheme)
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
     mql.addEventListener('change', syncTheme)
+    document.addEventListener('visibilitychange', onVisibility)
 
-    // 1. 初始化 WebGL 连续光照着色器（无 GPU 环境时优雅跳过，使用 CSS 后备渐变）
-    const gl = glCanvas.getContext('webgl', { alpha: false, antialias: false, depth: false, stencil: false })
+    // 1. 初始化 WebGL 连续光照着色器：无硬件 GPU 时（如 CI 的 SwiftShader 软算或关了硬件加速）
+    //    主动退回 CSS 渐变，避免 CPU 逐像素软算拖慢页面交互；preserveDrawingBuffer 让浅色静态帧无需每帧重绘
+    const gl = glCanvas.getContext('webgl', {
+      alpha: false,
+      antialias: false,
+      depth: false,
+      stencil: false,
+      failIfMajorPerformanceCaveat: true,
+      preserveDrawingBuffer: true,
+    })
+    if (!gl) {
+      glCanvas.style.display = 'none'
+    }
     let glProg: WebGLProgram | null = null
     let glBuf: WebGLBuffer | null = null
     let vs: WebGLShader | null = null
@@ -388,6 +407,7 @@ export function LoginPage({ onLoggedIn }: { onLoggedIn: (username: string) => vo
         glCanvas.width = pw
         glCanvas.height = ph
         gl.viewport(0, 0, pw, ph)
+        glDirty = true
       }
     }
     resizeCanvases()
@@ -569,6 +589,8 @@ export function LoginPage({ onLoggedIn }: { onLoggedIn: (username: string) => vo
       resizeCanvases()
       updateBookmarkPosition(modeRef.current)
     }
+    const resizeObserver = new ResizeObserver(onResize)
+    resizeObserver.observe(stage)
 
     stage.addEventListener('mousemove', onMouseMove)
     stage.addEventListener('mouseleave', onMouseLeave)
@@ -747,29 +769,43 @@ export function LoginPage({ onLoggedIn }: { onLoggedIn: (username: string) => vo
       const sr = stage.getBoundingClientRect()
 
       if (gl && glProg && sr.width > 0 && sr.height > 0) {
-        resizeCanvases()
         const goalDark = isDark ? 1 : 0
-        themeBlend += (goalDark - themeBlend) * Math.min(1, dt * 8.5)
-
-        let seamUvX = 0.56
-        const seamEl = seamRef.current
-        if (seamEl) {
-          const smr = seamEl.getBoundingClientRect()
-          if (smr.width > 0 || smr.height > 0) {
-            seamUvX = (smr.left - sr.left) / sr.width
+        if (Math.abs(goalDark - themeBlend) < 0.001) {
+          if (themeBlend !== goalDark) {
+            themeBlend = goalDark
+            glDirty = true
           }
+        } else {
+          themeBlend += (goalDark - themeBlend) * Math.min(1, dt * 8.5)
+          glDirty = true
         }
-        const candlePt = ptOf('login-pt-candle', sr)
-        const cx = candlePt ? candlePt.x / sr.width : 0.44
-        const cy = candlePt ? candlePt.y / sr.height : 0.45
+        // 浅色背景不随时间变化，只在首次/缩放/切换主题时重绘一帧；深色烛光有缓慢呼吸才逐帧重绘
+        if (themeBlend > 0) {
+          glDirty = true
+        }
 
-        gl.useProgram(glProg)
-        gl.uniform2f(uRes, glCanvas.width, glCanvas.height)
-        gl.uniform1f(uTime, tSec)
-        gl.uniform1f(uDark, themeBlend)
-        gl.uniform1f(uSeamX, seamUvX)
-        gl.uniform2f(uCandle, cx, cy)
-        gl.drawArrays(gl.TRIANGLES, 0, 3)
+        if (glDirty) {
+          let seamUvX = 0.56
+          const seamEl = seamRef.current
+          if (seamEl) {
+            const smr = seamEl.getBoundingClientRect()
+            if (smr.width > 0 || smr.height > 0) {
+              seamUvX = (smr.left - sr.left) / sr.width
+            }
+          }
+          const candlePt = ptOf('login-pt-candle', sr)
+          const cx = candlePt ? candlePt.x / sr.width : 0.44
+          const cy = candlePt ? candlePt.y / sr.height : 0.45
+
+          gl.useProgram(glProg)
+          gl.uniform2f(uRes, glCanvas.width, glCanvas.height)
+          gl.uniform1f(uTime, tSec)
+          gl.uniform1f(uDark, themeBlend)
+          gl.uniform1f(uSeamX, seamUvX)
+          gl.uniform2f(uCandle, cx, cy)
+          gl.drawArrays(gl.TRIANGLES, 0, 3)
+          glDirty = false
+        }
       }
 
       drawStardust(dt, tSec)
@@ -921,7 +957,9 @@ export function LoginPage({ onLoggedIn }: { onLoggedIn: (username: string) => vo
       cancelAnimationFrame(rafId)
       clearInterval(sparkTimer)
       observer.disconnect()
+      resizeObserver.disconnect()
       mql.removeEventListener('change', syncTheme)
+      document.removeEventListener('visibilitychange', onVisibility)
       stage.removeEventListener('mousemove', onMouseMove)
       stage.removeEventListener('mouseleave', onMouseLeave)
       window.removeEventListener('resize', onResize)

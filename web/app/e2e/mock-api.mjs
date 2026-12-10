@@ -236,7 +236,7 @@ const sessions = new Map() // 令牌 -> 用户名
 const attempts = new Map() // 用户名 -> 最近的尝试时刻（毫秒）
 
 function limitOf(username) {
-  return username === 'test_lock' ? { max: 3, ms: 2000 } : { max: 10, ms: 600_000 }
+  return username === 'test_lock' ? { max: 3, ms: 3000 } : { max: 10, ms: 600_000 }
 }
 
 function tokenOf(request) {

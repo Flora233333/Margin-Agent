@@ -45,7 +45,7 @@ test('A 的题 B 看不到：B 的历史列表里没有，直接打开地址显�
 })
 
 test('密码不对：提示并清空密码；连续试太多被锁住、按钮不能点，时间到了自动恢复、能登录', async ({ page }) => {
-  // 假 API 里 test_lock 只能试 3 次、锁 2 秒（真 API 是 10 次、10 分钟）
+  // 假 API 里 test_lock 只能试 3 次、锁 3 秒（真 API 是 10 次、10 分钟）
   await page.goto('/login')
   for (let i = 0; i < 3; i++) {
     await fillLogin(page, 'test_lock', 'wrong password')
@@ -59,7 +59,7 @@ test('密码不对：提示并清空密码；连续试太多被锁住、按钮�
   await page.getByLabel('密码').fill(PASSWORD)
   await expect(page.getByRole('button', { name: '登录' })).toBeDisabled()
 
-  await expect(page.getByRole('button', { name: '登录' })).toBeEnabled({ timeout: 5000 })
+  await expect(page.getByRole('button', { name: '登录' })).toBeEnabled({ timeout: 8000 })
   await expect(page.getByRole('alert')).toHaveCount(0)
   await page.getByRole('button', { name: '登录' }).click()
   await expect(page).toHaveURL('/')
