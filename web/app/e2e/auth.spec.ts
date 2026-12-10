@@ -94,3 +94,88 @@ test('退出：回到登录页；再打开题目页要重新登录，登录前�
   await expect(page).toHaveURL(`/login?next=%2Fruns%2F${id}`)
   await expect(page.locator('.bubble')).toHaveCount(0)
 })
+
+test('切换账号后：上一账号迟到的历史列表不会写进新账号侧栏，迟到的旧 401 也不会把新账号踢走', async ({ page }) => {
+  await loginAs(page, 'dev')
+  const devRunId = await replayId(page, 'num_short')
+
+  let releaseStaleList!: () => void
+  const staleListGate = new Promise<void>((resolve) => {
+    releaseStaleList = resolve
+  })
+  let markListIntercepted!: () => void
+  const listIntercepted = new Promise<void>((resolve) => {
+    markListIntercepted = resolve
+  })
+  let interceptFirstList = true
+
+  await page.route('**/api/runs', async (route) => {
+    if (route.request().method() === 'GET' && interceptFirstList) {
+      interceptFirstList = false
+      markListIntercepted()
+      await staleListGate
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([
+          {
+            id: devRunId,
+            question: fixture('num_short').detail.question,
+            title: '上一账号的历史题',
+            status: 'completed',
+            created_at: '2026-10-22T00:00:00Z',
+          },
+        ]),
+      })
+      return
+    }
+    await route.continue()
+  })
+
+  let releaseStale401!: () => void
+  const stale401Gate = new Promise<void>((resolve) => {
+    releaseStale401 = resolve
+  })
+  let mark401Intercepted!: () => void
+  const stale401Intercepted = new Promise<void>((resolve) => {
+    mark401Intercepted = resolve
+  })
+  let interceptFirstDetail = true
+
+  await page.route(`**/api/runs/${devRunId}`, async (route) => {
+    if (route.request().method() === 'GET' && interceptFirstDetail) {
+      interceptFirstDetail = false
+      mark401Intercepted()
+      await stale401Gate
+      await route.fulfill({
+        status: 401,
+        contentType: 'application/json',
+        body: JSON.stringify({ detail: '请先登录' }),
+      })
+      return
+    }
+    await route.continue()
+  })
+
+  await page.goto(`/runs/${devRunId}`)
+  await expect(page.locator('.account-name')).toContainText('dev')
+  await Promise.all([listIntercepted, stale401Intercepted])
+
+  // A 的两个请求还在路上时，同一标签页退出并切换成 B 登录
+  await page.locator('.sidebar').hover()
+  await page.getByRole('button', { name: '退出' }).click()
+  await expect(page).toHaveURL('/login')
+  await fillLogin(page, 'test_b', PASSWORD)
+  await expect(page).toHaveURL('/')
+  await expect(page.locator('.account-name')).toContainText('test_b')
+  await expect(page.locator('.history .run')).toHaveCount(0)
+
+  // 放行 A 时代迟到的成功响应与 401 响应
+  releaseStaleList()
+  releaseStale401()
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 150)))
+
+  await expect(page).toHaveURL('/')
+  await expect(page.locator('.account-name')).toContainText('test_b')
+  await expect(page.locator('.history .run')).toHaveCount(0)
+})

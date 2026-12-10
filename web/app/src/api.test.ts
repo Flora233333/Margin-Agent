@@ -1,5 +1,10 @@
-import { describe, expect, test } from 'vitest'
-import { describeError } from './api'
+import { afterEach, describe, expect, test, vi } from 'vitest'
+import { bumpSession, describeError, getMe, setUnauthorizedHandler } from './api'
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  setUnauthorizedHandler(() => {})
+})
 
 describe('describeError', () => {
   test('422 字段错误变成一句中文，而不是把 JSON 原样显示给用户', () => {
@@ -17,5 +22,41 @@ describe('describeError', () => {
 
   test('转发失败时响应不是 JSON，也要给出说明而不是 undefined', () => {
     expect(describeError(502, undefined)).toBe('请求失败（HTTP 502）')
+  })
+})
+
+describe('sessionVersion', () => {
+  test('切换账号（bumpSession）后，旧会话迟到的 401 不触发全局未登录处理，新会话的 401 照常触发', async () => {
+    const resolvers: Array<(res: Response) => void> = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => new Promise<Response>((resolve) => resolvers.push(resolve))),
+    )
+    let unauthorizedCount = 0
+    setUnauthorizedHandler(() => {
+      unauthorizedCount += 1
+    })
+
+    const staleReq = getMe()
+    bumpSession() // 模拟在途期间用户退出并登录了新账号
+
+    resolvers[0](
+      new Response(JSON.stringify({ detail: '请先登录' }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    )
+    await expect(staleReq).rejects.toMatchObject({ status: 401 })
+    expect(unauthorizedCount).toBe(0)
+
+    const freshReq = getMe()
+    resolvers[1](
+      new Response(JSON.stringify({ detail: '请先登录' }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    )
+    await expect(freshReq).rejects.toMatchObject({ status: 401 })
+    expect(unauthorizedCount).toBe(1)
   })
 })

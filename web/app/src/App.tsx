@@ -11,7 +11,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { getMe, listRuns, logout, type RunSummary, setUnauthorizedHandler } from './api'
+import { bumpSession, getMe, getSessionVersion, listRuns, logout, type RunSummary, setUnauthorizedHandler } from './api'
 import { LOGIN_PATH, loginPath, safeNext } from './auth'
 import { Composer } from './components/Composer'
 import { IconSprite } from './components/Icons'
@@ -46,13 +46,23 @@ export function App() {
   // 401 的处理函数只在启动时设置一次，要从它里面读“最新的”当前用户，所以另存一份在 ref 里
   const whoRef = useRef<Who>(undefined)
   const changeWho = useCallback((next: Who) => {
+    bumpSession() // 退出后即使用同一个用户名重新登录，也是一轮新会话
     whoRef.current = next
     setWho(next)
   }, [])
 
   const reloadRuns = useCallback(() => {
-    // 列表取失败不影响主流程（左栏暂时是旧的），只在控制台留个记录
-    listRuns().then(setRuns, (e) => console.warn('历史列表加载失败', e))
+    const version = getSessionVersion()
+    // 列表取失败不影响主流程（左栏暂时是旧的），只在控制台留个记录；
+    // 若请求途中切换了账号，丢弃上一会话晚到的结果，避免写进当前侧栏
+    listRuns().then(
+      (items) => {
+        if (getSessionVersion() === version) {
+          setRuns(items)
+        }
+      },
+      (e) => console.warn('历史列表加载失败', e),
+    )
   }, [])
 
   useEffect(() => {
@@ -65,12 +75,16 @@ export function App() {
         navigate(loginPath(window.location.pathname, expired), { replace: true })
       }
     })
+    const version = getSessionVersion()
     getMe().then(
       (me) => {
+        if (getSessionVersion() !== version) {
+          return
+        }
         changeWho(me.username)
         reloadRuns()
       },
-      (e) => e.status !== 401 && changeWho(''), // 401 已经由上面的处理函数接手
+      (e) => getSessionVersion() === version && e.status !== 401 && changeWho(''), // 401 已经由上面的处理函数接手
     )
   }, [changeWho, reloadRuns])
 
@@ -85,7 +99,9 @@ export function App() {
   )
 
   const onLogout = useCallback(() => {
-    // 退出请求失败（断网）也照样回登录页：本地当作已退出，cookie 留在浏览器里，下次退出或过期时清掉
+    // 点退出的瞬间先作废当前会话在途的请求；等退出请求返回后再跳登录页，确保服务端 session 已清掉
+    // （断网失败也照样回登录页：本地当作已退出，cookie 留在浏览器里，下次退出或过期时清掉）
+    bumpSession()
     void logout()
       .catch(() => {})
       .finally(() => {
@@ -120,8 +136,8 @@ export function App() {
       <Sidebar runs={runs} activeId={route.page === 'run' ? route.runId : null} username={who} onLogout={onLogout} />
       {route.page === 'new' && <NewRunPage onCreated={onCreated} />}
       {route.page === 'run' && (
-        // key：换一道题时 RunPage 整个重建，题目、事件流（useRunStream）、“加载中…”的计时都从头开始
-        <RunPage key={route.runId} runId={route.runId} onCreated={onCreated} onRunsChanged={reloadRuns} />
+        // key：换一道题或换账号时 RunPage 整个重建，题目、事件流（useRunStream）、“加载中…”的计时都从头开始
+        <RunPage key={`${who}:${route.runId}`} runId={route.runId} onCreated={onCreated} onRunsChanged={reloadRuns} />
       )}
       {route.page === 'not-found' && <NotFound />}
     </div>

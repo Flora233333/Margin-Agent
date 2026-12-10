@@ -707,3 +707,15 @@ Docker 网关，限流靠键里的用户名区分人（取舍 36）。
 **怎么验证的**
 
 - `npm run lint`（oxlint 0 警告 0 错误）、`npm test`（vitest 23/23 通过）、`npm run build`（`tsc -b && vite build` 通过）、`npm run e2e`（Playwright 33/33 通过，含 `auth.spec.ts` 全部 5 个登录场景）。
+
+### M3a-10：切换账号后丢弃旧会话迟到的响应与旧 401
+
+**改了什么**
+
+- [api.ts](../../web/app/src/api.ts)：新增单调递增的登录会话版本号 `sessionVersion`（导出 `getSessionVersion`、`bumpSession`）。`request()` 发出前记下当时的版本号，收到非登录接口的 `401` 时只有版本号未变才调用全局 `onUnauthorized()`。
+- [App.tsx](../../web/app/src/App.tsx)：`changeWho` 每次切换身份与 `onLogout` 点击退出时都递增 `sessionVersion`；启动时的 `getMe()` 与 `reloadRuns()` 在写入 state 前核对版本号，不一致直接丢弃；`RunPage` 的 `key` 拼入当前用户名。
+- 测试：[api.test.ts](../../web/app/src/api.test.ts) 新增 `bumpSession` 后旧请求迟到 `401` 不触发全局跳转的单测；[e2e/auth.spec.ts](../../web/app/e2e/auth.spec.ts) 新增同一标签页拦截延迟旧账号历史请求与 `401`、切换到 `test_b` 后再放行的端到端回归测试。
+
+**为什么**
+
+- 切换账号虽然会先 `setRuns([])` 清空侧栏，但如果上一账号在途的 `GET /runs` 响应比新账号更晚到达，无版本校验时 `setRuns` 会把上一账号的历史标题覆盖进当前账号侧栏；同理，旧会话在途请求迟到的 `401` 也会把刚登录的新账号误踢回登录页。按发出时的会话版本号比对即可把旧会话的全部残留响应隔离干净。

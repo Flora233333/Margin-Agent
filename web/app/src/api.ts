@@ -124,13 +124,26 @@ export function describeError(status: number, detail: unknown): string {
 }
 
 let onUnauthorized = () => {}
+// 登录会话的版本号：每次身份变化（登录、退出、登录失效）时加 1。
+// 请求发出前记下当时的版本号；响应晚到时若版本号已变，说明用户已退出或切到别的账号，不能再触发全局 401 或覆盖新账号的数据。
+let sessionVersion = 0
 
-/** App 启动时设置：任何接口返回 401 时调用它（清掉当前用户、跳登录页） */
+export function getSessionVersion(): number {
+  return sessionVersion
+}
+
+export function bumpSession(): number {
+  sessionVersion += 1
+  return sessionVersion
+}
+
+/** App 启动时设置：当前会话的请求返回 401 时调用它（清掉当前用户、跳登录页） */
 export function setUnauthorizedHandler(handler: () => void): void {
   onUnauthorized = handler
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const sentVersion = sessionVersion
   let response: Response
   try {
     response = await fetch(`/api${path}`, init)
@@ -141,8 +154,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (!response.ok) {
     // Vite 转发失败（API 没启动）时返回的 502/504 不是 JSON，读不出 detail 就用通用说明
     const body = await response.json().catch(() => null)
-    // 登录接口自己的 401 是“用户名或密码不对”，由登录页显示，不算“登录过期”
-    if (response.status === 401 && path !== '/auth/login') {
+    // 登录接口自己的 401 是“用户名或密码不对”，由登录页显示，不算“登录过期”；
+    // 旧会话在途请求晚到 401 时，当前可能已经登上了新账号，不能把新账号踢走
+    if (response.status === 401 && path !== '/auth/login' && sentVersion === sessionVersion) {
       onUnauthorized()
     }
     const retryAfter = Number(response.headers.get('Retry-After') ?? 0)
