@@ -20,7 +20,7 @@ test('登录后只回本站的页面，别人塞进地址栏的外站地址一�
 })
 
 test('被锁住的提示按分钟向上取整：还剩 9 分 1 秒说 10 分钟', () => {
-  expect(lockedMessage(541)).toBe('尝试次数太多，请 10 分钟后再试。')
-  expect(lockedMessage(60)).toBe('尝试次数太多，请 1 分钟后再试。')
-  expect(lockedMessage(1)).toBe('尝试次数太多，请 1 分钟后再试。')
+  expect(lockedMessage(541)).toBe('尝试次数太多，请 10 分钟后再试')
+  expect(lockedMessage(60)).toBe('尝试次数太多，请 1 分钟后再试')
+  expect(lockedMessage(1)).toBe('尝试次数太多，请 1 分钟后再试')
 })

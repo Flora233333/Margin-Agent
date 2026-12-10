@@ -33,5 +33,5 @@ export function safeNext(next: string | null): string {
 
 /** 被锁住时的提示：剩余秒数向上取整成分钟，和后端 429 的说法一致 */
 export function lockedMessage(secondsLeft: number): string {
-  return `尝试次数太多，请 ${Math.ceil(secondsLeft / 60)} 分钟后再试。`
+  return `尝试次数太多，请 ${Math.ceil(secondsLeft / 60)} 分钟后再试`
 }

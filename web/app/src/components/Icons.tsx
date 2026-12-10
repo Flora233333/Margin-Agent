@@ -21,6 +21,10 @@ export function IconSprite() {
       <symbol id="i-panel" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round"><rect x="2.5" y="3" width="11" height="10" rx="1.5" /><path d="M10 3v10" /></symbol>
       <symbol id="i-chev-left" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"><path d="M10 3.5 5.5 8l4.5 4.5" /></symbol>
       <symbol id="i-alert" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round"><circle cx="8" cy="8" r="5.5" /><path d="M8 5v3.5M8 11h.01" /></symbol>
+      <symbol id="i-user" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round"><circle cx="8" cy="5.3" r="2.6" /><path d="M3.1 13.4c.8-2.3 2.6-3.6 4.9-3.6s4.1 1.3 4.9 3.6" /></symbol>
+      <symbol id="i-lock" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round"><rect x="3.4" y="7.2" width="9.2" height="6.3" rx="1.6" /><path d="M5.3 7.2V5.3a2.7 2.7 0 0 1 5.4 0v1.9" /></symbol>
+      <symbol id="i-eye" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round"><path d="M1.8 8s2.3-4.2 6.2-4.2S14.2 8 14.2 8s-2.3 4.2-6.2 4.2S1.8 8 1.8 8Z" /><circle cx="8" cy="8" r="1.9" /></symbol>
+      <symbol id="i-eye-off" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round"><path d="M2.5 2.5l11 11M6.7 6.8a1.9 1.9 0 0 0 2.5 2.5M3.6 5.2C2.4 6.4 1.8 8 1.8 8s2.3 4.2 6.2 4.2c1.3 0 2.4-.4 3.3-1M6.2 4c.6-.1 1.2-.2 1.8-.2 3.9 0 6.2 4.2 6.2 4.2a10.4 10.4 0 0 1-1.9 2.5" /></symbol>
     </svg>
   )
 }

@@ -11,8 +11,7 @@
 
 ## 总览
 
-**对应提交**：`83d5349`（M3a-0）… M3a-8，按 §5.10 的拆分一个提交一件事，共 10 个：实验 A1～A6 没有发现代码问题；
-收尾前重跑测试发现限流的一个测试时间余量太小，单独修了（`5bd7f0b` M3a-4a，见 M3a-8 一节）。
+**对应提交**：`83d5349`（M3a-0）… M3a-8（共 10 个，含收尾前放宽限流测试时间余量的 `5bd7f0b` M3a-4a），以及作者 review 登录页后换用黄金比例书卷双栏版的 M3a-9。实验 A1～A6 没有发现代码问题。
 阶段报告（为什么做、一次登录怎么走、实验截图、待确认的取舍）：[../M3a_阶段报告.html](../M3a_阶段报告.html)。
 
 **改动的文件**（不含文档）：
@@ -25,7 +24,7 @@
 | 后端 | [api.py](../../src/margin/api.py) | `/auth/login`、`/auth/logout`、`/auth/me`；`current_user` 依赖代替 `DEV_USER_ID`；全局的 Origin 检查 |
 | 后端 | [settings.py](../../src/margin/settings.py)、[.env.example](../../.env.example) | 允许的 Origin、cookie 是否 Secure、限流次数和窗口 |
 | 脚本 | [scripts/create_user.py](../../scripts/create_user.py)（新） | 建账号 / 改密码（交互输入，不进命令行历史） |
-| 前端 | [pages/LoginPage.tsx](../../web/app/src/pages/LoginPage.tsx)、[styles/login.css](../../web/app/src/styles/login.css)（新） | 登录页（设计稿方案 A） |
+| 前端 | [pages/LoginPage.tsx](../../web/app/src/pages/LoginPage.tsx)、[styles/login.css](../../web/app/src/styles/login.css)、`public/folio-*.webp` | 登录页（初版方案 A，M3a-9 改为方案 B 黄金比例书卷 + 朱丝双栏版） |
 | 前端 | [auth.ts](../../web/app/src/auth.ts)（新）、[api.ts](../../web/app/src/api.ts)、[App.tsx](../../web/app/src/App.tsx)、[router.ts](../../web/app/src/router.ts) | 统一处理 401、登录后回原页面、启动时问当前用户 |
 | 前端 | [Sidebar.tsx](../../web/app/src/components/Sidebar.tsx)、[useRunStream.ts](../../web/app/src/useRunStream.ts) | 侧栏账号和退出；事件流断开时查一次是否过期 |
 | 设计稿 | [web/design/login.html](../../web/design/login.html)（新） | 三个方案 × 五种状态 × 深浅色 × 窄屏 |
@@ -683,3 +682,28 @@ Docker 网关，限流靠键里的用户名区分人（取舍 36）。
 - 为什么 CI 和 M3a-4 时没暴露：CI 里测试和 Redis 在同一台 Linux 上，同一个时钟；本机是两个时钟，偏差还会随 WSL 的时间同步变化。
 - 对真实使用的影响：限流只按 Redis 一个时钟算，不受影响。前端的倒计时用的是浏览器的时钟，两边走得不一样快时，
   按钮可能早几秒恢复，这时点登录会再收到一个很短的 `Retry-After`、重新倒计时（A5 里按钮恢复的时刻和 Redis 算的只差 1 秒左右）。
+
+### M3a-9：登录页换用黄金比例书卷双栏方案（取舍 28 修订）
+
+**改了什么**
+
+- [pages/LoginPage.tsx](../../web/app/src/pages/LoginPage.tsx)、[styles/login.css](../../web/app/src/styles/login.css)：
+  按作者意见从方案 A（居中卡片）换为方案 B 细化版——`1 : 1.618` 黄金比例双栏画幅。左栏放置真透明 `RGBA` 三层书卷纸雕
+  （`web/app/public/folio-light.webp`、`folio-dark.webp`）、细线套准角标、克制的微星尘粒子与题记“朱丝系卷 · 落墨有据”；
+  背景采用 32-bit `highp float` WebGL 片元着色器（带 Jimenez IGN 三角抖动消除深色烛光渐变的 8-bit 色带，不支持 WebGL 时自动回退 CSS，卸载时释放全部 GPU 资源）；
+  中间用 9 节点欠阻尼弹簧 Catmull-Rom 朱丝连接左栏原卷锚点与右栏当前激活输入框（切换输入框时产生横向波腹摆动，输入时触发流光脉冲）；
+  右栏为双层装裱极简登录卡片，带密码明文切换按钮（`aria-label="显示明文" / "隐藏明文"`）。保留 `login.css` 末尾主界面 `Sidebar.tsx` 复用的 `.account*` 样式。
+- [components/Icons.tsx](../../web/app/src/components/Icons.tsx)：补充登录输入框与明文切换所需的 `i-user`、`i-lock`、`i-eye`、`i-eye-off` 图标。
+- 文案精简（[LoginPage.tsx](../../web/app/src/pages/LoginPage.tsx)、[auth.ts](../../web/app/src/auth.ts)、[auth.test.ts](../../web/app/src/auth.test.ts)、[e2e/auth.spec.ts](../../web/app/e2e/auth.spec.ts)）：
+  去掉卡片副标题；过期提示缩短为“登录已过期，请重新登录”；登录页所有状态提示去掉末尾句号。
+- 顺带收录学习笔记 `review/数据库基础_外键与JOIN.md`，并把 `.playwright-cli/` 加入 `.gitignore`。
+
+**为什么**
+
+- 初版方案 B 左栏放写死的示例问答，既要随产品维护又容易显得杂乱；换成抽象的三层书卷纸雕 + 一根连到输入框的朱丝，既不暴露内部界面，又能直观传达“每一句结论皆有明线可溯原卷”的产品气质，左右分区清晰又连为一体。
+- 2K / 4K 宽屏下若按 `100vw` 撑满，左右元素会显得过小且疏离；限制在 `1 : 1.618` 黄金矩形容器内并随 `vh` 流体缩放后，宽屏和常规屏比例一致，≤780px 窄屏自动隐藏左栏与朱丝、退化为稳妥的单栏卡片。
+- Playwright 端到端测试里 `page.getByLabel('密码')` 默认做子串匹配，所以明文切换按钮的 `aria-label` 用“显示明文 / 隐藏明文”避开“密码”二字，保证严格模式下选择器唯一。
+
+**怎么验证的**
+
+- `npm run lint`（oxlint 0 警告 0 错误）、`npm test`（vitest 23/23 通过）、`npm run build`（`tsc -b && vite build` 通过）、`npm run e2e`（Playwright 33/33 通过，含 `auth.spec.ts` 全部 5 个登录场景）。

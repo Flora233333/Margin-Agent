@@ -49,13 +49,13 @@ test('密码不对：提示并清空密码；连续试太多被锁住、按钮�
   await page.goto('/login')
   for (let i = 0; i < 3; i++) {
     await fillLogin(page, 'test_lock', 'wrong password')
-    await expect(page.getByRole('alert')).toHaveText('用户名或密码不对。')
+    await expect(page.getByRole('alert')).toHaveText('用户名或密码不对')
     await expect(page.getByLabel('密码')).toHaveValue('')
     await expect(page.getByLabel('密码')).toBeFocused()
   }
 
   await fillLogin(page, 'test_lock', 'wrong password')
-  await expect(page.getByRole('alert')).toHaveText('尝试次数太多，请 1 分钟后再试。')
+  await expect(page.getByRole('alert')).toHaveText('尝试次数太多，请 1 分钟后再试')
   await page.getByLabel('密码').fill(PASSWORD)
   await expect(page.getByRole('button', { name: '登录' })).toBeDisabled()
 
@@ -74,7 +74,7 @@ test('执行中登录过期：事件流重连拿到 401 → 跳登录页并提�
   await page.request.post(`${MOCK_API}/__expire?username=test_c`) // 登录过期，并断开正开着的事件流
 
   await expect(page).toHaveURL(`/login?next=%2Fruns%2F${id}&expired=1`, { timeout: 15_000 })
-  await expect(page.getByText('登录已过期，请重新登录。登录后会回到刚才打开的页面。')).toBeVisible()
+  await expect(page.getByText('登录已过期，请重新登录')).toBeVisible()
   await fillLogin(page, 'test_c', PASSWORD)
   await expect(page).toHaveURL(`/runs/${id}`)
   await waitSettled(page)
