@@ -13,7 +13,7 @@ from typing import Any
 from sqlalchemy import Engine, func, select, text, update
 from sqlalchemy.orm import Session
 
-from .models import Attempt, Event, Outbox, Run, Step, User
+from .models import Attempt, Event, Outbox, Run, Step
 
 OUTBOX_CHANNEL = "outbox"  # LISTEN / NOTIFY 的频道名：有新的 outbox 待投递
 RUN_EVENTS_CHANNEL = "run_events"  # 频道名：某个 run 有新事件（附带 run_id），见 event_hub.py
@@ -107,10 +107,14 @@ def _lock_user(session: Session, owner_id: int) -> None:
 
     为什么要加这把锁：PG 默认的 READ COMMITTED 下，用户在 19/20 时手快同时双击发出两条请求，
     不加锁的话两条事务会同时数到 19、同时插入，冲破上限变成 21。
-    锁住用户自己的这一行后，第 2 条请求会在门口等第 1 条提交完再数（仅卡自己 1～2 毫秒，不卡别人）；
-    且 create_run 和 regenerate 都按“先锁 users -> 再锁 runs”的固定顺序拿锁，不会死锁。
+    用 FOR NO KEY UPDATE 而不是 FOR UPDATE：两个提交请求之间仍然互斥排队（防穿限效果完全一样），
+    但它不挡外键检查拿的 FOR KEY SHARE 共享锁——这样后台 dispatcher 首次往 user_dispatch 表
+    插入该用户的游标（外键指向 users.id）并等 RabbitMQ 确认期间，用户提交新题不会被外键锁卡住。
     """
-    session.execute(select(User.id).where(User.id == owner_id).with_for_update()).scalar_one()
+    session.execute(
+        text("SELECT id FROM users WHERE id = :uid FOR NO KEY UPDATE"),
+        {"uid": owner_id},
+    ).scalar_one()
 
 
 def _check_quota(session: Session, owner_id: int, hourly_limit: int) -> datetime:

@@ -1,10 +1,16 @@
 """Dispatcher：把 outbox 里待投递的 attempt 发到 RabbitMQ 队列；顺带做租约巡检和消息丢失对账。
 
-启动：python -m margin.dispatcher（compose 里的 dispatcher 服务）
+启动：python -m margin.dispatcher（compose 里的 dispatcher 服务，单实例运行）
 
 为什么不在 API 里直接发 Celery 消息：见 runs._enqueue_attempt 的 Outbox 说明。
 API 只负责把“要投递”写进 outbox 表（和建任务同一个事务）并 NOTIFY；这里平时在 LISTEN 上等通知，
 被叫醒就扫一次 outbox，发出去后标记 sent。最多等 10 秒也会自己扫一次（兜底，见 main）。
+
+多用户公平调度（M3b-5，单实例 dispatcher 负责全局排座）：
+    1. 单人并发封顶：每个用户未结束的题按先后排号，只有前 3 道（user_max_active_runs）有资格投递，
+       第 4 道起留在 outbox 排队，绝不把所有 worker 占满；
+    2. 按用户轮流派发：多个人都有题在等空位时，先发各人的第 1 道待发题，同一轮次内谁最久没被派过
+       （user_dispatch.last_sent_at 最早，没派过的排最前）就先发谁。
 
 投递语义是“至少一次”：消息发出去了、但标记 sent 的事务没提交成功（例如这时进程崩溃），
 下一轮会再发一次。重复的消息没关系——worker 领取执行权时只有一个能成功（lease.claim）。
@@ -26,12 +32,13 @@ from amqp.exceptions import NotFound, RecoverableConnectionError
 from celery import Celery
 from kombu import Connection
 from kombu.exceptions import OperationalError
-from sqlalchemy import Engine, func, select, update
+from sqlalchemy import Engine, Subquery, func, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from . import lease
 from .db import get_engine
-from .models import Attempt, Outbox, Run
+from .models import Attempt, Outbox, Run, UserDispatch
 from .runs import OUTBOX_CHANNEL, add_event, notify_outbox
 from .settings import get_settings
 
@@ -51,6 +58,7 @@ RESEND_AFTER = timedelta(minutes=1)  # 发出 1 分钟还没 claim 就重发；�
 MAX_REDELIVERIES = 3  # 最多重发 3 次，之后再等一个间隔还没 claim 就把 attempt 判为失败
 BACKLOG_WARN_SECONDS = 120  # RabbitMQ 里就绪数连续 2 分钟不为 0：记 warning（M6 接告警）
 TASK_QUEUE = "celery"  # Celery 默认的任务队列名；worker 和 dispatcher 都没改过它
+DEFAULT_USER_MAX_ACTIVE = 3  # 每个用户最多同时有几道题在途（配置项 user_max_active_runs）
 
 
 def free_slots(session: Session, capacity: int) -> int:
@@ -69,34 +77,92 @@ def free_slots(session: Session, capacity: int) -> int:
     return capacity - session.scalar(select(running + unclaimed))
 
 
-def dispatch_once(engine: Engine, publish: Callable[[int], None], capacity: int) -> int:
-    """投递一轮：worker 有几个空位就取几条到期的 pending 记录逐条发送，返回发送成功的条数。
+def _eligible_pending_outbox(user_max_active: int) -> Subquery:
+    """找出每个用户排进前 user_max_active 名、目前还在 outbox 待投递的记录。
 
-    有空位才发（M1.6，D28）：消息只在 worker 能马上接手时才进 RabbitMQ，积压留在 outbox 里
-    （pending，按 id 先进先出）。这样 RabbitMQ 里几乎没有排队的消息，“发出去很久还没被 claim”
-    就只可能是丢了，对账只看时间就够（resend_lost）。capacity 为 0（还没读到队列状态、
-    读不到、或者没有 worker 在线）时这一轮不发。
+    为什么按“该用户全部未结束的 attempt（running + pending）”统一排号 user_pos：
+        1. 前 3 道只要还没结束（不管是正在 worker 跑、已发 MQ 等领取、还是退避 / 待重发），
+           第 4 道就一直是第 4 名，绝不会越过第 3 道提前发出——否则第 3 道恢复或旧消息被领取时，
+           该用户就会冲上 4 道；
+        2. 前 3 道里任意一道结束（completed / failed），自动离开列表，第 4 道升为第 3 名。
+    dispatch_once 和 seconds_until_due 共用这一个子查询，保证“发不发”和“睡多久”口径完全一致。
+    """
+    unfinished = (
+        select(
+            Attempt.id.label("attempt_id"),
+            Run.owner_id.label("owner_id"),
+            func.row_number()
+            .over(partition_by=Run.owner_id, order_by=Attempt.id)
+            .label("user_pos"),
+        )
+        .join(Run, Run.id == Attempt.run_id)
+        .where(Attempt.status.in_(["running", "pending"]))
+        .subquery("unfinished")
+    )
+    return (
+        select(
+            Outbox.id.label("outbox_id"),
+            Outbox.next_attempt_at.label("next_attempt_at"),
+            unfinished.c.owner_id.label("owner_id"),
+        )
+        .join(unfinished, unfinished.c.attempt_id == Outbox.attempt_id)
+        .where(unfinished.c.user_pos <= user_max_active, Outbox.status == "pending")
+        .subquery("eligible")
+    )
 
-    FOR UPDATE SKIP LOCKED：锁住取出的行，别的 dispatcher 进程跳过它们去取别的行。
-    现在只有一个 dispatcher，但以后多开几个也不会把同一条记录发两次。
 
-    时间用 clock_timestamp() 而不是 now()：PG 的 now() 是“事务开始的时间”，整个事务里都不变。
-    这一轮的事务从取记录开始，中间要等发送（失败时最多等 5 秒确认），用 now() 的话：
-    退避“2 秒后再试”写进去时已经过期，等于没退避；sent_at 也会早于真正发出的时刻
-    （重发按它算“发出多久了”）。clock_timestamp() 是语句真正执行时的时间。
+def dispatch_once(
+    engine: Engine,
+    publish: Callable[[int], None],
+    capacity: int,
+    *,
+    user_max_active: int = DEFAULT_USER_MAX_ACTIVE,
+) -> int:
+    """投递一轮：worker 有几个空位就取几条合格且到期的 pending 记录逐条发送，返回发送成功的条数。
+
+    有空位才发（M1.6，D28）+ 单人封顶与跨用户公平轮转（M3b-5，D30）：
+        1. 先用 _eligible_pending_outbox 卡住每人最多同时 user_max_active 道；
+        2. 对每个用户当前到期的可发记录按先后编轮次号 pending_rn = 1, 2, 3……
+           先取各人的第 1 道，再取第 2 道；同一轮次号内按 user_dispatch.last_sent_at 升序
+           （NULLS FIRST：新用户最优先，最久没派过的排前面），避免慢任务用户被快任务饿死。
+    窗口函数写在子查询里、外层显式 FOR UPDATE OF outbox SKIP LOCKED：
+        PG 不允许同一层查询既有窗口函数又有 FOR UPDATE；且显式写 OF outbox 只锁 outbox 行，
+        绝不顺带锁住联查的其它表。派发时间记在独立的 user_dispatch 表，不碰 users 表行锁。
+
+    时间用 clock_timestamp() 而不是 now()：这一轮事务中间要等 RabbitMQ 发送确认，
+    clock_timestamp() 才是每条消息真正发出 / 算退避的那一刻。
     """
     with Session(engine) as session, session.begin():
         free = free_slots(session, capacity)
         if free <= 0:
             return 0
-        rows = session.execute(
-            select(Outbox)
+        eligible = _eligible_pending_outbox(user_max_active)
+        ranked = (
+            select(
+                eligible.c.outbox_id,
+                eligible.c.owner_id,
+                func.row_number()
+                .over(partition_by=eligible.c.owner_id, order_by=eligible.c.outbox_id)
+                .label("pending_rn"),
+            )
+            .where(eligible.c.next_attempt_at <= func.now())
+            .subquery("ranked")
+        )
+        candidates = session.execute(
+            select(Outbox, ranked.c.owner_id)
+            .join(ranked, ranked.c.outbox_id == Outbox.id)
+            .outerjoin(UserDispatch, UserDispatch.owner_id == ranked.c.owner_id)
             .where(Outbox.status == "pending", Outbox.next_attempt_at <= func.now())
-            .order_by(Outbox.id).limit(min(free, BATCH))
-            .with_for_update(skip_locked=True)
-        ).scalars().all()
+            .order_by(
+                ranked.c.pending_rn.asc(),
+                UserDispatch.last_sent_at.asc().nulls_first(),
+                Outbox.id.asc(),
+            )
+            .limit(min(free, BATCH))
+            .with_for_update(of=Outbox, skip_locked=True)
+        ).all()
         sent = 0
-        for row in rows:
+        for row, owner_id in candidates:
             try:
                 publish(row.attempt_id)
             except OperationalError:
@@ -107,8 +173,17 @@ def dispatch_once(engine: Engine, publish: Callable[[int], None], capacity: int)
                 row.next_attempt_at = func.clock_timestamp() + delay
                 log.exception("投递 attempt %s 失败（第 %s 次）", row.attempt_id, row.tries)
                 break
+            sent_at = session.execute(
+                pg_insert(UserDispatch)
+                .values(owner_id=owner_id, last_sent_at=func.clock_timestamp())
+                .on_conflict_do_update(
+                    index_elements=[UserDispatch.owner_id],
+                    set_={"last_sent_at": func.clock_timestamp()},
+                )
+                .returning(UserDispatch.last_sent_at)
+            ).scalar_one()
             row.status = "sent"
-            row.sent_at = func.clock_timestamp()
+            row.sent_at = sent_at
             sent += 1
         return sent
 
@@ -307,21 +382,27 @@ def wait_for_notify(listener: psycopg.Connection, timeout: float) -> bool:
     return False
 
 
-def seconds_until_due(engine: Engine, capacity: int) -> float:
-    """离下一条 pending 记录可以投递还有几秒（最多 TICK_SECONDS）。
+def seconds_until_due(
+    engine: Engine,
+    capacity: int,
+    *,
+    user_max_active: int = DEFAULT_USER_MAX_ACTIVE,
+) -> float:
+    """离下一条“具备投递资格”的 pending 记录到期还有几秒（最多 TICK_SECONDS）。
 
     通知只负责“有新任务”“有题结束、空出位子”。投递失败后退避的记录到期时不会有人发通知，
     所以等待时间不能超过它的到期时间；已经到期的（例如一轮超过 BATCH 条没发完）返回 0，
     马上再扫一轮。
-    没有空位时到期了也发不出去，返回 TICK_SECONDS：等有题结束的通知，或者下一次巡检
-    （消费者数可能变了）。不这样判断的话，积压时这里一直返回 0，循环会空转、不停地查库。
+    必须和 dispatch_once 用同一个 _eligible_pending_outbox 过滤：如果全局还有空位，
+    但唯一有积压的用户已经占满 3 道在途，他的第 4 道目前根本不具备投递资格——这里若不把它排除，
+    就会一直返回 0 让主循环 100% CPU 空转查库。排除后返回 TICK_SECONDS 安静等题结束通知。
     """
     with Session(engine) as session:
         if free_slots(session, capacity) <= 0:
             return TICK_SECONDS
+        eligible = _eligible_pending_outbox(user_max_active)
         due = session.scalar(
-            select(func.extract("epoch", func.min(Outbox.next_attempt_at) - func.now()))
-            .where(Outbox.status == "pending")
+            select(func.extract("epoch", func.min(eligible.c.next_attempt_at) - func.now()))
         )
     if due is None:
         return TICK_SECONDS
@@ -378,12 +459,14 @@ def main() -> None:
             last_inspect = time.monotonic()
         # 总位子数用最近一次巡检的消费者数（最多 10 秒前），不在每次投递时都连一次 RabbitMQ
         capacity = queue.consumers * settings.worker_concurrency if queue else 0
-        sent = dispatch_once(engine, publish, capacity)
+        max_active = settings.user_max_active_runs
+        sent = dispatch_once(engine, publish, capacity, user_max_active=max_active)
         if sent:
             log.info("投递 %s 条", sent)
         # 等到：有通知、或最早的退避记录到期、或该巡检了（最多 10 秒）——哪个先到算哪个
         until_inspect = TICK_SECONDS - (time.monotonic() - last_inspect)
-        wait_for_notify(listener, max(0.0, min(seconds_until_due(engine, capacity), until_inspect)))
+        due = seconds_until_due(engine, capacity, user_max_active=max_active)
+        wait_for_notify(listener, max(0.0, min(due, until_inspect)))
 
 
 if __name__ == "__main__":

@@ -72,6 +72,8 @@ class Settings(BaseSettings):
     model_concurrency_overrides: dict[str, PositiveInt] = {}
     # 每个用户任意滑动 1 小时内最多新建几次执行（提交新题和点“重新生成”都算，幂等重放不算）
     hourly_submission_limit: PositiveInt = 20
+    # 每个用户最多同时有几道题在执行或已派发在途（超出部分留在 outbox 排队，不拒绝提交）
+    user_max_active_runs: PositiveInt = 3
 
 
 @cache

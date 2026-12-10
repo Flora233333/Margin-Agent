@@ -148,3 +148,36 @@
 
 - [runs.py](../../src/margin/runs.py) 的 `_lock_user`、`_check_quota` 以及 `create_run` / `regenerate` 里锁与分支的先后顺序；
 - [0009_quota_and_dispatch_cursor.py](../../migrations/versions/0009_quota_and_dispatch_cursor.py) 注释里“为什么 `user_dispatch` 不加在 `users` 表上”。
+
+### M3b-5：每人同时最多 3 道 + 跨轮严格公平投递
+
+**改了什么**
+
+- 修改 [src/margin/settings.py](../../src/margin/settings.py)、[.env.example](../../.env.example)：新增 `user_max_active_runs`（默认 `3`）。
+- 修改 [src/margin/dispatcher.py](../../src/margin/dispatcher.py)：
+  - 明确 `dispatcher` 为单实例部署约束；
+  - 新增 `_eligible_pending_outbox(user_max_active)`：按用户对全部未结束执行（`Attempt.status IN ('running', 'pending')`）以 `Attempt.id` 排号 `user_pos`，只有 `user_pos <= 3` 且还在 `outbox` 待发的记录才具备投递资格；
+  - `dispatch_once` 对合格到期记录按用户内编轮次号 `pending_rn`，左连 `user_dispatch` 表按 `(pending_rn ASC, last_sent_at ASC NULLS FIRST, Outbox.id ASC)` 取前 `min(free, BATCH)` 条，外层显式 `FOR UPDATE OF outbox SKIP LOCKED`，每发成一条就 `UPSERT user_dispatch.last_sent_at = clock_timestamp()`；
+  - `seconds_until_due` 复用同一个 `_eligible_pending_outbox` 子查询，没有合格待发记录时返回 `TICK_SECONDS` 安静休眠。
+- 测试：新增 [tests/test_fair_dispatch_pg.py](../../tests/test_fair_dispatch_pg.py)（单用户 10 道封顶 3 道且 `seconds_until_due` 不返回 `0` 空转、第 3 道退避或重发时第 4 道绝不越位、后来的 B 在下一个空位优先于 A 的积压发出、持有长跑慢任务的 B 跨轮次不被快任务饿死且派单确认期间不阻塞用户交题；同步将 [runs.py](../../src/margin/runs.py) 的用户配额锁细化为 `FOR NO KEY UPDATE`，与首次插入 `user_dispatch` 的外键 `FOR KEY SHARE` 完全兼容）。
+
+**为什么**
+
+1. **为什么资格门槛要给“全部未结束执行（`running + pending`）”统一排号 `user_pos <= 3`，而不是只数“已在途 `< 3`”**：如果 A 的第 3 道刚因 RabbitMQ 确认超时进入 2 秒退避（此时 `Outbox.status = 'pending'`，不算在途），只数在途 `< 3` 会把第 4 道越位发出去；等 2 秒后第 3 道也发出去，或者之前超时那条消息其实被 RabbitMQ 收下了，A 就会冲到 4 道在途。按 `Attempt.id` 固定排前 3 名，前 3 道没退场前第 4 道永远没资格动，顺带让 `seconds_until_due` 在退避期也精确睡第 3 道的退避秒数而不空转。
+2. **为什么同轮次内按 `user_dispatch.last_sent_at` 排序，而不按“当前在跑题数 + 轮次”排序**：如果按当前在跑题数排序，用户 B 有一道耗时 3 分钟的慢题在跑，而另一个槽位里快题用户 A、C、D 每 20 秒跑完一轮（跑完那一刻在跑数是 0，比 B 的 1 小），B 提交的第 2 道题就会被源源不断的快题一直插队饿死。按“谁最久没被派过单”轮转，每个有资格的用户严格轮流拿槽位。
+
+**一个具体例子**
+
+全局 4 个 worker 槽位。用户 A 一口气交了 10 道题（`A1～A10`）：
+- 第一轮 `dispatch_once`：只有 `A1, A2, A3` 满足 `user_pos <= 3`，发出 3 道后停止（留 1 个全局空位），`seconds_until_due` 看到已无合格待发记录，返回 `10s` 安静休眠；
+- 5 秒后用户 B 提交 `B1` 并 `NOTIFY outbox`：dispatcher 立刻醒来，`B1` 是 B 的 `user_pos = 1` 且 `last_sent_at IS NULL`，马上填入第 4 个空位；
+- 若当时只有 3 个全局槽位已被 `A1～A3` 占满，`B1` 进 `outbox` 等候；一旦 `A1` 跑完释放空位，`A4` 和 `B1` 的 `pending_rn` 都是 `1`，但 `B` 的 `last_sent_at` 为 `NULL` 排在 `A` 前面，唯一空位立刻派给 `B1`。
+
+**怎么验证的**
+
+- `conda run -n margin ruff check src tests scripts` 通过；
+- `conda run -n margin pytest` 与 `conda run -n margin pytest -m integration` 通过。
+
+**建议重点看**
+
+- [dispatcher.py](../../src/margin/dispatcher.py) 的 `_eligible_pending_outbox`、`dispatch_once`（为什么窗口函数放子查询、外层写 `FOR UPDATE OF outbox`）与 `seconds_until_due`。
