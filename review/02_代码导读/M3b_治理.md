@@ -4,7 +4,102 @@
 
 一句话：M3a 区分了“当前是谁”，M3b 防止多个人（或单个人连交几十道题）把下游模型网关和上游工作队列打垮——下游按模型限制全局同时调用数（Redis + Lua 信号量，默认 3）并做首片段前退避重试，上游限制每人每小时最多提交 20 次、每人最多同时运行 3 道、调度器按用户轮流公平派单。
 
-前半部分总览在 M3b-8 收尾时补齐；下方“逐步记录”按提交顺序记录每一步改了什么、为什么、具体例子、验证与 review 重点。
+前半部分是总览（M3b-8 收尾补齐），下方“逐步记录”按提交顺序记录每一步改了什么、为什么、具体例子、验证与 review 重点。
+
+## 总览
+
+**对应提交**：`2b62c63`（M3b-1）… M3b-8（共 8 个）。实验 B1～B5 全部符合预期，未发现需要修改业务代码的问题。
+阶段报告（为什么做、上下游两道闸门怎么走、实验详情、分阶段 Codex 审查汇报、待确认的取舍）：[../M3b_阶段报告.html](../M3b_阶段报告.html)。
+
+**改动的文件**（不含文档）：
+
+| 位置 | 文件 | 做什么 |
+|---|---|---|
+| 数据库 | [migrations/versions/0009_quota_and_dispatch_cursor.py](../../migrations/versions/0009_quota_and_dispatch_cursor.py)（新）、[models.py](../../src/margin/models.py) | `attempts` 加 `ix_attempts_created_at` 索引；新建 `user_dispatch(owner_id, last_sent_at)` 公平派单游标表 |
+| 后端 · 下游模型治理 | [semaphore.py](../../src/margin/semaphore.py)（新） | `ModelSemaphore`（Redis 有序集合 + Lua 原子借牌、210 秒逐令牌过期、`ZREM` 归还）与 `GovernedChatModel`（轮询等牌、2 秒 `waiting` 周期推送、租约复核、第 1 层退牌退避重试） |
+| 后端 · 模型客户端 | [llm/client.py](../../src/margin/llm/client.py)、[llm/__init__.py](../../src/margin/llm/__init__.py) | `_DeadlineBackend` / `_DeadlineStream` 底层 180 秒绝对截止时间；`iter_bytes` 增量 SSE 切行；`[DONE]` 结尾校验（`LLMIncompleteStream`）与响应头前可重试判定 `is_retryable_before_output` |
+| 后端 · Worker 接入 | [worker.py](../../src/margin/worker.py)、[lease.py](../../src/margin/lease.py)、[understand.py](../../src/margin/understand.py)、[compose.py](../../src/margin/compose.py) | `execute` 一处套上 `GovernedChatModel` 统一管住主循环、理解题目、撰写回答；`LeaseKeeper.lost` 与 `stop_waiting` 唤醒排队线程；降级分支放行租约失效与治理异常 |
+| 后端 · 上游配额与公平调度 | [runs.py](../../src/margin/runs.py)、[api.py](../../src/margin/api.py)、[dispatcher.py](../../src/margin/dispatcher.py) | `FOR NO KEY UPDATE` 用户行锁 + 1 小时 20 次滑动窗口配额（幂等回放与 `404`/`409` 优先不扣）；`/auth/me` 与 `/auth/login` 返回 `quota_used / quota_limit`；每人未结束执行排前 3 名的到期记录才有资格派发，按 `(pending_rn, last_sent_at NULLS FIRST, outbox.id)` 公平轮转投递 |
+| 配置与部署 | [settings.py](../../src/margin/settings.py)、[.env.example](../../.env.example)、[compose.yaml](../../compose.yaml) | `model_max_concurrency`、`model_concurrency_overrides`、`hourly_submission_limit`、`user_max_active_runs`；`redis` 开启 `--appendonly yes` 并挂 `redisdata` 卷 |
+| 前端 | [api.ts](../../web/app/src/api.ts)、[App.tsx](../../web/app/src/App.tsx)、[Sidebar.tsx](../../web/app/src/components/Sidebar.tsx)、[Composer.tsx](../../web/app/src/components/Composer.tsx)、[LoginPage.tsx](../../web/app/src/pages/LoginPage.tsx)、[RunPage.tsx](../../web/app/src/pages/RunPage.tsx)、[timeline.ts](../../web/app/src/timeline.ts)、[useRunStream.ts](../../web/app/src/useRunStream.ts)、[Work.tsx](../../web/app/src/components/Work.tsx)、[clean.css](../../web/app/src/styles/clean.css)、[login.css](../../web/app/src/styles/login.css) | 侧栏底部 `本小时已用 X / Y 次` 与满额朱批红进度条；登录直取初始配额，页面初始化、提交、重新生成与 `429` 调 `/auth/me` 刷新；`kind="waiting"` 驱动“排队等模型…”过程标题与 `caught_up` 断线复位 |
+| 测试 | `tests/` 4 个新文件 + `test_llm_client.py`、`test_worker_pg.py`、`test_auth_api_pg.py`、`test_ratelimit_pg.py`；`web/app/src/timeline.test.ts`；`web/app/e2e/mock-api.mjs`、`governance.spec.ts` | 新增 30 个自动化测试（后端单元 +9、集成 +17、前端单元 +2、端到端 +2），见下方测试地图 |
+
+**阅读顺序**（从下游保护到上游调度，再到前端）：
+
+1. [semaphore.py](../../src/margin/semaphore.py)：先读文件头注释（为什么不用 `INCR/DECR`）与 12 行 `ACQUIRE_SLOT` Lua 脚本，再看 `GovernedChatModel._acquire_slot` → `_call_once` → `_call_with_retry` 三层分工。
+2. [llm/client.py](../../src/margin/llm/client.py)：看 `call_deadline` 上下文怎么穿过 `_DeadlineBackend` / `_DeadlineStream` 裁剪每次底层 socket 超时，以及 `_chat_stream` 的 `saw_done` 和 `is_retryable_before_output`。
+3. [worker.py](../../src/margin/worker.py)：看 `execute` 如何用一层 `GovernedChatModel` 同时包住主循环、`understand` 和 `compose`，并用 `keeper.lost` 与 `stop_waiting` 协调主副线程。
+4. [runs.py](../../src/margin/runs.py) 与 [dispatcher.py](../../src/margin/dispatcher.py)：看 `create_run` / `regenerate` 的锁与分支先后顺序，以及 `_eligible_pending_outbox` + `user_dispatch` 如何实现“每人封顶 3 道 + 跨轮严格轮流”。
+5. 前端 [timeline.ts](../../web/app/src/timeline.ts)（`waiting` 状态与 `workLabel`）、[App.tsx](../../web/app/src/App.tsx)（`refreshQuota`）与 [Sidebar.tsx](../../web/app/src/components/Sidebar.tsx)（侧栏配额条）。
+
+**两道治理闸门的数据流**：
+
+```text
+【上游：提交配额 + 按用户公平派单】
+浏览器 POST /api/runs（带 Idempotency-Key）
+  ──▶ api / runs.create_run（同一 PG 事务）：
+        ① SELECT id FROM users WHERE id=:uid FOR NO KEY UPDATE（只串行该用户自己的并发提交）
+        ② 查 (owner_id, idempotency_key) 已存在？──是──▶ 同请求体返回 202 原 run_id，参数不同返 409（均不扣配额）
+        ③ 查 ix_attempts_created_at 近 1 小时 attempts >= 20？──是──▶ 429 + Retry-After +“请 N 分钟后再试”
+        ④ 写入 runs + attempts(pending) + outbox(pending) + event，NOTIFY outbox ──▶ 202
+  ──▶ dispatcher.dispatch_once（有全局 worker 空位才取）：
+        ① _eligible_pending_outbox：每个用户全部未结束执行（running + pending）按 attempt.id 排号 <= 3 才有资格
+        ② 合格待发记录按 (用户内轮次 pending_rn ASC, user_dispatch.last_sent_at ASC NULLS FIRST, outbox.id ASC) 排序
+        ③ 发往 RabbitMQ 等发送确认 → 标 outbox.sent + UPSERT user_dispatch.last_sent_at
+
+【下游：模型并发信号量 + 180s 硬截止 + 第 1 层退牌重试】
+worker 子进程 execute()：主循环 chat / 后台 understand / 收尾 compose 共用同一个 GovernedChatModel
+  ──▶ _call_with_retry（最多重试 3 次）：
+        ┌─ _call_once：
+        │   ① Lua 抢 Redis model_slots:<模型>（先清 <= now 过期死牌，未满写入 token，分数 = now + 210s）
+        │      抢不到：每 0.2～0.5s 抖动等待；满 2s（并每 2s 刷新）发 Redis run:<id>:live kind="waiting" → 前端“排队等模型…”
+        │   ② 拿到牌后调 lease.renew 复核 PG 租约有效，并锚定从借牌起算的 180s call_deadline
+        │   ③ 发 HTTP 请求（_DeadlineStream 每次 socket 读写前重算剩余时间；流式必见 data: [DONE]）
+        │   ④ finally：立刻 ZREM 归还自己那张 token
+        └─ 若在收到 200 正文前遇 429 / 502 / 503 或建连失败（且令牌已归还）：
+             不占名额可中断地睡 Retry-After（<=60s）或 1/2/4s+抖动 ──▶ 下一轮重新排队抢牌
+```
+
+**测试地图**（M3b 新增 30 项，一个测试对应一个会出事故的场景）：
+
+| 场景 | 测试 |
+|---|---|
+| 网关迟迟不回响应头，到总截止时间准时掐断 | `test_llm_client.py` · `test_slow_headers_abort_at_total_timeout` |
+| 网关持续滴水无换行字节不卡死，掐断后连接池自愈（含跨包 CRLF/裸 CR） | `test_llm_client.py` · `test_newline_free_body_trickle_aborts_at_deadline_and_pool_recovers` |
+| 慢 DNS 解析与多候选地址试连共享同一个总截止时间 | `test_llm_client.py` · `test_slow_dns_and_multi_address_connect_share_total_deadline` |
+| 单步读超时早于总截止时仍保留 `httpx.ReadTimeout`；代理连接池同样受控 | `test_llm_client.py` · `test_step_read_timeout_before_total_deadline_keeps_httpx_exception`、`test_proxy_mounts_also_receive_deadline_backend` |
+| 20 线程并发争抢与多轮交替借还，同时持牌数从不超过上限 | `test_semaphore_pg.py` · `test_concurrent_callers_never_exceed_model_limit` |
+| 不同模型计数互不干扰，支持按模型单独覆盖上限 | `test_semaphore_pg.py` · `test_limits_are_isolated_per_model_with_overrides` |
+| 旧持有者迟到归还或重复归还，绝不误删别人的活跃名额 | `test_semaphore_pg.py` · `test_releasing_stale_or_duplicate_token_never_frees_others_slot` |
+| 强杀遗留的死令牌到期单独回收，同集合内更长寿命的活跃令牌不受影响 | `test_semaphore_pg.py` · `test_crashed_holder_slot_is_reclaimed_individually_while_active_slot_survives` |
+| 真实 Redis 验证：429 退避睡眠期间名额已空出，其他请求可借走完成调用 | `test_semaphore_pg.py` · `test_real_redis_slot_is_free_for_others_during_retry_backoff` |
+| 流式响应缺 `data: [DONE]` 抛 `LLMIncompleteStream` 且不原地重试 | `test_retry.py` · `test_stream_without_done_raises_incomplete_stream_and_is_not_retried` |
+| 响应头前 `429 / 502 / ConnectError` 退牌退避重试成功；进 200 流后断线绝不重试 | `test_retry.py` · `test_pre_output_transient_errors_retry_and_release_slot_while_sleeping`、`test_error_after_streaming_starts_is_never_retried` |
+| 连续失败最多重试 3 次；超长 `Retry-After`（>60s）快速失败不卡死 worker | `test_retry.py` · `test_retry_stops_at_three_retries_and_fails_fast_on_long_retry_after` |
+| 主循环、并行理解题目、撰写回答共用信号量（上限 1 峰值严格为 1）并收发 `waiting` | `test_worker_pg.py` · `test_all_three_llm_paths_share_semaphore_and_publish_waiting` |
+| 主线程报错立刻唤醒后台排队中的理解线程；排队期间丢租约拿牌后不调模型并退牌 | `test_worker_pg.py` · `test_main_thread_failure_wakes_queued_understand_immediately`、`test_lost_lease_while_waiting_for_slot_aborts_before_calling_llm` |
+| 治理 Redis 挂掉时拒绝裸奔调模型 | `test_worker_pg.py` · `test_semaphore_redis_down_fails_attempt_without_calling_llm` |
+| 提交 + 重新生成共用配额，幂等回放与 `404`/`409` 优先级正确，多用户配额隔离 | `test_quota_pg.py` · `test_quota_counts_submit_and_regenerate_and_preserves_idempotency_and_status_priority` |
+| 同一用户 8 并发争最后 1 个配额名额严格只放行 1 个 | `test_quota_pg.py` · `test_concurrent_submissions_for_last_slot_never_exceed_limit` |
+| 1 小时滑动窗口与调低上限后的 `Retry-After` 计算准确；历史 500 行下查询命中索引 | `test_quota_pg.py` · `test_sliding_window_and_lowered_limit_compute_accurate_retry_after`、`test_recent_attempts_query_uses_created_at_index_over_history` |
+| 单用户 10 道封顶派 3 道且 `seconds_until_due` 安静休眠不空转 | `test_fair_dispatch_pg.py` · `test_single_user_capped_at_three_and_dispatcher_sleeps_without_busy_spin` |
+| 第 3 道退避或重发期间，第 4 道绝不越位替补发出 | `test_fair_dispatch_pg.py` · `test_fourth_attempt_never_leapfrogs_third_in_backoff_or_redelivery` |
+| 后来的用户 B 在下一个空位优先于重度用户 A 的积压发出（B5 两组场景） | `test_fair_dispatch_pg.py` · `test_latecomer_gets_next_free_slot_ahead_of_heavy_users_backlog` |
+| 持有慢任务的用户跨轮次不被快任务插队饿死，且派单网络确认期间不阻塞用户交题 | `test_fair_dispatch_pg.py` · `test_slow_task_user_rotates_fairly_and_publish_does_not_lock_users_row` |
+| 前端：“排队等模型…”在各阶段的标题优先级与 SSE `caught_up` 断线自动复位 | `timeline.test.ts:110`、`timeline.test.ts:129` |
+| 前端 E2E：侧栏配额条实时增长、满额变红、`429` 拦截提示与“排队等模型…”标题切换 | `e2e/governance.spec.ts:11`、`e2e/governance.spec.ts:64` |
+
+合计：后端单元 **83**、集成 **107**（M3b 前 74、90）；前端单元 **26**、端到端 **36**（M3b 前 24、34）；ruff、oxlint、构建全部通过。
+
+**实验结果**（M3b-7，compose 全套 8 个服务，详细记录见下方 M3b-7 一节）：
+
+| # | 实验 | 结果 |
+|---|---|---|
+| B1 | A、B 各交 10 道（双副本自训 `C3`，上限 3） | `1,151` 次 `0.5s` `ZCARD` 采样峰值 **`3`**；`241` 个持牌区间微秒级最大重叠 **`3`**；双副本 `111 / 130` 次；`0` 次 `429`；**`20 / 20` 全部完成** |
+| B2 | 执行中 `SIGKILL` 持牌 worker 子进程 | 两张死令牌当场保留；`99.2s` 判被害执行 `lease_expired`；借牌后 **`210.56s`**（3.51 分钟）死令牌清除；5 道同伴题 **`5 / 5` 完成**，收尾 3 牌可完整借出 |
+| B3 | 上限临时调 8 测网关 429 与第 1 层重试并还原 | 学校网关 `DeepSeek` 实测 `ZCARD` 冲至 **`8`**（深夜未返真实 `429`，10 工具请求遇前置 OpenResty `500` 按设计零重试）；WSL2 确定性假网关真容器链路走通 `Retry-After: 1`（睡 `1.00s`）与指数退避（睡 `2.24s`）退牌重试并 `completed`；还原后上限回 `3`、`.env` `SHA-256` 一致 |
+| B4 | 第 21 次提交配额拦截、幂等重放与窗口滑出 | 提交 + 重新生成满 `20 / 20` 后第 21 次新提交与重新生成均 `429`（`Retry-After: 3490`、“请 59 分钟后再试”）；旧幂等键重放仍 `202`；滑出窗口后恢复 `202` |
+| B5 | A 先交 10 道、B 再交 1 道（4 槽空余 + 3 槽饱和） | 两组派单顺序均为 `A1 → A2 → A3 → B1 → A4 … → A10`（`22 / 22` 完成），A 全程在途峰值严格为 **`3`** |
 
 ## 逐步记录
 
@@ -49,7 +144,7 @@
 
 - 修改 [src/margin/semaphore.py](../../src/margin/semaphore.py)：新增 `GovernedChatModel` 与 `SlotWaitCancelled`。在底层 `ChatModel` 外包一层：每次 `chat` / `complete` 先轮询 `try_acquire`（未抢到时用 `stop_event.wait(0.2～0.5s 抖动)` 可中断睡眠，最长排队 10 分钟），拿到名额后调 `verify_lease()` 向 PG 复核租约并锚定从借牌时刻起算的 `180 秒` `call_deadline`（配合 [client.py](../../src/margin/llm/client.py) 的 `call_deadline` 上下文），最后在退出 HTTP 流后的 `finally` 中归还名额。同一次执行内任一线程排队满 `2 秒` 时发 `waiting` 提示（并每 2 秒周期刷新，只有最后一个排队超 2 秒的线程离开时才发清除片段）。
 - 修改 [src/margin/lease.py](../../src/margin/lease.py)：`LeaseKeeper` 新增 `lost` 事件与 `on_lost` 回调，后台续租发现 `renew() == False` 时立刻唤醒正在排队抢名额的线程。
-- 修改 [src/margin/understand.py](../../src/margin/understand.py)、[src/margin/compose.py](../../src/margin/compose.py)：显式放行 `(LeaseLost, SlotWaitCancelled, redis.RedisError)`，只对真正的模型报错或格式解析错误做降级，不再吞掉租约失效与治理故障。
+- 修改 [src/margin/understand.py](../../src/margin/understand.py)、[src/margin/compose.py](../../src/margin/compose.py)：显式放行 `(LeaseLost, SlotWaitCancelled, redis.RedisError, OperationalError)`，只对真正的模型报错或格式解析错误做降级，不再吞掉租约失效、数据库断连与治理故障。
 - 修改 [src/margin/worker.py](../../src/margin/worker.py)：`execute_attempt` 注入进程级缓存的 `_semaphore()`；`execute` 用 `GovernedChatModel` 统一包住 `make_llm(held.model)`（完整保留 `_llm_for` 的多副本路由与 HTTP 连接池复用），主循环、`understand`、`compose` 三处全部受控；退出 `try` 时在 `finally` 置位 `stop_waiting` 唤醒后台理解线程，并为 `lease.fail` / `lease.finish` 补齐 `LeaseLost` 收口。
 - 修改前端 [web/app/src/timeline.ts](../../web/app/src/timeline.ts)、[useRunStream.ts](../../web/app/src/useRunStream.ts)、[components/Work.tsx](../../web/app/src/components/Work.tsx)：支持 `kind="waiting"` 实时片段；`workLabel` 在未吐出回答首字前将“排队等模型”排在“正在撰写回答”之前（而正在流式输出思考 `live` 时保持“正在思考”）；收到实际内容片段、换 `epoch`、终态事件或 SSE 重连 `caught_up` 时自动清零 `waiting`。
 - 测试：[tests/test_worker_pg.py](../../tests/test_worker_pg.py) 新增 4 个集成测试（三路径共用上限 1 峰值严格为 1 且收发 `waiting`、主线程失败秒唤醒后台排队理解线程、排队期间丢租约拿牌后不调模型并退牌、治理 Redis 挂掉拒绝裸奔调模型）；[web/app/src/timeline.test.ts](../../web/app/src/timeline.test.ts) 新增排队标题切换与 `caught_up` 断线复位测试。
@@ -75,7 +170,7 @@
 
 **建议重点看**
 
-- [semaphore.py](../../src/margin/semaphore.py) 的 `GovernedChatModel._acquire_slot` 与 `_call`（`_notified_waiters` 计数、借牌起算的 `call_deadline`、拿到牌后的 `verify_lease`）；
+- [semaphore.py](../../src/margin/semaphore.py) 的 `GovernedChatModel._acquire_slot` 与 `_call_once`（`_notified_waiters` 计数、借牌起算的 `call_deadline`、拿到牌后的 `verify_lease`）；
 - [worker.py](../../src/margin/worker.py) 里 `execute` 的 `try / except / finally` 顺序（为什么 `stop_waiting.set()` 放在 `finally`）；
 - [timeline.ts](../../web/app/src/timeline.ts) 的 `workLabel` 判断先后顺序与 `caught_up` 复位。
 
@@ -85,7 +180,7 @@
 
 - 修改 [src/margin/llm/client.py](../../src/margin/llm/client.py)、[src/margin/llm/__init__.py](../../src/margin/llm/__init__.py)：
   - 新增 `LLMIncompleteStream`：`_chat_stream` 读完流时若未见过 `data: [DONE]` 就抛异常，拒绝把半截思考、半截正文或半截工具参数当正常回复返回；
-  - 新增 `is_retryable_before_output(exc)`：只有还没进入 `200 OK` 正文读取阶段（`_after_response_start` 未置位）且属于 `HTTP 429 / 502 / 503` 或响应头前连接异常（`ConnectError / ConnectTimeout / PoolTimeout / RemoteProtocolError`）才允许第 1 层重试。
+  - 新增 `is_retryable_before_output(exc)`：只有还没进入 `200 OK` 正文读取阶段（`_after_response_start` 未置位）且属于 `HTTP 429 / 502 / 503` 或响应头前连接异常（`ConnectError / ConnectTimeout / PoolTimeout / ReadError / RemoteProtocolError`）才允许第 1 层重试。
 - 修改 [src/margin/semaphore.py](../../src/margin/semaphore.py)：在 `GovernedChatModel` 外层加入 `_call_with_retry`（最多重试 3 次，指数退避 `1 / 2 / 4 秒 + 抖动`，若响应带 `Retry-After` 且 `<= 60 秒` 则按它等待，超过 60 秒直接快速失败）。重试循环包在 `_call_once` 之外——每次失败先走完 `_call_once` 的 `finally` 归还 Redis 名额，**退避睡眠期间不占用任何模型名额**，睡醒下一轮重新排队申请。
 - 测试：新增 [tests/test_retry.py](../../tests/test_retry.py)（无 `[DONE]` 抛 `LLMIncompleteStream` 且不重试、`429 / 502 / ConnectError` 退避重试成功且睡眠期释放名额、已进入流式正文或纯 `tool_calls` 分片后断流绝不重试、超 3 次与超长 `Retry-After` 快速失败）；[tests/test_semaphore_pg.py](../../tests/test_semaphore_pg.py) 增加真实 Redis 退避睡眠期他人借牌测试。
 

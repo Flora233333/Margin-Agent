@@ -5,7 +5,7 @@
 用户对年报、债券募集说明书、保险条款等长文档提问（跨文档、跨年度、需要计算），
 Agent 自己检索、阅读原文、核对口径、计算，并给每个结论标注原文出处。
 
-> 当前阶段：M3a 完成。提交 → RabbitMQ → 后台 worker 执行 → 每一步落库 → SSE 推送的服务闭环已跑通；worker 有空位才投递，消息丢失由巡检按时间重发；React 前端能看到思考逐字出现、每一步的工具调用、带原文旁注的回答；账号密码登录，每个人只看得到自己的题。下一步 M3b（模型并发上限、配额、轮流投递）。进度见 [STATUS.md](STATUS.md)。
+> 当前阶段：M3b 完成。提交 → RabbitMQ → 后台 worker 执行 → 每一步落库 → SSE 推送的服务闭环已跑通；账号密码登录与数据隔离（每人只看得到自己的题）、按模型全局并发信号量与第 1 层退牌重试、每人每小时 20 次提交配额、每人同时最多 3 道与按用户公平轮转投递均已就绪。下一步 M4（可靠性：断点接管、监督者心跳、取消、自动重试）。进度见 [STATUS.md](STATUS.md)。
 
 ## 结构
 
@@ -14,15 +14,16 @@ src/margin/
   harness/      Agent 核心（移植自 RC6-C）：提示词、十个工具、主循环
   retrieval/    检索：BM25 + 实体别名 + 向量（pgvector，可选），RRF 融合
   llm/          OpenAI 兼容模型客户端（DeepSeek / vLLM 自训模型）
-  api.py        HTTP 接口（FastAPI）：登录、提交、查询、历史列表、重新生成、SSE 事件流；检查 Origin
+  api.py        HTTP 接口（FastAPI）：登录、提交、查询、历史列表、重新生成、SSE 事件流；检查 Origin、返回配额
   auth.py       账号和登录：argon2 密码、服务端 session（cookie 里放令牌，库里只存哈希）
   ratelimit.py  登录限流：Redis 滑动窗口（Lua）
+  semaphore.py  模型并发治理：Redis 有序集合信号量（Lua）、排队提示与第 1 层退牌退避重试
   event_hub.py  API 进程里的 PG LISTEN：有新事件时叫醒对应的 SSE 连接
-  live.py       实时思考片段：worker 发到 Redis pub/sub，API 转发给 SSE
-  runs.py       建任务（Outbox + 幂等）、查询、事件
+  live.py       实时思考与排队片段：worker 发到 Redis pub/sub，API 转发给 SSE
+  runs.py       建任务（Outbox + 幂等 + 每小时提交配额）、查询、事件
   lease.py      租约 + epoch：领取、带 epoch 提交、续租、巡检
-  worker.py     Celery worker：执行 Harness，每一步写库
-  dispatcher.py worker 有空位才把 outbox 投递到 RabbitMQ（LISTEN / NOTIFY 唤醒）；租约巡检、重发丢失的消息
+  worker.py     Celery worker：受模型并发信号量保护执行 Harness、理解题目与撰写回答，每一步写库
+  dispatcher.py worker 有空位才按用户公平轮转把 outbox 投递到 RabbitMQ（每人同时最多 3 道）；租约巡检、重发丢失消息
   models.py     数据库表；结构变更走 migrations/（Alembic）
   settings.py   配置（MARGIN_* 环境变量 / .env）
 tests/          pytest，假模型 FakeLLM 驱动，不调用真实模型；-m integration 连真实 PG

@@ -1,0 +1,691 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>M3b 阶段报告：多用户资源治理</title>
+<style>
+:root {
+  --bg: #fbfaf7; --fg: #1f2328; --muted: #656d76; --card: #ffffff; --border: #d8dee4;
+  --code-bg: #f3f2ee; --hl: #fff1b8;
+  --disp: #2563eb; --disp-bg: #e8effd;
+  --worker: #15803d; --worker-bg: #e6f4ea;
+  --mq: #c2410c; --mq-bg: #fdeee5;
+  --pg: #7c3aed; --pg-bg: #f1eafd;
+  --web: #0e7490; --web-bg: #e0f4f8;
+  --warn: #b91c1c; --warn-bg: #fdecec;
+  --old: #8a8f98; --old-bg: #f0f1f3;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #16181c; --fg: #e6e6e6; --muted: #9aa3ad; --card: #1e2126; --border: #343a42;
+    --code-bg: #23272e; --hl: #4a4020;
+    --disp: #7aa7ff; --disp-bg: #1d2a44; --worker: #5fd08a; --worker-bg: #183224;
+    --mq: #ff9a63; --mq-bg: #3a2418; --pg: #b79cff; --pg-bg: #2a2140;
+    --web: #5cc8dc; --web-bg: #173238; --warn: #ff7b7b; --warn-bg: #3d1e1e;
+    --old: #9aa3ad; --old-bg: #262a30;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #16181c; --fg: #e6e6e6; --muted: #9aa3ad; --card: #1e2126; --border: #343a42;
+  --code-bg: #23272e; --hl: #4a4020;
+  --disp: #7aa7ff; --disp-bg: #1d2a44; --worker: #5fd08a; --worker-bg: #183224;
+  --mq: #ff9a63; --mq-bg: #3a2418; --pg: #b79cff; --pg-bg: #2a2140;
+  --web: #5cc8dc; --web-bg: #173238; --warn: #ff7b7b; --warn-bg: #3d1e1e;
+  --old: #9aa3ad; --old-bg: #262a30;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg);
+  font: 15px/1.75 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+main { max-width: 1040px; margin: 0 auto; padding: 32px 16px 80px; }
+h1 { font-size: 26px; margin: 0 0 4px; }
+h2 { font-size: 21px; margin: 52px 0 12px; padding-top: 14px; border-top: 1px solid var(--border); }
+h3 { font-size: 17px; margin: 28px 0 8px; }
+p { margin: 8px 0; }
+.sub { color: var(--muted); margin: 0 0 16px; }
+a { color: var(--disp); }
+code { font-family: "Cascadia Code", Consolas, monospace; font-size: 13px;
+  background: var(--code-bg); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+pre { background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px;
+  padding: 12px 14px; overflow-x: auto; font: 13px/1.6 "Cascadia Code", Consolas, monospace; margin: 8px 0; }
+pre .c { color: var(--muted); }
+pre .hl { background: var(--hl); }
+table { border-collapse: collapse; width: 100%; margin: 10px 0; font-size: 14px; }
+th, td { border: 1px solid var(--border); padding: 6px 9px; text-align: left; vertical-align: top; }
+th { background: var(--code-bg); font-weight: 600; }
+.wrap { overflow-x: auto; }
+.card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px 18px; margin: 14px 0; }
+.lead { border-left: 4px solid var(--disp); font-size: 16px; }
+.note { background: var(--warn-bg); border-left: 4px solid var(--warn); padding: 10px 14px; border-radius: 6px; margin: 12px 0; }
+.good { background: var(--worker-bg); border-left: 4px solid var(--worker); padding: 10px 14px; border-radius: 6px; margin: 12px 0; }
+.tag { display: inline-block; font-size: 12px; padding: 0 7px; border-radius: 10px; font-weight: 600; white-space: nowrap; line-height: 20px; }
+.t-disp { color: var(--disp); background: var(--disp-bg); }
+.t-worker { color: var(--worker); background: var(--worker-bg); }
+.t-mq { color: var(--mq); background: var(--mq-bg); }
+.t-pg { color: var(--pg); background: var(--pg-bg); }
+.t-web { color: var(--web); background: var(--web-bg); }
+.t-pass { color: var(--worker); background: var(--worker-bg); }
+.t-fix { color: var(--warn); background: var(--warn-bg); }
+.t-old { color: var(--old); background: var(--old-bg); }
+.toc { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 2px 18px; font-size: 14px; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 14px 0; }
+.stat { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; }
+.stat b { display: block; font-size: 24px; line-height: 1.3; }
+.stat span { color: var(--muted); font-size: 13px; }
+.cols { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+@media (max-width: 760px) { .cols { grid-template-columns: 1fr; } }
+.cols .card { margin: 0; }
+.cols h4 { margin: 0 0 6px; font-size: 15px; }
+.flow { display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
+.flow .s { border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; background: var(--card); }
+.flow .s.bad { border-color: var(--warn); background: var(--warn-bg); }
+.flow .s.ok { border-color: var(--worker); background: var(--worker-bg); }
+.flow .arrow { color: var(--muted); text-align: center; line-height: 1; }
+.commit { display: grid; grid-template-columns: 92px 1fr; gap: 4px 14px; }
+.commit .id { font-family: "Cascadia Code", Consolas, monospace; font-size: 13px; color: var(--muted); }
+details { border: 1px solid var(--border); border-radius: 10px; background: var(--card); margin: 10px 0; }
+details > summary { cursor: pointer; padding: 10px 16px; font-weight: 600; list-style: none; }
+details > summary::-webkit-details-marker { display: none; }
+details > summary::before { content: "▸"; display: inline-block; width: 16px; color: var(--muted); transition: transform .15s; }
+details[open] > summary::before { transform: rotate(90deg); }
+details .body { padding: 0 18px 12px; }
+.kv { display: grid; grid-template-columns: 64px 1fr; gap: 2px 12px; font-size: 14px; }
+.kv dt { color: var(--muted); font-weight: 600; }
+.kv dd { margin: 0; }
+.check { display: flex; gap: 10px; align-items: flex-start; }
+.check input { margin-top: 6px; flex: none; width: 16px; height: 16px; }
+.check label { flex: 1; }
+.tcard { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 12px 16px; margin: 12px 0; }
+.tcard .check label { font-size: 15px; }
+.tcard .kv { grid-template-columns: 104px 1fr; margin: 8px 0 0 26px; gap: 4px 12px; }
+.tcard .kv dt:last-of-type, .tcard .kv dd:last-of-type { color: var(--worker); }
+@media (max-width: 640px) { .tcard .kv { grid-template-columns: 1fr; margin-left: 0; } .tcard .kv dd { margin-bottom: 6px; } }
+.small { font-size: 13px; color: var(--muted); }
+.theme { position: fixed; top: 12px; right: 12px; font-size: 13px; border: 1px solid var(--border);
+  background: var(--card); color: var(--fg); border-radius: 8px; padding: 4px 10px; cursor: pointer; }
+</style>
+</head>
+<body>
+<button class="theme" id="theme" type="button">深色 / 浅色</button>
+<main>
+
+<h1>M3b 阶段报告：多用户资源治理</h1>
+<p class="sub">2026-12-11 完成，待作者 review。提交 <code>2b62c63</code> … M3b-8（8 个）。方案见 PLAN §5.10（M3b 部分），D30；实现时的取舍见 D33 和第八节。
+逐个提交的代码说明、数据流、测试地图和每个实验的完整记录在 <a href="02_代码导读/M3b_治理.md">代码导读 M3b</a>。</p>
+
+<div class="card lead">
+<b>一句话：</b>M3a 分清了“当前是谁”，M3b 给系统装上<b>上下游两道资源闸门</b>——上游在 PostgreSQL 里限制每人每小时最多提交 20 次、每人最多同时运行 3 道，并由 dispatcher 按“谁最久没被派过单”公平轮转派发；下游在 Redis 里按模型维护全局并发信号量（默认上限 3，单张令牌寿命 210 秒 + 底层 HTTP 180 秒硬截止），同时管住主循环、理解题目、撰写回答三条调用路径，并在收到正文前对 <code>429 / 502 / 503</code> 先退牌再退避重试。实验 B1～B5 全部通过，每个阶段提交前均经 Codex <code>6.2-Sol XHigh</code> 审查并按可读性优先择优修正。
+</div>
+
+<div class="stats">
+  <div class="stat"><b>8</b><span>个提交（下游信号量/重试 3 + 上游配额/调度 2 + 前端 1 + 实验 + 收尾）</span></div>
+  <div class="stat"><b>5 / 5</b><span>个实验通过（B1～B5，无代码修复提交）</span></div>
+  <div class="stat"><b>3 / 241</b><span>B1 双用户 20 题共 241 次调用，微秒级最大并发重叠严格为 3</span></div>
+  <div class="stat"><b>+30</b><span>个新增自动化测试（后端 +26、前端单元 +2、端到端 +2，全仓共 252 个）</span></div>
+  <div class="stat"><b>7 + 1</b><span>轮 Codex 6.2-Sol XHigh 提交前只读审查（含收尾终审）</span></div>
+  <div class="stat"><b>12</b><span>条执行中的取舍等你确认（42～53）</span></div>
+</div>
+
+<div class="card toc">
+  <div><a href="#why">一、为什么做</a></div>
+  <div><a href="#what">二、改了什么（按提交）</a></div>
+  <div><a href="#flow">三、上下游两道闸门怎么走</a></div>
+  <div><a href="#ui">四、前端多了什么</a></div>
+  <div><a href="#exp">五、实验 B1～B5</a></div>
+  <div><a href="#codex">六、分阶段 Codex 审查汇报</a></div>
+  <div><a href="#seen">七、看到了但按设计不改的</a></div>
+  <div><a href="#trade">八、等你确认的取舍</a></div>
+  <div><a href="#tests">九、测试和文档</a></div>
+  <div><a href="#next">十、下一步</a></div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="why">一、为什么做</h2>
+
+<p>M3a 之后多个人能同时登录用了，但如果没有资源治理，马上会遇到两头堵死的问题：一头是下游模型网关会被多进程并发打爆（以前 run 62 做到第 9 步被学校网关 <code>429</code> 直接作废）；另一头是一个人连交几十道题会把所有 worker 占满，后来的用户只能排在几十道题后面干等。</p>
+
+<div class="cols">
+<div class="card">
+<h4><span class="tag t-old">M3b 之前</span></h4>
+<div class="flow">
+  <div class="s bad">用户 A 连交 10 道题 → 4 个 worker 槽位全给 A，后来的 B 排在第 11 位</div>
+  <div class="arrow">↓</div>
+  <div class="s bad">4 个 worker 子进程各跑主循环 + 后台“理解题目”线程 → 峰值 8 个请求同时扑向网关</div>
+  <div class="arrow">↓</div>
+  <div class="s bad">学校网关 ≥ 4 并发就回 <code>429</code> → 没有单步重试，做到第 9 步的题直接判失败</div>
+  <div class="arrow">↓</div>
+  <div class="s bad">网关慢滴水不发换行符时，<code>iter_lines()</code> 与固定单步超时卡住不退</div>
+</div>
+</div>
+<div class="card">
+<h4><span class="tag t-pass">M3b 之后</span></h4>
+<div class="flow">
+  <div class="s ok">提交先查 PG 近 1 小时配额（20 次封顶，幂等回放免扣），侧栏实时显示进度条</div>
+  <div class="arrow">↓</div>
+  <div class="s ok">A 最多占 3 道（留空位或等空位时按 <code>user_dispatch</code> 轮转），B 在下一个空位立即优先发出</div>
+  <div class="arrow">↓</div>
+  <div class="s ok">所有调用先抢 Redis <code>model_slots:&lt;模型&gt;</code>（默认 3，210s 寿命 + 180s 底层硬截止）；满 2 秒页面显示“排队等模型…”</div>
+  <div class="arrow">↓</div>
+  <div class="s ok">响应头前撞上 <code>429 / 502 / 503</code>：先退还名额，按 <code>Retry-After</code> 或指数退避睡醒再重抢</div>
+</div>
+</div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="what">二、改了什么（按提交）</h2>
+
+<div class="card commit">
+  <div class="id">2b62c63<br>M3b-1</div>
+  <div><b>按模型并发的 Redis + Lua 信号量与 180 秒 HTTP 硬截止时间</b> <span class="tag t-mq">Redis</span> <span class="tag t-worker">LLM</span><br>
+  新增 <code>semaphore.py</code>（有序集合 <code>model_slots:&lt;模型&gt;</code> + 12 行 Lua 原子清过期与借牌，单牌寿命 210 秒）；重写 <code>llm/client.py</code> 底层 <code>_DeadlineBackend / _DeadlineStream</code>（DNS、多地址试连、TLS、部分读写共享 180 秒总截止，<code>iter_bytes</code> 增量切行）；<code>compose.yaml</code> 给 Redis 开启 AOF 持久化。</div>
+</div>
+<div class="card commit">
+  <div class="id">40fc79e<br>M3b-2</div>
+  <div><b>Worker 统一接入模型并发信号量与“排队等模型…”提示</b> <span class="tag t-worker">Worker</span> <span class="tag t-web">前端</span><br>
+  <code>GovernedChatModel</code> 在 <code>worker.execute</code> 一处包住底层客户端，同时管住主循环、理解题目、撰写回答；拿牌后调 <code>lease.renew</code> 向 PG 复核租约；排队满 2 秒（并每 2 秒刷新）发 <code>kind="waiting"</code> 片段，前端过程区标题切换为“排队等模型…”，SSE <code>caught_up</code> 自动复位。</div>
+</div>
+<div class="card commit">
+  <div class="id">c8dc638<br>M3b-3</div>
+  <div><b>流式响应校验 <code>[DONE]</code> 结尾并加第 1 层退牌退避重试</b> <span class="tag t-worker">LLM</span><br>
+  流式输出未读到 <code>data: [DONE]</code> 抛 <code>LLMIncompleteStream</code>；仅在未进入 <code>200 OK</code> 正文读取前对 <code>429 / 502 / 503</code> 与连接错误重试（最多 3 次，支持 <code>Retry-After &lt;= 60s</code> 或 <code>1 / 2 / 4s + 抖动</code>），每次退避睡眠前先在 <code>finally</code> 退还 Redis 名额。</div>
+</div>
+<div class="card commit">
+  <div class="id">e1bcb5c<br>M3b-4</div>
+  <div><b>每人每小时 20 次提交配额与 <code>/auth/me</code> 配额字段</b> <span class="tag t-pg">PG</span> <span class="tag t-disp">API</span><br>
+  迁移 <code>0009</code>（<code>ix_attempts_created_at</code> 索引 + <code>user_dispatch</code> 表）；<code>create_run</code> 与 <code>regenerate</code> 先锁当前 <code>users</code> 行，先放行幂等回放与 <code>404 / 409</code>，再查近 1 小时 <code>attempts</code> 数，超限返 <code>429 + Retry-After</code>；<code>/auth/me</code> 与登录接口返回 <code>quota_used / quota_limit</code>。</div>
+</div>
+<div class="card commit">
+  <div class="id">8ac2825<br>M3b-5</div>
+  <div><b>每人同时最多 3 道与按用户公平轮转投递</b> <span class="tag t-disp">Dispatcher</span> <span class="tag t-pg">PG</span><br>
+  按用户对全部未结束执行（<code>running + pending</code>）排号 <code>&lt;= 3</code> 作为派单资格门槛（防退避中的第 3 道被第 4 道越位）；合格记录按 <code>(用户内轮次 pending_rn ASC, user_dispatch.last_sent_at ASC NULLS FIRST, outbox.id ASC)</code> 公平轮转；无合格待发任务时 <code>seconds_until_due</code> 安静休眠不空转。</div>
+</div>
+<div class="card commit">
+  <div class="id">9f76b04<br>M3b-6</div>
+  <div><b>前端侧栏配额条、429 反馈与治理端到端测试</b> <span class="tag t-web">前端</span><br>
+  侧栏底部账号区新增 <code>本小时已用 X / Y 次</code> 与满额变朱批红的 <code>.quota</code> 进度条（<code>.history</code> 独立滚动不挤掉底栏）；提交、重新生成、收到 <code>429</code> 时同源刷新配额；新增 <code>e2e/governance.spec.ts</code>。</div>
+</div>
+<div class="card commit">
+  <div class="id">bb740e8<br>M3b-7</div>
+  <div><b>实验 B1～B5 的记录</b> <span class="tag t-pass">实验</span><br>
+  在双副本自训 <code>Qwen3.5-4B + RL LoRA C3</code> 与学校网关 <code>DeepSeek</code>（配 WSL2 确定性 <code>429</code> 假网关）上跑完 B1～B5，全部符合预期，无业务代码修复提交。</div>
+</div>
+<div class="card commit">
+  <div class="id">M3b-8</div>
+  <div><b>收尾文档与阶段报告</b><br>
+  导读总览、STATUS“M3b 记录”与取舍 42～53、PLAN §7 打勾、DECISIONS D33、README、运行链路与本报告。</div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="flow">三、上下游两道闸门怎么走</h2>
+
+<h3>1. 上游闸门：提交配额 + 单人 3 道封顶 + 跨轮公平派单</h3>
+
+<pre><span class="c">浏览器                         API（同一 PG 事务）                                 Dispatcher（单实例）</span>
+POST /api/runs             ──▶ ① SELECT id FROM users WHERE id=:uid <span class="hl">FOR NO KEY UPDATE</span>
+  Idempotency-Key: k21         ② (owner_id, k21) 已存在？──是──▶ 同请求体返 202 原 run_id，参数不同返 409（均不扣配额）
+                               ③ 取 clock_timestamp() 常量，走 ix_attempts_created_at 查近 1h attempts：
+                                   已满 20 条 ──▶ 429 + Retry-After + "本小时提交次数已达上限，请 N 分钟后再试"
+                                   未满 20 条 ──▶ 写 runs + attempts(pending) + outbox(pending) + NOTIFY outbox
+  ◀── 202 {"run_id": 232}
+                                                                               ──▶ _eligible_pending_outbox：
+                                                                                     每人全部未结束执行按 attempt.id 排号 &lt;= 3 才入围
+                                                                                   ORDER BY <span class="hl">pending_rn ASC, last_sent_at ASC NULLS FIRST, outbox.id ASC</span>
+                                                                                   ──▶ 发往 RabbitMQ 确认 → 记 user_dispatch.last_sent_at</pre>
+
+<div class="cols">
+<div class="card">
+<h4>为什么提交配额放 PG，模型信号量放 Redis？</h4>
+<table>
+<tr><th>机制</th><th>存在哪</th><th>原因</th></tr>
+<tr><td>1 小时 20 次提交配额</td><td><span class="tag t-pg">PG</span> <code>attempts</code></td><td>提交本来就要在 PG 插入 <code>attempts</code> 行。同事务统计天然“写库成功才扣额度、回滚就不扣”，不怕双写不一致或 Redis 重启清零。</td></tr>
+<tr><td>按模型并发信号量（默认 3）</td><td><span class="tag t-mq">Redis</span> <code>model_slots:*</code></td><td>一次执行要借还十几到几十次名额、抢不到时每 0.2～0.5s 轮询，且崩溃死牌需要毫秒级 TTL 自动过期，放内存型 Redis 最轻快。</td></tr>
+</table>
+</div>
+<div class="card">
+<h4>为什么按 <code>last_sent_at</code> 轮转，不按“当前在跑题数”？</h4>
+<p>假设全局只有 2 个槽位：用户 B 有一道耗时 3 分钟的慢题占着槽 1；而在槽 2 里，快题用户 A、C、D 每 20 秒就跑完一道（跑完那一刻在跑数变成 <code>0</code>，比 B 的 <code>1</code> 小）。如果按“谁在跑题少先派谁”，B 排队的第 2 道题会被源源不断的快题一直插队饿死。</p>
+<p>按 <code>user_dispatch.last_sent_at NULLS FIRST</code> 记录“谁最久没被派过单”，只要在自己前 3 道未结束额度内且已到待发时刻，各合格用户按批内轮次严格一人一轮。</p>
+</div>
+</div>
+
+<h3>2. 下游闸门：Redis 有序集合信号量 + 180 秒底层硬截止 + 退牌重试</h3>
+
+<pre><span class="c">worker 子进程（主循环 chat / 后台 understand / 收尾 compose 共用同一个 GovernedChatModel）</span>
+_call_with_retry（最多重试 3 次）：
+  └─ _call_once：
+       ① <span class="hl">Lua ACQUIRE_SLOT</span>（Redis TIME）：
+            ZREMRANGEBYSCORE model_slots:C3 -inf now        <span class="c"># 先扫走崩溃进程留下的过期死牌</span>
+            ZCARD &gt;= 3 → 返回 0 → stop_event.wait(0.2~0.5s) <span class="c"># 满 2s 发 run:&lt;id&gt;:live kind="waiting"</span>
+            ZCARD &lt;  3 → ZADD token (now + 210s)，PEXPIREAT 对齐最大分数
+       ② 拿到牌后调 <span class="hl">lease.renew(engine, held)</span> 复核 PG 租约仍有效（失效立刻退牌抛 LeaseLost）
+       ③ 设借牌起算的 180s call_deadline → 发 HTTP（_DeadlineStream 每次 socket 读写前裁剪剩余超时；流式必见 [DONE]）
+       ④ <span class="hl">finally: ZREM model_slots:C3 token</span>            <span class="c"># 退出 HTTP 流第一时间退还自己的令牌</span>
+  └─ 若在 200 响应头前遇 429 / 502 / 503 或连接错误（且令牌已退还）：
+       <span class="hl">不占名额</span>睡 Retry-After（&lt;=60s）或 1 / 2 / 4s + 抖动 ──▶ 醒来重新走 _call_once 抢牌</pre>
+
+<div class="cols">
+<div class="card">
+<h4>为什么不用简单的 Redis <code>INCR / DECR</code>？</h4>
+<p>拿着名额的 worker 子进程一旦被 <code>kill -9</code>（OOM 或 Celery 硬时限），永远跑不到 <code>finally</code> 里的 <code>DECR</code>，整数计数器就会<b>永久少一个名额</b>；给整个键设过期时间又会把别人正在正常跑的计数一起清零。</p>
+<p>用有序集合“一张随机令牌占一行、分数存各自到期时刻（210 秒）”，死令牌到期被自动扫走，旧进程迟到 <code>ZREM</code> 也只找自己的令牌，绝不会误删别人的名额。</p>
+</div>
+<div class="card">
+<h4>为什么有了 210s TTL，还要改 180s 底层硬截止？</h4>
+<p><code>httpcore</code> 每次底层 <code>recv</code> 前都会把 socket 超时重设成固定的 60 秒，且原生 <code>iter_lines()</code> 没见到换行符 <code>\n</code> 前一直在内部缓冲不返回。如果网关慢速滴水无换行字节，一次调用能拖过 210 秒——Redis 名额先到期被别人抢走，旧连接却还连着网关，实际并发就穿限了。</p>
+<p>把硬截止压到底层每次网络操作前并从借牌起算 180 秒网络预算，避免慢网络或无换行滴水吃穿 210 秒令牌寿命，留出约 30 秒安全余量。</p>
+</div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="ui">四、前端多了什么</h2>
+
+<div class="cols">
+<div class="card">
+<h4>1. 侧栏底部配额条</h4>
+<ul>
+  <li>展开侧栏时，账号行上方显示 <code>本小时已用 X / 20 次</code> 与细进度条（<code>role="progressbar"</code>）；历史题目超过一屏时 <code>.history</code> 独立纵向滚动，不会把底部的账号与配额条顶出屏幕。</li>
+  <li>用满 <code>20 / 20</code> 时进度条加上 <code>.is-full</code> 切换为朱批红警示色。</li>
+  <li>不在本地自己 <code>+1</code>，也不开后台轮询定时器：登录直接采用 <code>POST /auth/login</code> 返回的配额，页面初始化、提交成功、点重新生成以及收到 <code>429</code> 时顺手调一次 <code>GET /auth/me</code>，始终与数据库滑动窗口同源。</li>
+</ul>
+</div>
+<div class="card">
+<h4>2. “排队等模型…”过程标题</h4>
+<ul>
+  <li>主循环或撰写回答等模型名额超过 2 秒时，过程区标题平滑显示 <code>排队等模型…</code>（已完成 k 步时显示 <code>排队等模型 · 已完成 k 步</code>）。</li>
+  <li><b>不遮挡实时输出</b>：一旦主循环拿到名额开始吐思考文字（哪怕后台理解题目线程还在排队），标题立即优先显示 <code>正在思考 · 已完成 k 步</code>。</li>
+  <li><b>防断线卡死</b>：后端排队中每 2 秒重发一次，前端在 SSE 重连 <code>caught_up</code>、换 <code>epoch</code> 或终态事件到达时自动清零。</li>
+</ul>
+</div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="exp">五、实验 B1～B5</h2>
+
+<p>环境：WSL2 Docker Compose 全套 8 个服务（迁移至 <code>0009</code>，Redis 开启 AOF）。按作者决定，<b>B1、B2、B4、B5</b> 使用实验室服务器 <code>csu4m</code>（4 × RTX 3080）部署的两个 <code>TP=2</code> 自训 <code>Qwen3.5-4B + GRPO RL LoRA C3</code> 副本（经 WSL SSH 隧道映射为 <code>18080 / 18081</code>，<code>worker</code> 按 <code>attempt_id % 2</code> 分流并共用 <code>model_slots:C3</code> 上限 3）；<b>B3</b> 切回学校网关 <code>DeepSeek</code> 实测 8 并发探针，并配 WSL2 内确定性 <code>429</code> 假网关跑通真容器退牌重试闭环。</p>
+
+<div class="wrap">
+<table>
+<tr><th>#</th><th>实验</th><th>预期（PLAN §5.10）</th><th>实际</th><th>结论</th></tr>
+<tr><td>B1</td><td>A、B 各提交 10 道，每 0.5s 记 Redis 名额</td><td>最大不超过 3，没有 429 失败</td>
+  <td><code>1,151</code> 次 <code>0.5s</code> 采样峰值 <b>3</b>；<code>MONITOR</code> 配对全部 <code>241</code> 次持牌区间微秒级最大重叠 <b>3</b>；双副本 <code>111 / 130</code> 次；<code>0</code> 次 429；<b>20 / 20 完成</b>（202 步）</td><td><span class="tag t-pass">通过</span></td></tr>
+<tr><td>B2</td><td>执行中强杀持牌 worker 子进程</td><td>名额约 3.5 分钟内收回，其余题照常完成</td>
+  <td>强杀握有两张令牌的 PID <code>28</code> 后令牌当场保留；<code>99.2s</code> 巡检判 <code>lease_expired</code>；自借牌起 <b>210.56s</b>（3.51 分钟）死令牌清除；5 道同伴题 <b>5 / 5 完成</b>，收尾 3 牌可完整借出</td><td><span class="tag t-pass">通过</span></td></tr>
+<tr><td>B3</td><td>上限临时调 8 测网关 429 与第 1 层重试，做完改回</td><td>上限 8 生效；429 退牌退避重试成功；恢复上限 3</td>
+  <td>真实网关探针下 Redis <code>ZCARD</code> 冲至 <b>8</b>（深夜未触发真实 429，10 工具请求遇前置 OpenResty <code>500</code> 零重试快速失败）；WSL2 确定性假网关真容器链路走通同一调用连续 <code>Retry-After: 1</code>（睡 <code>1.00s</code>）与指数退避（睡 <code>2.24s</code>）退牌重试并 <code>completed</code>；还原后上限回 3、<code>.env</code> SHA-256 一致</td><td><span class="tag t-pass">通过</span></td></tr>
+<tr><td>B4</td><td>连续提交到第 21 次（含重新生成与幂等重放）</td><td>第 21 次 429 并给等待时间；幂等重放不扣；滑出后恢复</td>
+  <td>提交 + 重新生成满 <code>20 / 20</code> 后，第 21 次新提交与重新生成均返 <code>429</code>（<code>Retry-After: 3490</code>、“请 59 分钟后再试”）；旧幂等键重放仍 <code>202</code>；滑出窗口后恢复 <code>202</code></td><td><span class="tag t-pass">通过</span></td></tr>
+<tr><td>B5</td><td>A 先交 10 道、B 再交 1 道</td><td>B 在下一个空位就发出，A 同时运行从不超过 3 道</td>
+  <td>4 槽空余组与 3 槽饱和组按 <code>outbox.sent_at</code> 派单顺序均为 <code>A1 → A2 → A3 → B1 → A4 … → A10</code>（<code>22 / 22</code> 完成），A 全程在途峰值严格为 <b>3</b></td><td><span class="tag t-pass">通过</span></td></tr>
+</table>
+</div>
+
+<details open>
+<summary>B1 · 双用户 20 道并发封顶（1,151 次采样 + 241 次微秒级持牌区间扫描）</summary>
+<div class="body">
+<p><code>exp_b1_a</code>、<code>exp_b1_b</code> 同时登录各交 10 道题（run 196～215），总耗时 <code>587.5 秒</code>，20 道全部 <code>completed</code>（共 202 步）。双重观测：</p>
+<div class="cols">
+<div class="wrap"><table>
+<tr><th><code>0.5s</code> 采样 <code>ZCARD model_slots:C3</code></th><th>采样次数（共 1,151 次）</th></tr>
+<tr><td><code>0</code></td><td>6</td></tr>
+<tr><td><code>1</code></td><td>39</td></tr>
+<tr><td><code>2</code></td><td>38</td></tr>
+<tr><td><b><code>3</code>（上限）</b></td><td><b>1,068（92.8%）</b></td></tr>
+<tr><td><code>&gt;= 4</code></td><td><b>0</b></td></tr>
+</table></div>
+<div class="wrap"><table>
+<tr><th><code>MONITOR</code> 持牌区间重叠数</th><th>累计时长（共 241 次调用）</th></tr>
+<tr><td>1 并发</td><td>20.37 秒</td></tr>
+<tr><td>2 并发</td><td>21.32 秒</td></tr>
+<tr><td><b>3 并发（上限）</b></td><td><b>543.98 秒</b></td></tr>
+<tr><td><b>≥ 4 并发</b></td><td><b>0.00 秒</b></td></tr>
+<tr><td>双副本分流（18080 / 18081）</td><td>111 次 / 130 次（429 为 0）</td></tr>
+</table></div>
+</div>
+<p class="small">注：241 次调用 = 主循环 202 次 + 理解题目 20 次 + 撰写回答 19 次（1 道触发 Harness 停止条件未进撰写），证实三条路径全部受同一信号量约束。</p>
+</div>
+</details>
+
+<details>
+<summary>B2 · 强杀持牌 Worker 子进程（99.2s 租约过期 + 210.56s 死令牌回收）</summary>
+<div class="body">
+<pre>t = 0.0s     run 196（attempt 201）被子进程 5b55033c7521:28（PID 28）领取，
+             主循环第 0 步与后台 understand 同时握有 2 张令牌（剩余寿命均为 209.95s）
+t = 0.05s    容器内执行 os.kill(28, SIGKILL)；0.2s 后查 Redis 两张死令牌仍在集合中
+t = 0.3s     交替提交 5 道同伴题（run 197～201）；Celery 自动补起新子进程，
+             争抢受限名额期间 run:*:live 发出 347 条 waiting="1" 与 8 条清除片段
+t = 99.2s    dispatcher 巡检将被害 attempt 201 判为 failed（error = "lease_expired"）
+t = 210.56s  （约 3.51 分钟，对齐 180 + 30 = 210s TTL）探针确认两张死令牌已从 Redis 清除
+t = 264.7s   5 道同伴题 5 / 5 全部 completed；收尾一次性连借 3 张名额全部成功并归还</pre>
+</div>
+</details>
+
+<details>
+<summary>B3 · 临时调至并发 8 探针 + 真容器确定性 429 退牌退避重试</summary>
+<div class="body">
+<ul>
+  <li><b>真实学校网关 8 并发探针</b>：字节备份 <code>.env</code> 后追加 <code>MARGIN_MODEL_MAX_CONCURRENCY=8</code> 重建 worker（核实生效值为 <code>8</code>），容器内并发发起 8 路受控流式请求，Redis <code>ZCARD model_slots:DeepSeek</code> 峰值冲至 <b><code>8</code></b>。当晚深夜低负载下 8 路单工具流均返 <code>200 OK</code>（未触发真实网关 <code>429</code>）；完整 10 工具题目（&gt;16KB 请求体）遇网关前置 <code>openresty/1.27.1.2</code> 返回 <code>HTTP 500</code>，worker 按设计零重试快速判为 <code>llm_http_500</code>。</li>
+  <li><b>真容器确定性 429 全链路验证</b>：在 WSL2 内起假网关（第 1 次返 <code>429 + Retry-After: 1</code>，第 2 次返无头部的 <code>429</code>，第 3 次起正常返 JSON / SSE <code>[DONE]</code>），提交 run 197 走完容器全链路，<code>worker</code> 同一线程连续打出两条退牌重试日志并最终 <code>completed</code>：</li>
+</ul>
+<pre>[19:09:13,852: WARNING/ForkPoolWorker-2] 模型 DeepSeek 调用遇到临时错误（llm_http_429），已归还名额，1.00 秒后第 1/3 次重试
+[19:09:14,859: WARNING/ForkPoolWorker-2] 模型 DeepSeek 调用遇到临时错误（llm_http_429），已归还名额，2.24 秒后第 2/3 次重试</pre>
+<p>实验结束后恢复 <code>.env</code> 备份并重建 worker / dispatcher，核实生效上限回到 <code>3</code>、<code>.env</code> 文件 <code>SHA-256</code> 完全一致。</p>
+</div>
+</details>
+
+<details>
+<summary>B4 · 每人每小时 20 次提交配额、幂等免扣与窗口滑动恢复</summary>
+<div class="body">
+<div class="wrap"><table>
+<tr><th>步骤</th><th>接口响应</th><th><code>GET /auth/me</code></th></tr>
+<tr><td>新账号登录 → 交第 1 题跑完 → 点“重新生成”跑完</td><td>两次均 <code>202</code> 并 <code>completed</code></td><td><code>0 / 20</code> → <code>2 / 20</code></td></tr>
+<tr><td>暂停 dispatcher 连交第 3～20 次</td><td>18 次均 <code>202</code></td><td><code>20 / 20</code></td></tr>
+<tr><td>第 21 次新提交 / 第 21 次点已结束题“重新生成”</td><td>均 <code>429</code>，<code>Retry-After: 3490</code>，<code>“本小时提交次数已达上限，请 59 分钟后再试”</code></td><td><code>20 / 20</code></td></tr>
+<tr><td>满额时用第 1 题的旧 <code>Idempotency-Key</code> 重发</td><td><b><code>202</code> 返回原 <code>run_id</code></b>（不误拦、不扣配额）</td><td><code>20 / 20</code></td></tr>
+<tr><td>把最早第 1 条拨到距满 1h 差 3 秒 → 立刻交 / 等 3.6s 再交</td><td>先 <code>429</code>（<code>Retry-After: 3</code>，“请 1 分钟后再试”）→ 3.6s 后 <b><code>202</code> 放行</b></td><td><code>19 / 20</code> → <code>20 / 20</code></td></tr>
+</table></div>
+</div>
+</details>
+
+<details>
+<summary>B5 · 单用户封顶 3 道 + 后到用户优先插队（4 槽空余组 &amp; 3 槽打满饱和组）</summary>
+<div class="body">
+<ul>
+  <li><b>组 1（4 个全局 worker 槽位）</b>：A 一口气交 10 道，实时查库确认只有 <code>A1～A3</code> 被派出（<code>A4～A10</code> 留在 <code>outbox pending</code>，故意留出第 4 槽）；B 一交 <code>B1</code> 立刻派入第 4 槽。</li>
+  <li><b>组 2（3 个全局 worker 槽位饱和）</b>：<code>A1～A3</code> 占满全部 3 槽，实时查库确认 <code>B1</code> 已处于 <code>queued</code> 等候；第一道 A 完成腾出唯一空位时，<code>B1</code>（<code>last_sent_at IS NULL</code>）优先于 <code>A4</code> 派出。</li>
+  <li>两组按 <code>outbox.sent_at</code> 排序均为 <code>A1 → A2 → A3 → B1 → A4 → A5 → A6 → A7 → A8 → A9 → A10</code>（共 <code>22 / 22</code> 完成），0.2s 轮询与按数据库记录重建的 A 在途峰值均严格为 <b><code>3</code></b>。</li>
+</ul>
+</div>
+</details>
+
+<p><b>还原</b>：远端 <code>csu4m</code> 的 <code>m3b_vllm</code> 会话已关（4 张 RTX 3080 显存回到 <code>9 MiB</code>），WSL 隧道、假网关与临时覆盖文件已删，本地服务全部切回原 <code>.env</code>（<code>DeepSeek</code>、上限 3、子进程 4），<code>exp_b*</code> 测试账号与题目全部清理（<code>users</code> 剩 <code>dev</code> 与 <code>m2-other-user</code>，最大 run id 回到 <code>195</code>，Redis 0 键，RabbitMQ 0 积压）。</p>
+
+<!-- ============================================================ -->
+<h2 id="codex">六、分阶段 Codex 6.2-Sol XHigh 审查与采纳 / 筛除汇报</h2>
+
+<p>按开工约定，<code>M3b-1</code> 至 <code>M3b-7</code> 每个阶段在本地测试通过后、提交前，均调用 Codex <code>gpt-6.2-sol (reasoning_effort="xhigh")</code> 对未提交 diff 做只读审查，并以<b>“个人学习项目可读性优先、拒绝过度防御工程化”</b>为标尺做了如下处理：</p>
+
+<div class="wrap">
+<table>
+<tr><th>阶段与审查会话</th><th>采纳并修进提交的真问题</th><th>主动筛除（不采纳）的过度工程化建议及理由</th></tr>
+<tr>
+  <td><b>M3b-1</b><br><code>01a26056</code></td>
+  <td>
+    ① DNS 解析与多候选地址（如 IPv6+IPv4）依次试连共享同一 180s 截止时间；<br>
+    ② 部分 <code>send()</code> 循环与 HTTPS 代理内层 TLS 握手每次 I/O 前重算剩余时间，<code>start_tls</code> 失败立即关 socket；<br>
+    ③ Lua 整键过期由 <code>PEXPIRE</code> 改为按集合最大分数 <code>PEXPIREAT</code>（防混用短 TTL 缩短活跃长令牌寿命）；<br>
+    ④ <code>_iter_sse_lines</code> 兼容跨包 <code>CRLF</code> 与裸 <code>CR</code>，并把慢响应头测试与无换行滴水测试拆开独立断言。
+  </td>
+  <td>对上游 <code>httpcore.TunnelHTTPConnection</code> 在 <code>CONNECT 200</code> 后的私有连接池状态机打猴子补丁——属第三方库私有内部细节，改私有属性脆弱且难读。</td>
+</tr>
+<tr>
+  <td><b>M3b-2</b><br><code>01a26070</code></td>
+  <td>
+    ① 删掉 <code>verify_lease</code> 吞掉 PG <code>OperationalError</code> 的多余 <code>try/except</code>（发请求前向 PG 重新确认执行权并续租，若与 PG 失联报错也不盲目放行，代码更短且更安全）；<br>
+    ② 主线程报错写 <code>lease.fail</code> 前先按亮 <code>stop_waiting</code>，租约复核返回后再看一眼取消开关（仅 2 行直白代码）。
+  </td>
+  <td>
+    ① 为“模型违规不调工具且下一轮恰好又排队超 2s”改掉 <code>ChatModel</code> 接口签名透传轮次号；<br>
+    ② 为“Redis pub/sub 单边断连但 API 在线”在前端加隐式倒计时清除 <code>waiting</code>（前端保持纯事件驱动更易懂，后续 PG 持久事件到达本就会清零）。
+  </td>
+</tr>
+<tr>
+  <td><b>M3b-3</b><br><code>01a2607b</code></td>
+  <td>
+    ① <code>release()</code> 返回布尔值：若遇瞬时 Redis 故障没能确认删掉旧令牌，禁止进入退避重抢第二张名额（防一人占两坑）；<br>
+    ② 响应头前的 TCP 重置（<code>httpx.ReadError</code>）纳入重试白名单；<br>
+    ③ 有效的 <code>Retry-After</code> 严格按头部秒数等待，不再额外叠抖动（对齐 PLAN 原文且防 <code>60s</code> 越界）。
+  </td>
+  <td>把流中途的 <code>ReadError</code> / <code>JSONDecodeError</code> 统一改包成 <code>LLMIncompleteStream</code>——它们本就不重试直接判失败，保留原始异常类名在数据库 <code>attempts.error</code> 里反而能一眼区分底层断网与正常 EOF 缺 <code>[DONE]</code>。</td>
+</tr>
+<tr>
+  <td><b>M3b-4</b><br><code>01a26087</code></td>
+  <td>
+    ① PG 的 <code>clock_timestamp()</code> 属 <code>VOLATILE</code> 函数，直接内联在 <code>WHERE</code> 里无法走 B+ 树索引——改为先单独查出时间常量再作为绑定参数传入，并在 500 行历史数据的 <code>EXPLAIN</code> 测试中断言命中 <code>Index Cond: (created_at &gt; ...)</code>；<br>
+    ② <code>TIMESTAMPTZ</code> 统一转 UTC 再做 1 小时加减；修正测试里 <code>model_copy(update=...)</code> 用法。
+  </td>
+  <td>（本阶段 3 条均为简洁准确的实测问题，全部采纳）</td>
+</tr>
+<tr>
+  <td><b>M3b-5</b><br><code>01a26091</code></td>
+  <td>
+    新用户首次派单插入 <code>user_dispatch</code> 会在父表 <code>users</code> 行加外键 <code>FOR KEY SHARE</code> 锁，若同批第 2 条正等待 RabbitMQ 确认，会阻塞该用户交新题的 <code>FOR UPDATE</code> 锁——把配额锁改为 <code>FOR NO KEY UPDATE</code>（仅改 1 个关键字：同用户交题照样互斥串行，同时与外键锁完全兼容）。
+  </td>
+  <td>为“从旧版 M1.6 带退避残余不停机热升级到 M3b-5 的一次性瞬态”在调度 SQL 外再套第二层在途扣减——正常运行下 <code>user_pos &lt;= 3</code> 已彻底封死越位，套双层扣减会让 SQL 晦涩难读。</td>
+</tr>
+<tr>
+  <td><b>M3b-6</b><br><code>01a260a8</code></td>
+  <td>
+    ① 另一标签页切换账号后，<code>App.refreshQuota</code> 发现 <code>me.username !== whoRef.current</code> 时调用 <code>changeWho</code> 同步新身份（4 行代码防配额挂错用户名）；<br>
+    ② <code>Composer</code> / <code>RunPage</code> 提交跨越退出登录时核对 <code>sessionVersion</code>；<code>RunPage.onSettled</code> 只清理过时的“还在执行中”而不误清 <code>429</code> 提示；<br>
+    ③ <code>clean.css</code> 给展开的 <code>.history</code> 补 <code>min-height: 0; overflow-y: auto</code>，防长历史列表把底部配额条裁出屏幕；消除并行 E2E 的 3 处账号/时机竞态。
+  </td>
+  <td>
+    ① 引入跨标签页 <code>BroadcastChannel</code> 广播锁并在身份确认前阻塞提交按钮（对个人工作台过度工程化）；<br>
+    ② 调整 <code>RunPage</code> 错误提示的既有 DOM 位置（保持与 M2-7 布局一致）。
+  </td>
+</tr>
+<tr>
+  <td><b>M3b-7</b><br><code>01a2615e</code></td>
+  <td>
+    校准导读实验记录中的构造函数真实参数名 <code>default_limit</code>、B3 零值采样 10s 窗口口径与同一线程间隔 <code>1.007s</code> 连续 <code>第 1/3 → 第 2/3 次</code> 重试证据、总表明确“学校网关深夜未触发真实 429，由假网关验证退牌重试”、以及阶段间数据库序列复位说明。
+  </td>
+  <td>要求重跑实验补充每个工具子步骤的中间时间戳——现有微秒级 <code>MONITOR</code> 扫描线、实时查库快照与最终派单序列已完整闭环证明各验收条件。</td>
+</tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="seen">七、看到了但按设计不改的</h2>
+
+<ul>
+  <li><b>流式输出到一半断线不能原地接续</b>：只要已经收到 <code>200 OK</code> 开始读流（哪怕只收到几块思考或工具参数），中途断线或读完流没见到 <code>data: [DONE]</code> 都不在第 1 层单步重发（主循环直接判这次执行失败，<code>understand</code> / <code>compose</code> 走各自降级；否则前端会收到重复半截话）。整次执行的自动重跑与断点接管按计划放在 <b>M4</b>。</li>
+  <li><b><code>dispatcher</code> 保持单实例部署</b>：<code>compose.yaml</code> 里本来就只有 1 个 <code>dispatcher</code> 容器。多开实例时各自的批次会交错更新 <code>user_dispatch</code> 游标，没有必要在当前规模为多实例调度加全局锁（代码文件头已写明单实例约束）。</li>
+  <li><b>侧栏配额不设后台轮询定时器</b>：开着网页不动干等 1 小时，旧记录滑出窗口后侧栏数字不会自己跳动，会在下次提交、重新生成或刷新页面时同步更新。</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="trade">八、等你确认的取舍（42～53）</h2>
+
+<p>这些是方案（PLAN §5.10）没写清、执行时由我按稳妥可读原则先定下来的做法。每条按同一个顺序写：
+<b>这是什么</b> → <b>我选了</b> → <b>另一种</b> → <b>代价</b> → <b>我的建议</b>。
+编号与 STATUS“执行中的取舍”、D33 一致。勾选框只帮你记 review 进度，存在当前浏览器里。</p>
+
+<div id="trades">
+
+<h3>A 组：需要你拍板（5 条）</h3>
+
+<div class="tcard">
+<div class="check"><input type="checkbox" id="t42"><label for="t42"><b>42. 信号量用的 Redis 连不上时，拒绝裸奔调模型（执行判失败）</b> <span class="tag t-mq">Redis</span></label></div>
+<dl class="kv">
+  <dt>这是什么</dt><dd>实时思考片段在 Redis 挂了时是“照常执行、只是看不到逐字”（<code>live.py</code>）；模型并发信号量也在 Redis 里，连不上时该放行还是拦住。</dd>
+  <dt>我选了</dt><dd>抢名额时 <code>RedisError</code> 原样抛出，这次执行判失败（和 M3a 登录限流“Redis 挂了返 503”同一条原则）。但调用已跑完、归还名额时若遇瞬时 Redis 抖动，只记告警不覆盖模型回复，靠 210 秒 TTL 收回（且归还失败不进重试防占两坑）。</dd>
+  <dt>另一种</dt><dd>Redis 挂了就跳过信号量直接调模型。</dd>
+  <dt>代价</dt><dd>Redis 挂掉期间新领到的题会失败（查看历史已完成的题不受影响）。</dd>
+  <dt>我的建议</dt><dd><b>同意。</b>失去全局计数时多进程同时扑向网关会撞出一片 429，快速报错修 Redis 更稳妥。</dd>
+</dl>
+</div>
+
+<div class="tcard">
+<div class="check"><input type="checkbox" id="t43"><label for="t43"><b>43. 第 1 层只重试响应头前的 429 / 502 / 503 与建连错误；HTTP 500、Retry-After &gt; 60s 与进流后断线不重试</b> <span class="tag t-worker">LLM</span></label></div>
+<dl class="kv">
+  <dt>这是什么</dt><dd>单次调用层遇到哪些报错该原地退牌退避重试。</dd>
+  <dt>我选了</dt><dd>只在还没跨过 <code>200 OK</code> 响应头前重试 <code>429 / 502 / 503</code> 与连接错误（最多 3 次，<code>Retry-After &gt; 60s</code> 直接放弃）；<code>HTTP 500</code> 与进入 <code>200</code> 流后的断线 / 缺 <code>[DONE]</code> 直接判失败，留给 M4 整次执行级恢复。</dd>
+  <dt>另一种</dt><dd>把 <code>500 / 504</code> 也放进第 1 层重试。</dd>
+  <dt>代价</dt><dd>偶发一次性的上游 <code>500</code> 不会在单步内自愈。</dd>
+  <dt>我的建议</dt><dd><b>同意。</b>实验 B3 刚好印证：网关 OpenResty 对大请求体返 <code>500</code> 时，重试 3 次也是白白拖慢失败反馈。</dd>
+</dl>
+</div>
+
+<div class="tcard">
+<div class="check"><input type="checkbox" id="t44"><label for="t44"><b>44. 每小时 20 次提交配额直接在同一 PG 事务里查 attempts 表，不放 Redis</b> <span class="tag t-pg">PG</span></label></div>
+<dl class="kv">
+  <dt>这是什么</dt><dd>提交配额（1 小时 20 次）存在 PG 还是像登录限流那样存在 Redis。</dd>
+  <dt>我选了</dt><dd>在建题 / 重新生成的同一个 PG 事务里锁住当前 <code>users</code> 行，先放行幂等回放与 <code>404 / 409</code>，再用 <code>ix_attempts_created_at</code> 索引查近 1 小时行数。</dd>
+  <dt>另一种</dt><dd>Redis Lua 滑动窗口先扣一次，再写 PG。</dd>
+  <dt>代价</dt><dd>每次提交多一次 1 毫秒级的 PG 索引查询。</dd>
+  <dt>我的建议</dt><dd><b>同意。</b>同库同事务天然不会出现“Redis 扣了次数但 PG 写库失败白扣额度”或“Redis 重启配额清零”。</dd>
+</dl>
+</div>
+
+<div class="tcard">
+<div class="check"><input type="checkbox" id="t45"><label for="t45"><b>45. 侧栏配额不在前端本地 +1 或定时轮询，只在提交 / 重新生成 / 429 时调 /auth/me</b> <span class="tag t-web">前端</span></label></div>
+<dl class="kv">
+  <dt>这是什么</dt><dd>侧栏底部的 <code>本小时已用 X / 20 次</code> 怎么保持更新。</dd>
+  <dt>我选了</dt><dd>登录返回带初始配额；之后只在提交成功、点重新生成、以及收到 <code>429</code> 时请求一次 <code>GET /auth/me</code>。</dd>
+  <dt>另一种</dt><dd>① 前端自己本地 <code>+1</code>；② 每 60 秒后台轮询一次 <code>/auth/me</code>。</dd>
+  <dt>代价</dt><dd>静止不动干等 1 小时，进度条要等下次操作才刷新。</dd>
+  <dt>我的建议</dt><dd><b>同意。</b>没有后台空转请求，且每次操作后都以数据库真实滑动窗口为准。</dd>
+</dl>
+</div>
+
+<div class="tcard">
+<div class="check"><input type="checkbox" id="t46"><label for="t46"><b>46. 单次排队等模型名额设 10 分钟硬上限（MAX_WAIT_SECONDS = 600）</b> <span class="tag t-worker">Worker</span></label></div>
+<dl class="kv">
+  <dt>这是什么</dt><dd>抢不到模型名额时最多排队等多久放弃。</dd>
+  <dt>我选了</dt><dd>单次排队满 10 分钟抛 <code>LLMTimeout</code> 判失败。</dd>
+  <dt>另一种</dt><dd>不设上限，一直等到 Celery 25 分钟硬时限把子进程 <code>SIGKILL</code>。</dd>
+  <dt>代价</dt><dd>极端拥堵超 10 分钟会报超时。</dd>
+  <dt>我的建议</dt><dd><b>同意。</b>正常几秒到几十秒就能轮到，真等 10 分钟必是异常，主动抛错比被 <code>SIGKILL</code> 干净。</dd>
+</dl>
+</div>
+
+<h3>B 组：实现细节（7 条）</h3>
+
+<div class="tcard">
+<div class="check"><input type="checkbox" id="t47"><label for="t47"><b>47. 180 秒硬截止压到 httpcore 每次底层网络操作前，并从申请名额那一刻起算</b></label></div>
+<dl class="kv">
+  <dt>这是什么</dt><dd>怎么保证活着的进程绝不会在 210 秒 Redis 令牌过期后还连着网关。</dd>
+  <dt>我选了</dt><dd>替换底层 <code>_DeadlineBackend / _DeadlineStream</code> + <code>iter_bytes</code> 增量切行，从借牌起算 180 秒预算，稳留 30 秒余量。</dd>
+  <dt>另一种</dt><dd>沿用外层每行检查 + <code>iter_lines()</code>：遇无换行滴水会穿限。</dd>
+  <dt>代价</dt><dd><code>client.py</code> 多约 150 行底层流包装代码（写了详尽注释）。</dd>
+  <dt>我的建议</dt><dd><b>同意。</b></dd>
+</dl>
+</div>
+
+<div class="tcard">
+<div class="check"><input type="checkbox" id="t48"><label for="t48"><b>48. 抢到名额后、发 HTTP 前调 lease.renew 向 PG 复核一次租约</b></label></div>
+<dl class="kv">
+  <dt>这是什么</dt><dd>后台 <code>LeaseKeeper</code> 每 15 秒才续租一次，排队期间刚丢租约怎么办。</dd>
+  <dt>我选了</dt><dd>拿牌后先调一次 <code>lease.renew</code>，返回 <code>False</code> 或连不上 PG 就立刻退牌退出，不白花模型调用。</dd>
+  <dt>另一种</dt><dd>只看内存里的 <code>keeper.lost</code> 标志（有最多 15 秒窗口）。</dd>
+  <dt>代价</dt><dd>每次调模型前多一次几毫秒的 PG 主键更新（顺带续了租）。</dd>
+  <dt>我的建议</dt><dd><b>同意。</b></dd>
+</dl>
+</div>
+
+<div class="tcard">
+<div class="check"><input type="checkbox" id="t49"><label for="t49"><b>49. 用 keeper.lost（真丢租约）和 stop_waiting（主线程退出叫停后台）两个开关分别收口</b></label></div>
+<dl class="kv">
+  <dt>这是什么</dt><dd>主线程加载语料报错时，后台还在排队等牌的 <code>understand</code> 线程怎么立刻退出且不误当成丢租约。</dd>
+  <dt>我选了</dt><dd><code>stop_waiting</code> 唤醒后台抛 <code>SlotWaitCancelled</code> 静默收工，主线程照常写 <code>lease.fail</code>；真丢租约置位 <code>keeper.lost</code> 抛 <code>LeaseLost</code> 全面停写。</dd>
+  <dt>另一种</dt><dd>共用一个开关（会分不清该写失败原因还是停手不写）。</dd>
+  <dt>代价</dt><dd>无。</dd>
+  <dt>我的建议</dt><dd><b>同意。</b></dd>
+</dl>
+</div>
+
+<div class="tcard">
+<div class="check"><input type="checkbox" id="t50"><label for="t50"><b>50. 排队满 2 秒后每 2 秒周期重发 waiting="1"，前端在 SSE caught_up 先清零</b></label></div>
+<dl class="kv">
+  <dt>这是什么</dt><dd>Redis pub/sub 不落库，SSE 断线重连或按 F5 刷新时“排队等模型…”怎么既不卡死又能恢复。</dd>
+  <dt>我选了</dt><dd>前端 <code>caught_up</code> 先清零（防漏收清除消息卡死），后端仍在排队时每 2 秒重发一次（F5 刷新 2 秒内恢复显示）。</dd>
+  <dt>另一种</dt><dd>把排队开始/结束也写成 PG 持久事件（写放大，不值得）。</dd>
+  <dt>代价</dt><dd>无。</dd>
+  <dt>我的建议</dt><dd><b>同意。</b></dd>
+</dl>
+</div>
+
+<div class="tcard">
+<div class="check"><input type="checkbox" id="t51"><label for="t51"><b>51. 单用户 3 道门槛按“全部未结束执行（running + pending）排前 3 名”判定</b></label></div>
+<dl class="kv">
+  <dt>这是什么</dt><dd>第 3 道因 RabbitMQ 确认超时处于 2 秒退避时，该不该把第 4 道先发出去。</dd>
+  <dt>我选了</dt><dd>按 <code>attempt.id</code> 给全部未结束执行排号 <code>&lt;= 3</code>：前 3 道没结束前第 4 道绝不越位，<code>seconds_until_due</code> 也复用同一条件不空转。</dd>
+  <dt>另一种</dt><dd>只数“已在途 <code>&lt; 3</code>”（退避恢复或迟到收下时会冲到 4 道）。</dd>
+  <dt>代价</dt><dd>无。</dd>
+  <dt>我的建议</dt><dd><b>同意。</b></dd>
+</dl>
+</div>
+
+<div class="tcard">
+<div class="check"><input type="checkbox" id="t52"><label for="t52"><b>52. 公平派单游标独立建表 user_dispatch（单实例 dispatcher），配额锁用 FOR NO KEY UPDATE</b></label></div>
+<dl class="kv">
+  <dt>这是什么</dt><dd><code>last_sent_at</code> 存在哪张表才不会和用户提交新题的配额行锁互相卡住。</dd>
+  <dt>我选了</dt><dd>独立两列小表 <code>user_dispatch</code> + 配额锁用 <code>FOR NO KEY UPDATE</code>（兼容首次插入外键的 <code>KEY SHARE</code> 锁），dispatcher 等 RabbitMQ 确认期间用户照常秒交新题。</dd>
+  <dt>另一种</dt><dd>直接加在 <code>users</code> 表上（派单卡网络时该用户交题会被锁住）。</dd>
+  <dt>代价</dt><dd>迁移 <code>0009</code> 多一张两列小表。</dd>
+  <dt>我的建议</dt><dd><b>同意。</b></dd>
+</dl>
+</div>
+
+<div class="tcard">
+<div class="check"><input type="checkbox" id="t53"><label for="t53"><b>53. 实验 B1/B2/B4/B5 用双副本自训 Qwen3.5-4B + C3，B3 用学校网关探针 + WSL2 确定性 429 假网关</b></label></div>
+<dl class="kv">
+  <dt>这是什么</dt><dd>学校网关单步 ~50s 太慢且当晚深夜未返真实 <code>429</code>、对 10 工具大请求体返 OpenResty <code>500</code>。</dd>
+  <dt>我选了</dt><dd>按你拍板在 <code>csu4m</code> 起双副本自训 <code>C3</code> 跑完 B1/B2/B4/B5；B3 如实记录学校网关 8 并发实测表现，并用 WSL2 真容器假网关验证 <code>Retry-After</code> 与指数退避完整闭环。</dd>
+  <dt>另一种</dt><dd>白天高峰期再对学校网关补撞一次真实 <code>429</code>。</dd>
+  <dt>代价</dt><dd>当晚未在学校网关上观测到野生 <code>429</code>（已由容器级假网关 100% 覆盖代码路径）。</dd>
+  <dt>我的建议</dt><dd><b>同意。</b></dd>
+</dl>
+</div>
+
+</div>
+
+<!-- ============================================================ -->
+<h2 id="tests">九、测试和文档</h2>
+
+<div class="wrap">
+<table>
+<tr><th>保护的事故场景</th><th>新增测试</th></tr>
+<tr><td>慢响应头、无换行字节滴水、慢 DNS / 多地址连接都能按总截止准时掐断且连接池自愈</td><td><code>test_llm_client.py</code>（新增 5 个）</td></tr>
+<tr><td>20 线程争抢不超限、按模型隔离与覆盖、迟到归还不误删他人、死牌逐个回收、退避期腾出名额</td><td><code>test_semaphore_pg.py</code>（新增 5 个）</td></tr>
+<tr><td>缺 <code>[DONE]</code> 抛 <code>LLMIncompleteStream</code>、响应头前 429/502/断连退牌重试、进流后断线绝不重试、超长 <code>Retry-After</code> 快速失败</td><td><code>test_retry.py</code>（新增 4 个）</td></tr>
+<tr><td>主循环/理解/撰写三路径共用信号量并推 <code>waiting</code>、主线程报错秒唤醒排队后台线程、排队丢租约不调模型、治理 Redis 挂掉拒调模型</td><td><code>test_worker_pg.py</code>（新增 4 个）</td></tr>
+<tr><td>提交+重新生成配额累计、幂等免扣、8 并发抢最后 1 额不穿限、滑动窗口 <code>Retry-After</code> 与 500 行历史命中索引</td><td><code>test_quota_pg.py</code>（新增 4 个）</td></tr>
+<tr><td>单人 10 道封顶 3 道不空转、第 3 道退避第 4 道不越位、后到用户优先派发、慢任务用户跨轮不饿死且不锁用户交题</td><td><code>test_fair_dispatch_pg.py</code>（新增 4 个）</td></tr>
+<tr><td>前端：“排队等模型…”各阶段标题切换与 SSE <code>caught_up</code> 断线复位</td><td><code>timeline.test.ts</code>（新增 2 个）</td></tr>
+<tr><td>前端 E2E：侧栏配额条实时增长、满额变红、<code>429</code> 拦截与“排队等模型…”标题切换</td><td><code>e2e/governance.spec.ts</code>（新增 2 个）</td></tr>
+</table>
+</div>
+
+<p>全部通过：后端单元 <b>83</b>、集成 <b>107</b>（M3b 前 74、90），ruff 无报错；前端单元 <b>26</b>、端到端 <b>36</b>（M3b 前 24、34），oxlint 与生产构建无报错（全仓合计 <b>252</b> 个自动化测试）。</p>
+
+<p><b>文档</b>：PLAN §7 M3b 打勾；DECISIONS 新增 D33（实现时的取舍，待确认）；STATUS 补了“M3b 记录”和取舍 42～53；README、<a href="01_运行链路.md">运行链路</a> 补了配额、信号量与公平轮转；<a href="02_代码导读/M3b_治理.md">代码导读 M3b</a> 每个提交一节 + 开头总览。</p>
+
+<!-- ============================================================ -->
+<h2 id="next">十、下一步</h2>
+
+<ol>
+  <li><b>你 review M3b</b>：对照本报告和 <a href="02_代码导读/M3b_治理.md">代码导读 M3b</a> 逐个提交看代码，确认第八节的取舍 42～53（D33 定稿）。</li>
+  <li><b>M4 可靠性</b>（review 完再开工）：worker 崩溃后从已落库步骤断点接管（不再从头白跑）、监督者心跳（主线程卡死检测）、用户主动取消、整次执行自动重试（第 2 层重试）以及 7 个故障注入集成测试。</li>
+</ol>
+
+</main>
+
+<script>
+// review 进度：只存在当前浏览器里，读写失败就忽略
+(function trades() {
+  const KEY = 'm3b-report-trades';
+  let done = {};
+  try { const p = JSON.parse(localStorage.getItem(KEY) || '{}'); if (p && typeof p === 'object') done = p; } catch (e) { done = {}; }
+  document.querySelectorAll('#trades input').forEach((box) => {
+    box.checked = !!done[box.id];
+    box.addEventListener('change', () => {
+      done[box.id] = box.checked;
+      try { localStorage.setItem(KEY, JSON.stringify(done)); } catch (e) { /* 存不了就不存 */ }
+    });
+  });
+})();
+
+// 深色 / 浅色切换
+(function theme() {
+  const root = document.documentElement;
+  try { const t = localStorage.getItem('m3b-report-theme'); if (t) root.dataset.theme = t; } catch (e) {}
+  document.getElementById('theme').addEventListener('click', () => {
+    const dark = root.dataset.theme ? root.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+    root.dataset.theme = dark ? 'light' : 'dark';
+    try { localStorage.setItem('m3b-report-theme', root.dataset.theme); } catch (e) {}
+  });
+})();
+</script>
+</body>
+</html>
