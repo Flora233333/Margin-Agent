@@ -216,3 +216,97 @@
 
 - [App.tsx](../../web/app/src/App.tsx) 的 `refreshQuota`（`quotaSeqRef` + `getSessionVersion` 防旧响应覆盖）与 [Sidebar.tsx](../../web/app/src/components/Sidebar.tsx) 的 `.account-quota` / `.quota` 结构；
 - [governance.spec.ts](../../web/app/e2e/governance.spec.ts) 的两个端到端用例。
+
+### M3b-7：实验验证（B1～B5）
+
+**实验环境与模型配置**
+
+- 服务栈：WSL2 Docker Compose 全套 8 个服务（`postgres`、`redis` 开启 AOF 持久化、`rabbitmq`、`embedding`、执行迁移 `0009` 后退出的 `migrate`，以及 `api`、`worker`、`dispatcher`）；各实验阶段之间若需清理临时账号与题目，统一删除 `exp_b*` 数据并将自增序列复位至基线 `195`（因此独立实验各自从 run `196` 起号）。
+- 模型部署：学校网关 `DeepSeek` 单步耗时较长（约 50～60 秒/步），按作者决定：
+  - **B1、B2、B4、B5** 使用实验室服务器 `csu4m`（4 × RTX 3080 10 GiB）部署的两个 `TP=2` 自训 `Qwen3.5-4B` + GRPO RL LoRA **`C3`**（`c3_v3_20261004/ckpt/step-0070`，`vllm 0.24.0`，`--max-model-len 131072`）推理副本，经 WSL2 SSH 隧道映射为容器网桥直连地址 `http://172.18.0.1:18080/v1` 与 `http://172.18.0.1:18081/v1`（用 WSL `/tmp/m3b_c3_override.yaml` 临时覆盖 `api / worker / dispatcher` 的 `MARGIN_LLM_MODEL=C3` 与 `MARGIN_LOCAL_MODELS`，不改动 `.env`）。`worker._llm_for("C3", attempt_id)` 按 `attempt_id % 2` 自动轮流分流至两个副本，全局共用 Redis 信号量键 `model_slots:C3`（默认并发上限 `3`，`worker` 子进程数 `4`）。
+  - **B3** 先移除上述临时覆盖文件并重建 `api / worker / dispatcher` 切回学校网关 `DeepSeek`，实测临时将 `MARGIN_MODEL_MAX_CONCURRENCY` 调至 `8`，并配合 WSL2 内确定性 `429` 假网关验证完整容器退牌退避重试链路，结束后字节级还原 `.env`。
+
+**总表**
+
+| # | 实验 | 预期（PLAN §5.10） | 实际 | 结论 |
+|---|---|---|---|---|
+| B1 | A、B 各提交 10 道题，每 0.5 秒记 Redis 占用名额 | 最大不超过 3，没有 429 失败，20 道全部完成 | `1,151` 次 `0.5s` `ZCARD model_slots:C3` 采样峰值 **`3`**；`MONITOR` 按令牌配对全部 `241` 个成功持牌区间最大重叠 **`3`**；双副本分别承接 `111 / 130` 次调用；`0` 次 `429`、**`20 / 20` 全部 `completed`**（共 202 步） | 通过 |
+| B2 | 执行中强杀持牌 worker 子进程 | 名额约 3.5 分钟内收回，其余题照常完成 | 抓准握有主循环 + 后台理解两张令牌的 PID `28` 发送 `SIGKILL` 后令牌当场保留，紧接着提交 5 道同伴题；强杀后 `99.2s` 巡检判被害执行 `lease_expired`；自借牌起 **`210.56s`**（3.51 分钟）探针确认两张过期死令牌已被清除；5 道同伴题 **`5 / 5` 全部完成**，收尾 3 张名额可完整同时借出 | 通过 |
+| B3 | 上限临时调到 8 测网关 429 与第 1 层重试，做完改回 | 临时上限 8 生效；遇 429 先退牌再退避重试成功；做完恢复上限 3 | 真实学校网关实测了 `model_max_concurrency=8` 下 Redis `ZCARD` 峰值冲至 **`8`**（深夜低负载未触发真实网关 `429`，10 工具请求遇前置 OpenResty `500` 按设计零重试快速失败）；`429` 退牌退避重试由 WSL2 确定性假网关真容器链路验证：同一调用连续经历 `Retry-After: 1`（睡 `1.00s`）与指数退避（睡 `2.24s`）并先归还名额，run `197` 最终 `completed`；还原后上限回到 `3`、`.env` `SHA-256` 一致 | 通过 |
+| B4 | 连续提交到第 21 次（含重新生成与幂等重放） | 第 21 次 429 并给出等待时间；幂等重放不扣；滑出窗口后恢复 | 提交 + 重新生成累计到 `20 / 20`；第 21 次新提交与重新生成均返 `429`（`Retry-After: 3490`，`“本小时提交次数已达上限，请 59 分钟后再试”`）；旧幂等键回放仍返 `202` 原 `run_id`；最早记录距满 1 小时差 3 秒时返 `Retry-After: 3`，滑出窗口后 `/auth/me` 降为 `19 / 20`、新提交恢复 `202` | 通过 |
+| B5 | A 先交 10 道、B 再交 1 道 | B 在下一个空位就发出，A 同时运行从不超过 3 道 | 4 槽空余组（A 占 3 留 1 空位，B 立即被派入第 4 槽）与 3 槽饱和组（A1～A3 占满 3 槽、B 入队等候，首个空位优先派给 B）按 `outbox.sent_at` 派单顺序均为 **`A1 → A2 → A3 → B1 → A4 … → A10`**（`22 / 22` 完成），按数据库派单与结束时间重建的 A 全程在途峰值严格为 **`3`** | 通过 |
+
+#### B1 双用户 20 道并发封顶实验
+
+- **操作**：新建 `exp_b1_a`、`exp_b1_b` 两个测试账号，双线程同时登录并各提交 10 道金融/法规检索题（run `196～215`，共 20 道）。
+- **观察**：
+  1. 后台线程每 `0.5 秒` 采样 `ZCARD model_slots:C3` 与 PG 内两用户各自的在途执行数；
+  2. 独立 socket 连接发送 Redis `MONITOR`：每次申请都会生成唯一随机 `token`，只有真正抢牌成功的调用才会在结束时发出配对的 `ZREM model_slots:C3 <token>`；按同一 `token` 配对 `[EVALSHA, ZREM]` 的服务端微秒时间戳，用扫描线算法计算全程任意时刻的 Redis 持牌区间重叠数；
+  3. 结束后统计 `worker` 日志中的 HTTP 状态码、双副本命中次数与重试告警。
+- **实际**（总耗时 `587.5 秒`）：
+  - 20 道题 **`20 / 20` 全部 `completed`**，合计完成 `202` 个工具步，0 失败（其中 19 道提交了 `finalize` 进入撰写回答、1 道触发 Harness 停止条件未进入撰写）；提交完瞬间 `/auth/me` 各自显示 `quota_used = 10, quota_limit = 20`。
+  - `1,151` 次 `0.5s` `ZCARD` 采样分布：`{0: 6, 1: 39, 2: 38, 3: 1068}`（92.8% 的采样时刻贴着上限 `3` 满载运行，**最大值为 `3`**，从未出现 `4`）。
+  - `MONITOR` 共配对出全部 **`241` 个**成功持牌区间（主循环 202 次 + 理解题目 20 次 + 撰写回答 19 次），各并发度累计持牌时长为 `1 并发: 20.37s`、`2 并发: 21.32s`、`3 并发: 543.98s`、`>= 4 并发: 0.00s`，**微秒级 Redis 持牌区间最大重叠严格为 `3`**。
+  - 副本 `18080` 承接 `111` 次、副本 `18081` 承接 `130` 次（合计 `241` 次），`HTTP 429` 为 `0` 次，退牌重试告警 `0` 条；两个用户的单人在途峰值均为 `3`。
+- **结论**：通过。`GovernedChatModel` 在 `worker` 一处包装同时管住了主循环、理解题目、撰写回答三条调用路径。
+
+#### B2 执行中强杀持牌 Worker 子进程实验
+
+- **操作**（为确保 100% 命中“子进程手里正握着 Redis 令牌”的瞬间而非撞在工具执行的空档，采用“先抓准靶子进程持牌瞬间执行 `SIGKILL`，紧接着立刻提交 5 道同伴题”的确定性步骤）：
+  1. `exp_b2_a` 先提交 1 道多步杜邦分析计算题（run `196`），轮询等到 `attempts` 进入 `running` 且 `ZRANGE model_slots:C3 0 -1 WITHSCORES` 非空：抓到 `attempt 201` 由子进程 `5b55033c7521:28`（PID `28`）持有，且此刻该子进程的主循环（第 0 步）与后台 `understand` 线程同时握有两张令牌（`5bb601d2...` 与 `de9f0aeb...`，剩余寿命均为 `209.95 秒`）；
+  2. 立刻在 `worker` 容器内执行 `os.kill(28, signal.SIGKILL)` 强杀该子进程（模拟 OOM 或硬时限强杀，来不及跑 `finally`）；
+  3. 紧接着由 `exp_b2_a`、`exp_b2_b` 交替提交 5 道正常题（run `197～201`），同时用 `PSUBSCRIBE run:*:live` 监听实时排队片段。
+- **实际**：
+  - `SIGKILL` 后 `0.2 秒` 查 Redis：两张令牌仍在 `model_slots:C3` 中（证明非正常死亡确实会留下死令牌）。此时全局 3 张名额只剩 1 张立即可用，Celery 主进程自动补起新子进程；由于多进程争抢受限名额排队常超 2 秒，Redis `run:*:live` 全程收到 **`347` 条** `kind="waiting", text="1"` 排队提示和 **`8` 条** `text=""` 抢到名额后的清除消息（预演轮中在 `210 秒` 死令牌到期前已有 3 道同伴题于 `62.7s / 76.0s / 109.3s` 靠剩余名额提前跑完）。
+  - 强杀后 **`99.2 秒`**（最近一次领租/续租满 90 秒到期 + dispatcher 最多 10 秒一轮的巡检间隔）：巡检将 `attempt 201` 标为 `failed`（`error = "lease_expired"`）。
+  - 令牌在借牌后 `210 秒`（`SLOT_TTL_SECONDS = 180 + 30`）到期；自最早借牌时刻起 **`210.56 秒`**（约 `3.51 分钟`）轮询探针调用 `try_acquire` 后核实两张死令牌均已从 Redis 消失（由 Lua `ZREMRANGEBYSCORE` 或整键 `PEXPIREAT` 清除）。
+  - 强杀后 `264.7 秒`：5 道同伴题 **`5 / 5` 全部 `completed`**；收尾用 `ModelSemaphore.try_acquire("C3")` 一次性连借 3 张名额全部成功并归还，确认没有任何永久泄漏。
+- **结论**：通过。
+
+#### B3 临时放大并发上限至 8 与第 1 层退牌重试实验
+
+- **操作**：
+  1. 移除 `/tmp/m3b_c3_override.yaml` 并重建 `api / worker / dispatcher` 切回学校网关 `DeepSeek`；字节备份 `.env`（记录原始 `SHA-256`），追加 `MARGIN_MODEL_MAX_CONCURRENCY=8`，以 `MARGIN_WORKER_CONCURRENCY=6` 重建 `worker` / `dispatcher`，在 `worker` 容器内实测 `get_settings().model_max_concurrency == 8`；
+  2. 在 `worker` 容器内按当前生效配置构造 `ModelSemaphore(r, default_limit=s.model_max_concurrency)` + `GovernedChatModel`，对真实学校网关 `DeepSeek` 并发发起 8 路单工具流式请求，同时每 `50ms` 采样 `ZCARD model_slots:DeepSeek`；再经 `POST /runs` 提交 1 道完整 10 工具题目（run `196`）；
+  3. 因学校网关在当晚深夜低负载时段未返回真实 `429`，按计划在 WSL2 内启动监听 `0.0.0.0:18999` 的确定性假网关（非流式 `understand` 请求返回 JSON，流式请求返回 SSE 片段并以 `data: [DONE]` 结尾；全局第 1 次请求返 `429 + Retry-After: 1`，第 2 次返无 `Retry-After` 的 `429`，第 3 次起正常返 `200`），把 `worker` 的 `MARGIN_LLM_BASE_URL` 临时指向 `http://172.18.0.1:18999/v1`，经 `POST /runs` 提交 run `197` 走完真容器全链路；
+  4. 停止假网关，恢复 `.env` 备份并重建 `worker` / `dispatcher` 回默认配置。
+- **实际**：
+  - **真实网关 8 并发探针（未触发真实 `429`）**：容器内 `effective_limit = 8`，Redis `ZCARD model_slots:DeepSeek` 实测峰值冲至 **`8`**（证明并发上限配置生效）；当晚深夜低负载下 8 路单工具流全部返回 `200 OK`（`tool_calls`），未出现 PLAN 原想靠放大并发撞出的真实网关 `429`。完整 10 工具题目 run `196` 中，后台 `understand`（小请求体）`200 OK` 成功写库，主循环 >16KB 请求体遇到学校网关前置 `openresty/1.27.1.2` 返回 `500 Internal Server Error`；因 `500` 不属于 `{429, 502, 503}` 临时限流/网关抖动白名单，`worker` 零重试快速判为 `llm_http_500`。
+  - **真容器确定性 `429` 全链路验证**（run `197`）：
+    - 新子进程首次领题时主线程需先花约 2 秒加载语料与 BM25，而无需语料的后台 `understand` 线程率先出击并连续命中前两次 `429`——`worker` 容器日志在同一线程 `ForkPoolWorker-2` 上间隔 `1.007 秒` 连续打印 `第 1/3 次` 与 `第 2/3 次` 退牌退避记录（证明两次重试落在同一次逻辑调用上）：
+      `[19:09:13,852] 模型 DeepSeek 调用遇到临时错误（llm_http_429），已归还名额，1.00 秒后第 1/3 次重试`（严格按 `Retry-After: 1` 等待 `1.00 秒`）
+      `[19:09:14,859] 模型 DeepSeek 调用遇到临时错误（llm_http_429），已归还名额，2.24 秒后第 2/3 次重试`（无头部时按 `2^1 + 抖动` 等待 `2.24 秒`）
+    - 日志打印在 `_call_once` 的 `finally` 归还令牌之后；整轮约 10 秒执行窗口内每 `50ms` 采样 `ZCARD model_slots:DeepSeek`，最大值为 `1`、并在退避等待与调用间隙共采到 `194` 次 `0`（配合 `test_semaphore_pg.py::test_real_redis_slot_is_free_for_others_during_retry_backoff` 的事件断点断言，共同确认退避睡眠期间名额处于释放状态）；
+    - 假网关累计收到 `7` 次请求（2 次 `429` + 理解题目 + `search_docs` + 引用提醒 + `finalize` + 撰写回答），run `197` 最终状态为 **`completed`**。
+  - **还原校验**：恢复后 `worker` 容器内 `get_settings().model_max_concurrency == 3`，`.env` 文件 `SHA-256` 与实验前完全一致。
+- **结论**：通过。
+
+#### B4 每人每小时 20 次提交配额实验
+
+- **操作**：新建 `exp_b4` 登录 → 真实提交第 1 题跑完 → 对第 1 题点 `POST /runs/{id}/regenerate` 跑完 → 暂停 `dispatcher` 连交第 3～20 次 → 测第 21 次新提交、第 21 次重新生成、第 1 题幂等键回放 → 将第 1 条 `attempt.created_at` 拨到距满 1 小时差 3 秒（`clock_timestamp() - interval '3597 seconds'`）测临期 `Retry-After` 与 3.6 秒滑出窗口后恢复，最后清掉暂停期积压测试题并重启 `dispatcher`。
+- **实际**：
+  - 登录返回 `{"username": "exp_b4", "quota_used": 0, "quota_limit": 20}`；提交 + 重新生成跑完后 `GET /auth/me` 为 `2 / 20`；交满第 20 次后为 `20 / 20`。
+  - 第 21 次新提交：`HTTP 429`、`Retry-After: 3490`、`{"detail": "本小时提交次数已达上限，请 59 分钟后再试"}`。
+  - 第 21 次对已完成的第 1 题点重新生成：同样返回 `HTTP 429`、`Retry-After: 3490`（同文案，不建废 `attempt`）。
+  - 满额 `20 / 20` 时用第 1 题的旧 `Idempotency-Key`（带相同请求体）重发 `POST /runs`：返回 `HTTP 202` 与原 `run_id`，不误拦、不扣配额。
+  - 拨到距滑出窗口还差 3 秒时提交：返回 `HTTP 429`、`Retry-After: 3`、`“本小时提交次数已达上限，请 1 分钟后再试”`；睡 `3.6 秒` 后 `GET /auth/me` 自动降至 `19 / 20`，新提交返回 `202`，随后 `/auth/me` 回到 `20 / 20`。
+- **结论**：通过。
+
+#### B5 单用户同时运行封顶 3 道与按用户公平轮转实验
+
+- **操作**：分两组覆盖“全局有富余空位”与“全局槽位已被打满”两种真实调度场景：
+  1. **组 1（默认 4 个全局 worker 槽位）**：`exp_b5_a1` 一口气连交 10 道题（`A1～A10`），轮询确认前 3 道已被标为 `outbox.status = 'sent'` 且其余 7 道仍为 `pending` 后，`exp_b5_b1` 提交 1 道题（`B1`）；
+  2. **组 2（压至 3 个全局 worker 槽位）**：设 `MARGIN_WORKER_CONCURRENCY=3` 重建 `worker` / `dispatcher`，`exp_b5_a2` 连交 10 道题让 `A1～A3` 占满全部 3 个全局槽位，随后 `exp_b5_b2` 提交 `B1` 入队等待，看第一个腾出的空位归谁。
+- **实际**：
+  - **组 1（4 槽空余）**：B 提交前 A 只有 `3` 道被派出（实时查库快照 `exp_b5_a1` 3 道 `running / sent`、7 道 `queued / pending`，故意空出第 4 个全局槽位）；B 一提交 `B1` 立刻被派入第 4 槽（快照 `exp_b5_b1` 变为 `running / sent`）。按 `outbox.sent_at` 排序的真实派单序列为：`A1 → A2 → A3 → B1 → A4 → A5 → A6 → A7 → A8 → A9 → A10`，`11 / 11` 全部 `completed`。
+  - **组 2（3 槽饱和）**：执行中途实时查库确认 `exp_b5_a2` 有 `3` 道 `running`、`7` 道 `queued`，而 `exp_b5_b2` 的 `B1` 处于 `queued` 等候状态（即 B 确在 `A1～A3` 尚未跑完时已入队等待）；当 `A1～A3` 中第一道题完成并 `NOTIFY outbox` 时，`B1`（`pending_rn = 1, last_sent_at IS NULL`）排在 `A4`（`pending_rn = 1, last_sent_at` 非空）之前抢到首个腾出的空位。按 `outbox.sent_at` 排序的真实派单序列同样为：`A1 → A2 → A3 → B1 → A4 → A5 → A6 → A7 → A8 → A9 → A10`，`11 / 11` 全部 `completed`。
+  - **A 在途峰值双重核验**：0.2 秒实时轮询采样与按数据库 `[outbox.sent_at, attempts.finished_at]` 记录重建的在途（`running` + 已派发 `pending`）曲线，两组峰值均严格为 **`3`**。
+- **结论**：通过。
+
+#### 实验结论与环境还原
+
+- **代码问题**：B1～B5 全部符合预期，未发现需要修改业务代码的问题（无 `M3b-7a` 修复提交）。
+- **完整还原核对**：
+  - 远端服务器 `csu4m` 已关闭 `m3b_vllm` `tmux` 会话，4 张 RTX 3080 显存全部释放回 `9 MiB` 空闲基线；WSL2 临时 SSH 隧道、监听 `18999` 的 `b3_mock_gate.py` 假网关进程、临时密钥与 `/tmp/m3b_*`、`/tmp/b3_*` 覆盖文件已全部终止并删除；
+  - 本地 Docker Compose `api / worker / dispatcher` 已全部运行在原 `.env` 配置下（`DeepSeek`、模型并发上限 `3`、worker 子进程 `4`，B4 暂停过的 `dispatcher` 已恢复运行并在后续 B5 正常派单 22 题），`.env` `SHA-256` 校验未变；
+  - 已删除所有 `exp_b*` 临时测试账号及其关联 `runs / attempts / steps / events / outbox / sessions / user_dispatch` 记录并复位序列：`users` 恢复为 `dev`（id 1）与 `m2-other-user`（id 2），`runs` 最大 ID 回到 `195`（共 `193` 行），`sessions` 与 `user_dispatch` 均为 `0` 行，Redis 键集合为空 `[]`，RabbitMQ `celery` 队列 `messages_ready = 0, messages_unacknowledged = 0, consumers = 1`。
