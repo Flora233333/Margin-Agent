@@ -8,7 +8,7 @@
  */
 
 import { type RefObject, useEffect, useMemo, useRef, useState } from 'react'
-import { type AnswerFormat, ApiError, type AttemptOut, getRun, regenerate, type RunDetail } from '../api'
+import { type AnswerFormat, ApiError, type AttemptOut, getRun, getSessionVersion, regenerate, type RunDetail } from '../api'
 import { citationsOf, searchedDocsOf } from '../citations'
 import { Answer } from '../components/Answer'
 import { Composer } from '../components/Composer'
@@ -31,9 +31,10 @@ interface Props {
   runId: number
   onCreated: (runId: number) => void
   onRunsChanged: () => void
+  onQuotaChanged: () => void
 }
 
-export function RunPage({ runId, onCreated, onRunsChanged }: Props) {
+export function RunPage({ runId, onCreated, onRunsChanged, onQuotaChanged }: Props) {
   // App 按 runId 给 RunPage 加了 key：换一道题时整个重建，下面的状态都从头开始，旧题的结果不会被当成新题显示
   const [loaded, setLoaded] = useState<Loaded>()
   const [openedAt] = useState(() => performance.now()) // 打开这道题的时刻：“加载中…”从这一刻算起才淡入（Loading）
@@ -70,7 +71,15 @@ export function RunPage({ runId, onCreated, onRunsChanged }: Props) {
       </main>
     )
   }
-  return <RunView run={loaded.run} openedAt={openedAt} onCreated={onCreated} onRunsChanged={onRunsChanged} />
+  return (
+    <RunView
+      run={loaded.run}
+      openedAt={openedAt}
+      onCreated={onCreated}
+      onRunsChanged={onRunsChanged}
+      onQuotaChanged={onQuotaChanged}
+    />
+  )
 }
 
 const LOADING_DELAY_MS = 300
@@ -94,9 +103,10 @@ interface ViewProps {
   openedAt: number // 打开这道题的时刻（performance.now），给“加载中…”算延迟
   onCreated: (runId: number) => void
   onRunsChanged: () => void
+  onQuotaChanged: () => void
 }
 
-function RunView({ run, openedAt, onCreated, onRunsChanged }: ViewProps) {
+function RunView({ run, openedAt, onCreated, onRunsChanged, onQuotaChanged }: ViewProps) {
   const [actionError, setActionError] = useState('') // 重新生成失败（409 等）的提示
   // 打开页面时题目还在执行：等它结束要刷新左侧列表的状态点。打开时已结束的题不用（列表本来就是对的）
   const watching = useRef(run.status === 'queued' || run.status === 'running')
@@ -104,7 +114,8 @@ function RunView({ run, openedAt, onCreated, onRunsChanged }: ViewProps) {
   // 打开页面时已经结束的执行直接有；看着它跑完的，结束时再取一次
   const [times, setTimes] = useState(run.attempts)
   const { timeline, connection, caughtUp, reopen } = useRunStream(run.id, () => {
-    setActionError('') // 例如执行中点重新生成得到的 409 提示，执行结束后就过时了
+    // 执行中点重新生成得到的 409“还在执行中”在执行结束后过时清掉；429 配额提示仍然有效，予以保留
+    setActionError((prev) => (prev.includes('还在执行中') ? '' : prev))
     if (watching.current) {
       watching.current = false
       onRunsChanged()
@@ -121,15 +132,26 @@ function RunView({ run, openedAt, onCreated, onRunsChanged }: ViewProps) {
    * 前端的状态可能是旧的（例如另一个标签页刚点过重新生成）。
    */
   async function onRegenerate() {
+    const version = getSessionVersion()
     setActionError('')
     try {
       await regenerate(run.id)
     } catch (e) {
+      if (getSessionVersion() !== version) {
+        return
+      }
+      if (e instanceof ApiError && e.status === 429) {
+        onQuotaChanged()
+      }
       setActionError(e instanceof ApiError ? e.message : String(e))
+      return
+    }
+    if (getSessionVersion() !== version) {
       return
     }
     watching.current = true // 这次执行结束时要刷新左侧列表
     onRunsChanged() // 列表里这道题变回“执行中”
+    onQuotaChanged()
     reopen()
   }
 
@@ -238,7 +260,7 @@ function RunView({ run, openedAt, onCreated, onRunsChanged }: ViewProps) {
             </p>
           )}
         </div>
-        <Composer onCreated={onCreated} />
+        <Composer onCreated={onCreated} onQuotaChanged={onQuotaChanged} />
       </main>
       <Sources
         citations={citations}

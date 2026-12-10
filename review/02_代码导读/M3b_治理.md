@@ -181,3 +181,38 @@
 **建议重点看**
 
 - [dispatcher.py](../../src/margin/dispatcher.py) 的 `_eligible_pending_outbox`、`dispatch_once`（为什么窗口函数放子查询、外层写 `FOR UPDATE OF outbox`）与 `seconds_until_due`。
+
+### M3b-6：前端侧栏配额条、429 反馈与治理 E2E 测试
+
+**改了什么**
+
+- 修改 [web/app/src/api.ts](../../web/app/src/api.ts)：`Me` 接口新增 `quota_used` 与 `quota_limit`。
+- 修改 [web/app/src/pages/LoginPage.tsx](../../web/app/src/pages/LoginPage.tsx)、[web/app/src/App.tsx](../../web/app/src/App.tsx)：
+  - `LoginPage` 登录成功后把完整的 `Me`（含刚查出的配额）交给 `App`，避免刚进首页时配额条还要多闪一次；
+  - `App` 维护当前账号的 `quota`，在启动 `GET /auth/me`、登录成功、提交新题（`onCreated`）、点重新生成（`RunPage` 回调）以及收到 `429` 时刷新配额；用 `sessionVersion` + 递增序号 `quotaSeqRef` 保证切换账号或连续两次刷新时绝不被晚到的旧响应倒写。
+- 修改 [web/app/src/components/Sidebar.tsx](../../web/app/src/components/Sidebar.tsx)、[web/app/src/styles/login.css](../../web/app/src/styles/login.css)、[web/app/src/styles/clean.css](../../web/app/src/styles/clean.css)：
+  - 侧栏底部 `.account` 区新增 `本小时已用 X / Y 次` 与 `.quota` 进度条（复用 `clean.css` 预留的窄栏收起隐藏、悬停淡入动画，并让 `.history` 在展开时可独立纵向滚动，历史较多时也不挤掉底部的账号与配额条）；配额用满时加上 `.is-full` 切换为朱批警示色 `var(--cite)`。
+- 修改 [web/app/src/components/Composer.tsx](../../web/app/src/components/Composer.tsx)、[web/app/src/pages/RunPage.tsx](../../web/app/src/pages/RunPage.tsx)：提交新题或点“重新生成”收到 `429` 时除展示后端返回的中文剩余分钟提示外，同步触发 `onQuotaChanged` 把侧栏进度条校准到最新满额状态（例如另一个标签页刚把配额用完时）。
+- 修改 [web/app/e2e/mock-api.mjs](../../web/app/e2e/mock-api.mjs)、新增 [web/app/e2e/governance.spec.ts](../../web/app/e2e/governance.spec.ts)：假 API 补齐 `/auth/login` 与 `/auth/me` 的配额字段、`Idempotency-Key` 幂等回放、按用户 1 小时提交配额拦截以及 `/__next_wait_slot` 模型排队信号模拟；新增端到端测试覆盖配额条增长、满额 `429` 拦截与“排队等模型…”过程标题切换。
+
+**为什么**
+
+1. **为什么配额不在前端本地自己 `+1`，而是交由 `GET /auth/me` 刷新**：1 小时滑动窗口不仅会随新提交增加，也会随 1 小时前的旧提交滑出窗口而减少，还可能被用户在另一个浏览器标签页消耗。只在“提交成功 / 重新生成 / 撞上 429”这几个节点顺手调一次轻量的 `GET /auth/me`，前后端永远以数据库 `attempts` 表同源口径为准，也省去了后台轮询定时器。
+2. **为什么收到 `429` 时也要调一次 `onQuotaChanged`**：假设用户开了两个标签页，在 B 标签页把配额用到了 `20 / 20`，回到 A 标签页时侧栏还停在 `18 / 20`；点发送收到 `429` 的瞬间刷新一次 `/auth/me`，侧栏立刻跳到 `20 / 20` 标红，用户一眼就能看懂为什么被拦下。
+
+**一个具体例子**
+
+`test_quota`（测试上限 2 次/小时）登录进首页，鼠标移到左侧栏，底部显示 `本小时已用 0 / 2 次`：
+- 提交第 1 道题，跳进题目页，侧栏更新为 `1 / 2 次`（进度条 50%）；
+- 跑完后点右上角“重新生成”，侧栏更新为 `2 / 2 次`（进度条 100% 变朱批红）；
+- 再点“重新生成”或在底部输入框发新题，页面弹出 `本小时提交次数已达上限，请 60 分钟后再试`，不会多出半条废执行。
+
+**怎么验证的**
+
+- `npm run lint`（`oxlint` 0 警告 0 错误）、`npm test`（`vitest`）、`npm run build`（`tsc -b && vite build`）全部通过；
+- `npm run e2e`（Playwright 全套端到端测试，含新增 `governance.spec.ts`）全部通过。
+
+**建议重点看**
+
+- [App.tsx](../../web/app/src/App.tsx) 的 `refreshQuota`（`quotaSeqRef` + `getSessionVersion` 防旧响应覆盖）与 [Sidebar.tsx](../../web/app/src/components/Sidebar.tsx) 的 `.account-quota` / `.quota` 结构；
+- [governance.spec.ts](../../web/app/e2e/governance.spec.ts) 的两个端到端用例。

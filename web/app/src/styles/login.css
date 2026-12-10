@@ -805,7 +805,19 @@
   .login-silk-pin { display: none; }
 }
 
-/* 侧栏底部的账号：头像（用户名首字母）+ 用户名 + 退出。收成图标栏时只露出头像 */
+/* 侧栏底部的账号：头像（用户名首字母）+ 用户名 + 退出 + 本小时提交配额条。收成图标栏时只露出头像 */
 .account { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
 .account-name .label { overflow: hidden; text-overflow: ellipsis; }
 .account-logout { font-size: var(--text-xs); }
+.account-quota,
+.account .quota { grid-column: 1 / -1; }
+.account-quota {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--space-2);
+  color: var(--ink-faint);
+  font-variant-numeric: tabular-nums;
+}
+.account .quota > i { transition: width 0.3s var(--ease), background-color 0.2s var(--ease); }
+.account .quota.is-full > i { background: var(--cite); }

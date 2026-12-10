@@ -14,7 +14,7 @@
  */
 
 import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react'
-import { ApiError, login } from '../api'
+import { ApiError, login, type Me } from '../api'
 import { lockedMessage } from '../auth'
 import { Icon } from '../components/Icons'
 
@@ -197,7 +197,7 @@ function restPointAt(u: number, s: Point, t: Point, tSec: number): Point {
   }
 }
 
-export function LoginPage({ onLoggedIn }: { onLoggedIn: (username: string) => void }) {
+export function LoginPage({ onLoggedIn }: { onLoggedIn: (me: Me) => void }) {
   const [expired] = useState(() => new URLSearchParams(window.location.search).get('expired') === '1')
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
@@ -989,7 +989,7 @@ export function LoginPage({ onLoggedIn }: { onLoggedIn: (username: string) => vo
     fxRef.current.burst(2)
     try {
       const me = await login(username.trim(), password)
-      onLoggedIn(me.username)
+      onLoggedIn(me)
     } catch (e) {
       const err = e as ApiError
       if (err.status === 401) {

@@ -24,6 +24,10 @@
  *                        返回 { id }。不出现在 /__ids 里，不影响按名字打开的其他测试
  *   POST /__expire?username=X
  *                        让这个用户的登录全部过期，并断开他正开着的事件流（浏览器会重连，重连时拿到 401）
+ *   POST /__reset_quota?username=X
+ *                        清空这个用户的本小时提交计数、幂等键记录及其新建的实时题（配额测试开始前归零）
+ *   POST /__next_wait_slot?username=X&ms=N
+ *                        让指定用户的下一道实时题在订阅连上后先发 N 毫秒的 waiting 提示（模拟排队等模型并发槽）
  *
  * 用法：node e2e/mock-api.mjs（端口 MOCK_PORT，默认 8100）。由 playwright.config.ts 自动启动。
  */
@@ -46,6 +50,7 @@ for (const file of readdirSync(new URL('./fixtures/', import.meta.url)).sort()) 
 
 const runs = new Map()
 let nextLiveId = 1001
+const nextWaitSlotByUser = new Map() // 用户名 -> 下一道实时题要模拟等模型槽位的毫秒数
 
 /** 按 attempt_queued 把录下的事件分成每次执行一段 */
 function attemptsOf(events) {
@@ -61,6 +66,10 @@ function attemptsOf(events) {
 
 function newRun(id, name, live, owner = 'dev') {
   const fixture = fixtures.get(name)
+  const waitSlotMs = live ? (nextWaitSlotByUser.get(owner) ?? 0) : 0
+  if (live) {
+    nextWaitSlotByUser.delete(owner)
+  }
   const run = {
     id, name, fixture, live, owner,
     segments: attemptsOf(fixture.events),
@@ -69,6 +78,7 @@ function newRun(id, name, live, owner = 'dev') {
     subscribers: new Set(),
     running: false,
     downUntil: 0, // 在这个时刻之前 /events 返回 502
+    waitSlotMs,
   }
   if (!live) {
     run.published = fixture.events
@@ -129,6 +139,22 @@ async function play(run, segment) {
     run.running = i < segment.length - 1
     run.published.push(event)
     broadcast(run, event)
+    if (event.type === 'attempt_started' && run.waitSlotMs > 0) {
+      const waitMs = run.waitSlotMs
+      run.waitSlotMs = 0
+      // 等页面的 EventSource 连上之后再开始计时，慢机器上也绝不会错过 waiting 窗口
+      const connectDeadline = Date.now() + 5000
+      while (run.subscribers.size === 0 && Date.now() < connectDeadline) {
+        await sleep(30)
+      }
+      await sleep(60) // 先让“正在准备资料…”画出来，再进入等模型并发槽
+      const deadline = Date.now() + waitMs
+      while (Date.now() < deadline) {
+        broadcast(run, delta(0, 'waiting', '1'))
+        await sleep(Math.min(120, Math.max(20, deadline - Date.now())))
+      }
+      broadcast(run, delta(0, 'waiting', ''))
+    }
   }
 }
 
@@ -227,16 +253,79 @@ function stream(request, response, run, after) {
   })
 }
 
-// ---------------------------------------------------------------- 登录（M3a）
+// ---------------------------------------------------------------- 登录（M3a）与配额（M3b）
 
 const PASSWORD = 'e2e password'
-const USERS = new Set(['dev', 'test_b', 'test_c', 'test_lock'])
+const USERS = new Set(['dev', 'test_b', 'test_c', 'test_lock', 'test_quota', 'test_wait'])
 const COOKIE = 'margin_session'
+const QUOTA_MS = 3_600_000
 const sessions = new Map() // 令牌 -> 用户名
-const attempts = new Map() // 用户名 -> 最近的尝试时刻（毫秒）
+const attempts = new Map() // 用户名 -> 最近的登录尝试时刻（毫秒）
+const submissions = new Map() // 用户名 -> 近 1 小时新建 attempt 的时刻（毫秒）
+const idempotency = new Map() // "用户名:幂等键" -> { question, runId }
 
 function limitOf(username) {
   return username === 'test_lock' ? { max: 3, ms: 3000 } : { max: 10, ms: 600_000 }
+}
+
+function quotaOf(username) {
+  if (username === 'test_quota') {
+    return { limit: 2, enforce: true }
+  }
+  // 整套 E2E 共用一个假 API 进程，dev 在其他测试里累计会交约 20 道实时题；
+  // dev 照常返回真实的 quota_used / quota_limit，但不拦 429，避免无关测试重试时互相串扰
+  if (username === 'dev') {
+    return { limit: 20, enforce: false }
+  }
+  return { limit: 20, enforce: true }
+}
+
+function recentSubmissions(username, now = Date.now()) {
+  const recent = (submissions.get(username) ?? []).filter((t) => t > now - QUOTA_MS)
+  if (recent.length) {
+    submissions.set(username, recent)
+  } else {
+    submissions.delete(username)
+  }
+  return recent
+}
+
+function meOf(username) {
+  const { limit } = quotaOf(username)
+  return { username, quota_used: recentSubmissions(username).length, quota_limit: limit }
+}
+
+function checkQuota(response, username) {
+  const { limit, enforce } = quotaOf(username)
+  const now = Date.now()
+  const recent = recentSubmissions(username, now)
+  if (enforce && recent.length >= limit) {
+    const retryAfter = Math.max(1, Math.ceil((recent[0] + QUOTA_MS - now) / 1000))
+    const minutes = Math.ceil(retryAfter / 60)
+    response.setHeader('Retry-After', String(retryAfter))
+    sendJson(response, 429, { detail: `本小时提交次数已达上限，请 ${minutes} 分钟后再试` })
+    return false
+  }
+  return true
+}
+
+function recordSubmission(username) {
+  const now = Date.now()
+  submissions.set(username, [...recentSubmissions(username, now), now])
+}
+
+function resetQuota(username) {
+  submissions.delete(username)
+  for (const key of idempotency.keys()) {
+    if (key.startsWith(`${username}:`)) {
+      idempotency.delete(key)
+    }
+  }
+  for (const [id, run] of runs) {
+    if (run.live && run.owner === username) {
+      runs.delete(id)
+    }
+  }
 }
 
 function tokenOf(request) {
@@ -264,7 +353,7 @@ function login(response, { username, password }) {
   const token = randomUUID()
   sessions.set(token, username)
   response.setHeader('Set-Cookie', `${COOKIE}=${token}; HttpOnly; Max-Age=604800; Path=/; SameSite=Lax`)
-  return sendJson(response, 200, { username })
+  return sendJson(response, 200, meOf(username))
 }
 
 function expire(username) {
@@ -302,6 +391,15 @@ const server = createServer(async (request, response) => {
     expire(url.searchParams.get('username'))
     return sendJson(response, 200, { ok: true })
   }
+  if (request.method === 'POST' && path === '/__reset_quota') {
+    resetQuota(url.searchParams.get('username'))
+    return sendJson(response, 200, { ok: true })
+  }
+  if (request.method === 'POST' && path === '/__next_wait_slot') {
+    const targetUser = url.searchParams.get('username') ?? 'dev'
+    nextWaitSlotByUser.set(targetUser, Number(url.searchParams.get('ms') ?? 0))
+    return sendJson(response, 200, { ok: true })
+  }
   if (request.method === 'GET' && path === '/__ids') {
     const ids = {}
     for (const run of runs.values()) {
@@ -330,7 +428,7 @@ const server = createServer(async (request, response) => {
     return sendJson(response, 401, { detail: '请先登录' })
   }
   if (request.method === 'GET' && path === '/auth/me') {
-    return sendJson(response, 200, { username: user })
+    return sendJson(response, 200, meOf(user))
   }
   if (request.method === 'GET' && path === '/runs') {
     const mine = [...runs.values()].filter((run) => run.owner === user)
@@ -346,7 +444,24 @@ const server = createServer(async (request, response) => {
     if (!name) {
       return sendJson(response, 422, { detail: '假 API 没有录过这个问题' })
     }
+    const idemKey = request.headers['idempotency-key']
+    if (typeof idemKey === 'string' && idemKey) {
+      const existing = idempotency.get(`${user}:${idemKey}`)
+      if (existing) {
+        if (existing.question !== question) {
+          return sendJson(response, 409, { detail: '同一个 Idempotency-Key 已用于提交另一道题' })
+        }
+        return sendJson(response, 202, { run_id: existing.runId })
+      }
+    }
+    if (!checkQuota(response, user)) {
+      return
+    }
+    recordSubmission(user)
     const run = newRun(nextLiveId++, name, true, user)
+    if (typeof idemKey === 'string' && idemKey) {
+      idempotency.set(`${user}:${idemKey}`, { question, runId: run.id })
+    }
     run.played = 1
     void play(run, run.segments[0])
     return sendJson(response, 202, { run_id: run.id })
@@ -363,9 +478,13 @@ const server = createServer(async (request, response) => {
       if (run.running) {
         return sendJson(response, 409, { detail: '这道题还在执行中' })
       }
+      if (!checkQuota(response, user)) {
+        return
+      }
       if (!run.live || run.played >= run.segments.length) {
         return sendJson(response, 409, { detail: '假 API 没有录过更多的执行' })
       }
+      recordSubmission(user)
       run.played += 1
       void play(run, run.segments[run.played - 1])
       return sendJson(response, 202, { attempt_no: run.played })

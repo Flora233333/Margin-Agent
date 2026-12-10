@@ -6,22 +6,37 @@
  *   - 任何请求收到 401 → 跳登录页，带上现在的地址（登录后回来）。之前是登录着的，就是“登录过期”，登录页顶上说一声；
  *   - 登录成功回到原来的页面；退出后回登录页。换了人，历史列表清空重取，不会看到上一个人的题。
  *
- * 历史列表只在“可能变了”的时候重新取一次：登录后、提交了新题、某道题执行结束（RunPage 通知）。
- * 不定时轮询——别的题的状态点要等下次刷新列表才更新，这对一个人用的历史列表足够了。
+ * 历史列表和侧栏底部的本小时提交配额只在“可能变了”的时候重新取一次：登录后、提交了新题、点重新生成、
+ * 收到 429 超限提示，或某道题执行结束（RunPage 通知）。不定时轮询——对小规模工作台足够直接易懂。
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { bumpSession, getMe, getSessionVersion, listRuns, logout, type RunSummary, setUnauthorizedHandler } from './api'
+import {
+  bumpSession,
+  getMe,
+  getSessionVersion,
+  listRuns,
+  logout,
+  type Me,
+  type RunSummary,
+  setUnauthorizedHandler,
+} from './api'
 import { LOGIN_PATH, loginPath, safeNext } from './auth'
 import { Composer } from './components/Composer'
 import { IconSprite } from './components/Icons'
-import { Sidebar } from './components/Sidebar'
+import { type Quota, Sidebar } from './components/Sidebar'
 import { LoginPage } from './pages/LoginPage'
 import { NotFound } from './pages/NotFound'
 import { RunPage } from './pages/RunPage'
 import { matchRoute, navigate, usePath } from './router'
 
-function NewRunPage({ onCreated }: { onCreated: (runId: number) => void }) {
+function NewRunPage({
+  onCreated,
+  onQuotaChanged,
+}: {
+  onCreated: (runId: number) => void
+  onQuotaChanged: () => void
+}) {
   return (
     <main className="main">
       <div className="thread">
@@ -30,7 +45,7 @@ function NewRunPage({ onCreated }: { onCreated: (runId: number) => void }) {
           <p>Margin 会检索原文、逐步核对，并给出可以点回原文的引用。</p>
         </div>
       </div>
-      <Composer onCreated={onCreated} />
+      <Composer onCreated={onCreated} onQuotaChanged={onQuotaChanged} />
     </main>
   )
 }
@@ -42,13 +57,18 @@ type Who = undefined | null | string
 export function App() {
   const route = matchRoute(usePath())
   const [who, setWho] = useState<Who>()
+  const [quota, setQuota] = useState<Quota | null>(null)
   const [runs, setRuns] = useState<RunSummary[]>([])
   // 401 的处理函数只在启动时设置一次，要从它里面读“最新的”当前用户，所以另存一份在 ref 里
   const whoRef = useRef<Who>(undefined)
-  const changeWho = useCallback((next: Who) => {
+  // 同一个会话里连续两次刷新配额时，只采用最后发出的那一次，防早发晚到的旧响应把刚增长的数字盖回去
+  const quotaSeqRef = useRef(0)
+  const changeWho = useCallback((next: Who, nextQuota: Quota | null = null) => {
     bumpSession() // 退出后即使用同一个用户名重新登录，也是一轮新会话
+    quotaSeqRef.current += 1
     whoRef.current = next
     setWho(next)
+    setQuota(nextQuota)
   }, [])
 
   const reloadRuns = useCallback(() => {
@@ -64,6 +84,29 @@ export function App() {
       (e) => console.warn('历史列表加载失败', e),
     )
   }, [])
+
+  const refreshQuota = useCallback(() => {
+    const version = getSessionVersion()
+    const seq = ++quotaSeqRef.current
+    getMe().then(
+      (me) => {
+        if (getSessionVersion() !== version) {
+          return
+        }
+        // 另一个同源标签页若刚切换过登录账号，cookie 已变成新用户：同步切过去并重取历史，不把别人的配额挂在旧名字下
+        if (me.username !== whoRef.current) {
+          changeWho(me.username, { used: me.quota_used, limit: me.quota_limit })
+          setRuns([])
+          reloadRuns()
+          return
+        }
+        if (quotaSeqRef.current === seq) {
+          setQuota({ used: me.quota_used, limit: me.quota_limit })
+        }
+      },
+      (e) => console.warn('配额刷新失败', e),
+    )
+  }, [changeWho, reloadRuns])
 
   useEffect(() => {
     setUnauthorizedHandler(() => {
@@ -81,7 +124,7 @@ export function App() {
         if (getSessionVersion() !== version) {
           return
         }
-        changeWho(me.username)
+        changeWho(me.username, { used: me.quota_used, limit: me.quota_limit })
         reloadRuns()
       },
       (e) => getSessionVersion() === version && e.status !== 401 && changeWho(''), // 401 已经由上面的处理函数接手
@@ -89,8 +132,8 @@ export function App() {
   }, [changeWho, reloadRuns])
 
   const onLoggedIn = useCallback(
-    (username: string) => {
-      changeWho(username)
+    (me: Me) => {
+      changeWho(me.username, { used: me.quota_used, limit: me.quota_limit })
       setRuns([])
       reloadRuns()
       navigate(safeNext(new URLSearchParams(window.location.search).get('next')), { replace: true })
@@ -102,6 +145,7 @@ export function App() {
     // 点退出的瞬间先作废当前会话在途的请求；等退出请求返回后再跳登录页，确保服务端 session 已清掉
     // （断网失败也照样回登录页：本地当作已退出，cookie 留在浏览器里，下次退出或过期时清掉）
     bumpSession()
+    quotaSeqRef.current += 1
     void logout()
       .catch(() => {})
       .finally(() => {
@@ -115,8 +159,9 @@ export function App() {
     (runId: number) => {
       navigate(`/runs/${runId}`)
       reloadRuns()
+      refreshQuota()
     },
-    [reloadRuns],
+    [reloadRuns, refreshQuota],
   )
 
   if (route.page === 'login') {
@@ -133,11 +178,23 @@ export function App() {
   return (
     <div className="app">
       <IconSprite />
-      <Sidebar runs={runs} activeId={route.page === 'run' ? route.runId : null} username={who} onLogout={onLogout} />
-      {route.page === 'new' && <NewRunPage onCreated={onCreated} />}
+      <Sidebar
+        runs={runs}
+        activeId={route.page === 'run' ? route.runId : null}
+        username={who}
+        quota={quota}
+        onLogout={onLogout}
+      />
+      {route.page === 'new' && <NewRunPage onCreated={onCreated} onQuotaChanged={refreshQuota} />}
       {route.page === 'run' && (
         // key：换一道题或换账号时 RunPage 整个重建，题目、事件流（useRunStream）、“加载中…”的计时都从头开始
-        <RunPage key={`${who}:${route.runId}`} runId={route.runId} onCreated={onCreated} onRunsChanged={reloadRuns} />
+        <RunPage
+          key={`${who}:${route.runId}`}
+          runId={route.runId}
+          onCreated={onCreated}
+          onRunsChanged={reloadRuns}
+          onQuotaChanged={refreshQuota}
+        />
       )}
       {route.page === 'not-found' && <NotFound />}
     </div>

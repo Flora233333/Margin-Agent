@@ -8,10 +8,16 @@
  */
 
 import { useRef, useState } from 'react'
-import { ApiError, createRun } from '../api'
+import { ApiError, createRun, getSessionVersion } from '../api'
 import { Icon } from './Icons'
 
-export function Composer({ onCreated }: { onCreated: (runId: number) => void }) {
+export function Composer({
+  onCreated,
+  onQuotaChanged,
+}: {
+  onCreated: (runId: number) => void
+  onQuotaChanged?: () => void
+}) {
   const [question, setQuestion] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
@@ -23,14 +29,24 @@ export function Composer({ onCreated }: { onCreated: (runId: number) => void }) 
     if (!canSubmit) {
       return
     }
+    const version = getSessionVersion()
     setSubmitting(true)
     setError('')
     try {
       const { run_id } = await createRun({ question: question.trim() }, keyRef.current)
+      if (getSessionVersion() !== version) {
+        return
+      }
       keyRef.current = crypto.randomUUID()
       setQuestion('')
       onCreated(run_id)
     } catch (e) {
+      if (getSessionVersion() !== version) {
+        return
+      }
+      if (e instanceof ApiError && e.status === 429) {
+        onQuotaChanged?.()
+      }
       setError(e instanceof ApiError ? e.message : String(e))
     } finally {
       setSubmitting(false)

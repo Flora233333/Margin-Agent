@@ -65,6 +65,8 @@ export interface RunDetail {
 
 export interface Me {
   username: string
+  quota_used: number
+  quota_limit: number
 }
 
 export class ApiError extends Error {

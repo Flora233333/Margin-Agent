@@ -49,14 +49,20 @@ function RunLink({ run, active, onHover }: LinkProps) {
   )
 }
 
+export interface Quota {
+  used: number
+  limit: number
+}
+
 interface Props {
   runs: RunSummary[]
   activeId: number | null
   username: string // 空串 = 还不知道是谁（打开页面时 API 连不上），不显示账号
+  quota: Quota | null
   onLogout: () => void
 }
 
-export function Sidebar({ runs, activeId, username, onLogout }: Props) {
+export function Sidebar({ runs, activeId, username, quota, onLogout }: Props) {
   const today = runs.filter((r) => isToday(r.created_at))
   const earlier = runs.filter((r) => !isToday(r.created_at))
   const indicator = useRef<HTMLDivElement>(null)
@@ -110,6 +116,28 @@ export function Sidebar({ runs, activeId, username, onLogout }: Props) {
           <button className="icon-btn account-logout label" type="button" onClick={onLogout}>
             退出
           </button>
+          {quota && (
+            <>
+              <div className="account-quota label">
+                <span>本小时已用</span>
+                <span>{quota.used} / {quota.limit} 次</span>
+              </div>
+              <div
+                className={quota.used >= quota.limit ? 'quota is-full' : 'quota'}
+                role="progressbar"
+                aria-label="本小时提交配额"
+                aria-valuemin={0}
+                aria-valuemax={quota.limit}
+                aria-valuenow={quota.used}
+              >
+                <i
+                  style={{
+                    width: `${quota.limit > 0 ? Math.min(100, (quota.used / quota.limit) * 100) : 100}%`,
+                  }}
+                />
+              </div>
+            </>
+          )}
         </div>
       )}
     </nav>
