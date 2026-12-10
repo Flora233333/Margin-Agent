@@ -44,7 +44,8 @@ TICK_SECONDS = 10.0
 BATCH = 50  # 一轮最多投递多少条
 MAX_BACKOFF_SECONDS = 60
 CONFIRM_TIMEOUT_SECONDS = 5  # 发出一条消息后最多等 RabbitMQ 的“收到了”（发送确认）多久
-SOCKET_TIMEOUT_SECONDS = 10  # 和 RabbitMQ 之间单次网络读 / 写最多等多久
+SOCKET_TIMEOUT_SECONDS = 10  # 发消息连接上单次网络读 / 写最多等多久
+PROBE_TIMEOUT_SECONDS = 3.0  # 巡检探测队列状态时单次建连 / socket 读写最多等多久
 # ---- 重发（resend_lost）----
 RESEND_AFTER = timedelta(minutes=1)  # 发出 1 分钟还没 claim 就重发；之后每次间隔翻倍
 MAX_REDELIVERIES = 3  # 最多重发 3 次，之后再等一个间隔还没 claim 就把 attempt 判为失败
@@ -158,25 +159,45 @@ class QueueState:
     consumers: int  # 消费者数：正在监听这个队列的 worker 通道
 
 
-def read_queue_state(broker_url: str) -> QueueState | None:
-    """用“被动声明”读任务队列的就绪消息数和消费者数；RabbitMQ 连不上时返回 None。
+def read_queue_state(broker_url: str, *,
+                     timeout: float = PROBE_TIMEOUT_SECONDS) -> QueueState | None:
+    """用“被动声明”读任务队列的就绪消息数和消费者数；RabbitMQ 连不上或超时返回 None。
 
     被动声明（queue_declare passive=True）：只问“这个队列在不在、现在什么状态”，不创建、不修改队列。
     每次巡检（10 秒）开一条新连接、用完就关，比一直占着一条连接简单，开销可以忽略。
     max_retries=0：连不上就立刻返回，不在这里重试——下一轮巡检本来就会再试。
+
+    为什么建连后还要对底层 socket 调 settimeout：
+        connect_timeout 只管 TCP 握手与 AMQP 登录握手，py-amqp 在握手前会把 socket 设回无限阻塞
+        （settimeout(None)）。若连接已建立但 broker 假死不回 queue_declare，没有这层超时就会把
+        单线程 dispatcher 永远卡死。这里不用 transport_options 的 read_timeout（SO_RCVTIMEO）：
+        py-amqp 在读帧体中途遇到 EAGAIN 会继续循环重读，且 SO_RCVTIMEO 在 Windows 上按毫秒解释；
+        直接设 sock.settimeout 抛出的 TimeoutError（OSError 子类）在各平台行为一致。
+    关闭方式：正常读完走 release() 礼貌关闭（避免 RabbitMQ 日志每 10 秒记一次异常断连警告）；
+    超时或连接异常时在 finally 里调 collect() 直接关本地 socket，不再等假死的 broker 回关闭确认。
     """
+    conn = Connection(broker_url, connect_timeout=timeout,
+                      transport_options={"max_retries": 0})
+    closed = False
     try:
-        with Connection(broker_url, connect_timeout=5,
-                        transport_options={"max_retries": 0}) as conn:
-            _, ready, consumers = conn.default_channel.queue_declare(TASK_QUEUE, passive=True)
-    except OperationalError:
-        log.warning("读不到 RabbitMQ 队列状态：这一轮不投递、不判重发")
-        return None
+        conn.ensure_connection(max_retries=0)
+        conn.connection.sock.settimeout(timeout)
+        _, ready, consumers = conn.default_channel.queue_declare(TASK_QUEUE, passive=True)
+        conn.release()
+        closed = True
+        return QueueState(ready, consumers)
     except NotFound:
         # 队列不存在：worker 启动时、dispatcher 发消息时都会建它，不存在只能是 RabbitMQ 的数据没了
         # 而且 worker 也没在线。等同于“没有消费者”：不投递、不重发
+        conn.release()
+        closed = True
         return QueueState(ready=0, consumers=0)
-    return QueueState(ready, consumers)
+    except (OperationalError, OSError):
+        log.warning("读不到 RabbitMQ 队列状态：这一轮不投递、不判重发")
+        return None
+    finally:
+        if not closed:
+            conn.collect()
 
 
 def resend_lost(engine: Engine, queue: QueueState | None) -> tuple[list[int], list[int]]:
@@ -306,6 +327,26 @@ def seconds_until_due(engine: Engine, capacity: int) -> float:
     return max(0.0, min(float(due), TICK_SECONDS))
 
 
+def inspect_once(engine: Engine, broker_url: str, *,
+                 probe_timeout: float = PROBE_TIMEOUT_SECONDS) -> QueueState | None:
+    """一轮巡检：先在 PG 里回收过期租约，再探测 RabbitMQ 队列状态并按条件重发丢失的消息。
+
+    把 expire_leases 放在队列探测前面：它只查 PG、不依赖队列状态；即使 RabbitMQ 假死导致探测等满
+    probe_timeout 才放弃，过期租约也已经先一步回收完毕，不会被 broker 故障拖延。
+    """
+    expired = lease.expire_leases(engine)
+    if expired:
+        log.warning("租约过期，判为失败：attempt %s", expired)
+    queue = read_queue_state(broker_url, timeout=probe_timeout)
+    resent, failed = resend_lost(engine, queue)
+    if resent:
+        # M6 接监控：重发次数 > 0 就告警，说明消息中转站出了问题
+        log.warning("发出 1 分钟以上仍没有 worker 领取，重发：attempt %s", resent)
+    if failed:
+        log.error("重发 %s 次仍未送达，判为失败：attempt %s", MAX_REDELIVERIES, failed)
+    return queue
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     settings = get_settings()
@@ -322,16 +363,7 @@ def main() -> None:
         # 巡检按自己的计时器：通知随时会叫醒循环（每提交一道题就醒一次），不能醒一次就巡检一次。
         # 放在投递前面：启动后的第一轮要先读到队列状态（有几个 worker），才知道能发几条
         if time.monotonic() - last_inspect >= TICK_SECONDS:
-            queue = read_queue_state(settings.broker_url)
-            expired = lease.expire_leases(engine)
-            if expired:
-                log.warning("租约过期，判为失败：attempt %s", expired)
-            resent, failed = resend_lost(engine, queue)
-            if resent:
-                # M6 接监控：重发次数 > 0 就告警，说明消息中转站出了问题
-                log.warning("发出 1 分钟以上仍没有 worker 领取，重发：attempt %s", resent)
-            if failed:
-                log.error("重发 %s 次仍未送达，判为失败：attempt %s", MAX_REDELIVERIES, failed)
+            queue = inspect_once(engine, settings.broker_url)
             # 有空位才发以后，就绪数正常时几乎总是 0；一直不为 0 时重发也暂停了，要让人知道。
             # 每段积压只在满 2 分钟时记一条，不每 10 秒刷一次
             if queue is not None and queue.ready > 0:

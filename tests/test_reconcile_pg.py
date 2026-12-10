@@ -5,11 +5,14 @@ M1.6 起只看时间：发出 1 分钟还没 claim 就重发，间隔 2、4 分�
 默认不跑；运行：conda run -n margin pytest -m integration
 """
 
+import socket
+import threading
+
 import pytest
 from sqlalchemy import select, text
 
-from margin import runs
-from margin.dispatcher import QueueState, resend_lost
+from margin import lease, runs
+from margin.dispatcher import QueueState, inspect_once, resend_lost
 from margin.models import Attempt, Outbox
 
 pytestmark = pytest.mark.integration
@@ -100,3 +103,39 @@ def test_gives_up_eight_minutes_after_third_resend_and_allows_regenerate(db):
     assert status == "failed"
     assert (events[-1].type, events[-1].payload["error"]) == ("attempt_failed", "delivery_lost")
     assert runs.regenerate(db, OWNER, 1) == 2
+
+
+def test_hung_broker_probe_does_not_block_lease_expiration(db):
+    """RabbitMQ 接通 TCP 后假死不回包：同一轮巡检仍能按时收回 PG 里的过期租约，不被探测卡死。"""
+    submit(db)
+    assert lease.claim(db, 1, "worker-a") is not None
+    with db.begin() as conn:
+        conn.execute(text("UPDATE attempts SET lease_until = now() - interval '10 seconds'"
+                          " WHERE id = 1"))
+
+    release = threading.Event()
+    accepted: list[socket.socket] = []
+
+    def silent_broker(srv: socket.socket) -> None:
+        client, _ = srv.accept()
+        accepted.append(client)
+        release.wait(timeout=3)
+        client.close()
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as srv:
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        port = srv.getsockname()[1]
+        thread = threading.Thread(target=silent_broker, args=(srv,), daemon=True)
+        thread.start()
+        try:
+            queue = inspect_once(db, f"amqp://guest:guest@127.0.0.1:{port}//", probe_timeout=0.2)
+        finally:
+            release.set()
+            thread.join(timeout=1)
+
+    assert queue is None
+    assert len(accepted) == 1
+    with db.connect() as conn:
+        attempt = conn.execute(select(Attempt).where(Attempt.id == 1)).one()
+    assert (attempt.status, attempt.error) == ("failed", "lease_expired")
