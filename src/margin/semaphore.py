@@ -23,17 +23,30 @@
 from __future__ import annotations
 
 import logging
+import math
 import random
 import secrets
 import threading
 import time
 from collections.abc import Callable, Mapping
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any
 
+import httpx
 import redis
 
 from .lease import LeaseLost
-from .llm.client import TOTAL_TIMEOUT, ChatModel, LLMResponse, LLMTimeout, OnDelta, call_deadline
+from .llm.client import (
+    TOTAL_TIMEOUT,
+    ChatModel,
+    LLMResponse,
+    LLMTimeout,
+    OnDelta,
+    call_deadline,
+    describe_error,
+    is_retryable_before_output,
+)
 
 log = logging.getLogger(__name__)
 
@@ -99,19 +112,21 @@ class ModelSemaphore:
         )
         return token if ok else None
 
-    def release(self, model: str, token: str) -> None:
-        """归还自己手里的那张名额（通常放在 finally 里调用）。
+    def release(self, model: str, token: str) -> bool:
+        """归还自己手里的那张名额（通常放在 finally 里调用），返回是否已确认从 Redis 移除。
 
         归还时若遇到瞬时 Redis 抖动，只记告警不抛异常：一是不覆盖业务代码块原本要抛的错
         （或把已拿到的模型回复作废），二是这张令牌在 Redis 里本就有到期时间，最多 ttl 后自动收回。
         """
         try:
             self.client.zrem(self._key(model), token)
+            return True
         except redis.RedisError:
             log.warning(
                 "归还模型 %s 的并发名额失败，将由 %.0f 秒到期自动收回",
                 model, self.ttl_ms / 1000, exc_info=True,
             )
+            return False
 
 
 # 抢不到名额时的轮询间隔（带随机抖动，防多个 worker 同一毫秒醒来齐刷刷扑向 Redis）
@@ -122,6 +137,42 @@ POLL_MAX_SECONDS = 0.5
 WAIT_NOTICE_SECONDS = 2.0
 # 单次排队等名额的硬上限（10 分钟），防配置错误或极端堆积下永久死等
 MAX_WAIT_SECONDS = 600.0
+
+# 第 1 层单次调用重试（PLAN §5.10 M3b-3）：最多重试 3 次，指数退避 1 / 2 / 4 秒 + 随机抖动；
+# 若网关给了 Retry-After 头且不超过 60 秒就按它等，超过 60 秒直接快速失败、不把 worker 卡住
+MAX_RETRIES = 3
+RETRY_BASE_SECONDS = 1.0
+RETRY_JITTER_SECONDS = 0.5
+MAX_RETRY_AFTER_SECONDS = 60.0
+
+
+def _retry_delay(exc: Exception, retry_no: int) -> float | None:
+    """算出第 retry_no 次（0、1、2）重试前要睡几秒；返回 None 表示等待太久、放弃重试。"""
+    if isinstance(exc, httpx.HTTPStatusError):
+        header = exc.response.headers.get("Retry-After")
+        if header:
+            wait = _parse_retry_after(header)
+            if wait is not None:
+                if wait > MAX_RETRY_AFTER_SECONDS:
+                    return None
+                return max(0.0, wait)
+    return RETRY_BASE_SECONDS * (2**retry_no) + random.uniform(0.0, RETRY_JITTER_SECONDS)
+
+
+def _parse_retry_after(value: str) -> float | None:
+    """解析 Retry-After 头：既支持秒数（如 '3'），也支持 HTTP 日期。"""
+    try:
+        seconds = float(value)
+        return seconds if math.isfinite(seconds) else None
+    except ValueError:
+        pass
+    try:
+        when = parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+    return (when - datetime.now(UTC)).total_seconds()
 
 
 class SlotWaitCancelled(Exception):
@@ -166,8 +217,11 @@ class GovernedChatModel:
         tool_choice: str,
         on_delta: OnDelta | None = None,
     ) -> LLMResponse:
-        return self._call(
-            lambda: self.inner.chat(messages, tools, max_tokens, tool_choice, on_delta=on_delta)
+        return self._call_with_retry(
+            on_delta,
+            lambda tracked: self.inner.chat(
+                messages, tools, max_tokens, tool_choice, on_delta=tracked
+            ),
         )
 
     def complete(
@@ -176,7 +230,10 @@ class GovernedChatModel:
         max_tokens: int,
         on_delta: OnDelta | None = None,
     ) -> LLMResponse:
-        return self._call(lambda: self.inner.complete(messages, max_tokens, on_delta=on_delta))
+        return self._call_with_retry(
+            on_delta,
+            lambda tracked: self.inner.complete(messages, max_tokens, on_delta=tracked),
+        )
 
     def _check_stopped(self) -> None:
         if self.lease_lost.is_set():
@@ -227,8 +284,10 @@ class GovernedChatModel:
                 if should_clear and not self.lease_lost.is_set() and self.on_waiting is not None:
                     self.on_waiting(False)
 
-    def _call(self, fn: Callable[[], LLMResponse]) -> LLMResponse:
+    def _call_once(self, fn: Callable[[], LLMResponse]) -> LLMResponse:
+        """单次尝试：抢名额 -> 核对租约 -> 发 HTTP 请求（退出流）-> finally 立刻归还名额。"""
         token, acquired_at = self._acquire_slot()
+        released = False
         try:
             self._check_stopped()
             if self.verify_lease is not None and not self.verify_lease():
@@ -240,5 +299,50 @@ class GovernedChatModel:
             budget = float(getattr(self.inner, "total_timeout", TOTAL_TIMEOUT))
             with call_deadline(acquired_at + budget, budget):
                 return fn()
+        except Exception as exc:
+            released = self.semaphore.release(self.model, token)
+            if not released:
+                # 旧令牌没能确认从 Redis 删掉时，不再进入重试去抢第二张名额，避免一人占两坑
+                exc._slot_not_released = True  # type: ignore[attr-defined]
+            raise
         finally:
-            self.semaphore.release(self.model, token)
+            if not released:
+                self.semaphore.release(self.model, token)
+
+    def _call_with_retry(
+        self,
+        on_delta: OnDelta | None,
+        invoke: Callable[[OnDelta | None], LLMResponse],
+    ) -> LLMResponse:
+        for retry_no in range(MAX_RETRIES + 1):
+            saw_delta = False
+
+            def tracked(kind: str, text: str) -> None:
+                nonlocal saw_delta
+                saw_delta = True
+                if on_delta is not None:
+                    on_delta(kind, text)
+
+            callback = tracked if on_delta is not None else None
+            try:
+                return self._call_once(lambda cb=callback: invoke(cb))
+            except Exception as exc:
+                if (
+                    retry_no >= MAX_RETRIES
+                    or saw_delta
+                    or getattr(exc, "_slot_not_released", False)
+                    or not is_retryable_before_output(exc)
+                ):
+                    raise
+                delay = _retry_delay(exc, retry_no)
+                if delay is None:
+                    raise
+                # 走到这里时 _call_once 的 finally 已经把 Redis 名额退回去了：
+                # 退避睡眠期间不占名额，别的 worker 可立即借走；醒来下一轮再重新排队申请
+                log.warning(
+                    "模型 %s 调用遇到临时错误（%s），已归还名额，%.2f 秒后第 %d/%d 次重试",
+                    self.model, describe_error(exc), delay, retry_no + 1, MAX_RETRIES,
+                )
+                if self.stop_event.wait(delay):
+                    self._check_stopped()
+        raise AssertionError("unreachable")

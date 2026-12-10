@@ -2,12 +2,22 @@
 
 from .client import (
     ChatModel,
+    LLMIncompleteStream,
     LLMResponse,
     LLMTimeout,
     OnDelta,
     OpenAICompatibleClient,
     describe_error,
+    is_retryable_before_output,
 )
 
-__all__ = ["ChatModel", "LLMResponse", "LLMTimeout", "OnDelta", "OpenAICompatibleClient",
-           "describe_error"]
+__all__ = [
+    "ChatModel",
+    "LLMIncompleteStream",
+    "LLMResponse",
+    "LLMTimeout",
+    "OnDelta",
+    "OpenAICompatibleClient",
+    "describe_error",
+    "is_retryable_before_output",
+]

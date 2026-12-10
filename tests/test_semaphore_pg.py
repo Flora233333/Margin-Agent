@@ -7,10 +7,12 @@ import secrets
 import threading
 import time
 
+import httpx
 import pytest
 
 from margin.live import make_redis
-from margin.semaphore import ModelSemaphore
+from margin.llm import OpenAICompatibleClient
+from margin.semaphore import GovernedChatModel, ModelSemaphore
 from margin.settings import get_settings
 
 pytestmark = pytest.mark.integration
@@ -151,3 +153,58 @@ def test_crashed_holder_slot_is_reclaimed_individually_while_active_slot_survive
     assert reclaimed is not None
     # 只收回了 crashed 那 1 个名额；still_alive 仍在集合里占着第 2 个位子
     assert short_sem.try_acquire("DeepSeek") is None
+
+
+def test_real_redis_slot_is_free_for_others_during_retry_backoff(redis_env, monkeypatch):
+    """真实 Redis 验证：上限为 1 时，请求 A 撞上 429 进入退避睡眠期间，Redis 集合为空，
+    请求 B 可立即借走这张名额完成调用，随后 A 醒来重抢名额也成功。"""
+    from margin import semaphore as semaphore_mod
+
+    redis_client, prefix = redis_env
+    sem = ModelSemaphore(redis_client, default_limit=1, prefix=prefix)
+    entered_backoff = threading.Event()
+    allow_retry = threading.Event()
+    calls_a = 0
+    orig_retry_delay = semaphore_mod._retry_delay
+
+    def pause_at_backoff(exc: Exception, retry_no: int) -> float | None:
+        entered_backoff.set()
+        assert allow_retry.wait(timeout=3.0)
+        return orig_retry_delay(exc, retry_no)
+
+    monkeypatch.setattr(semaphore_mod, "_retry_delay", pause_at_backoff)
+
+    def handler_a(request: httpx.Request) -> httpx.Response:
+        nonlocal calls_a
+        calls_a += 1
+        if calls_a == 1:
+            return httpx.Response(429, headers={"Retry-After": "0.02"})
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": "A完成"}, "finish_reason": "stop"}]}
+        )
+
+    raw_a = OpenAICompatibleClient("http://gateway/v1", "DeepSeek")
+    raw_a.http = httpx.Client(
+        base_url="http://gateway/v1", transport=httpx.MockTransport(handler_a)
+    )
+    llm_a = GovernedChatModel(raw_a, "DeepSeek", sem)
+
+    result_a = []
+    t = threading.Thread(
+        target=lambda: result_a.append(llm_a.complete([{"role": "user", "content": "A"}], 64)),
+        daemon=True,
+    )
+    t.start()
+    assert entered_backoff.wait(timeout=2.0)
+
+    # 此时 A 已退出 _call_once 停在退避入口，确定性地验证 Redis 唯一名额已放回、B 能借走并归还
+    assert redis_client.zcard(f"{prefix}DeepSeek") == 0
+    tok_b = sem.try_acquire("DeepSeek")
+    assert tok_b is not None
+    sem.release("DeepSeek", tok_b)
+    allow_retry.set()
+
+    t.join(timeout=3.0)
+    assert not t.is_alive()
+    assert result_a[0].content == "A完成"
+    assert redis_client.zcard(f"{prefix}DeepSeek") == 0

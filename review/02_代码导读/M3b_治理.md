@@ -78,3 +78,37 @@
 - [semaphore.py](../../src/margin/semaphore.py) 的 `GovernedChatModel._acquire_slot` 与 `_call`（`_notified_waiters` 计数、借牌起算的 `call_deadline`、拿到牌后的 `verify_lease`）；
 - [worker.py](../../src/margin/worker.py) 里 `execute` 的 `try / except / finally` 顺序（为什么 `stop_waiting.set()` 放在 `finally`）；
 - [timeline.ts](../../web/app/src/timeline.ts) 的 `workLabel` 判断先后顺序与 `caught_up` 复位。
+
+### M3b-3：流式 `[DONE]` 终止校验与第 1 层单次调用重试
+
+**改了什么**
+
+- 修改 [src/margin/llm/client.py](../../src/margin/llm/client.py)、[src/margin/llm/__init__.py](../../src/margin/llm/__init__.py)：
+  - 新增 `LLMIncompleteStream`：`_chat_stream` 读完流时若未见过 `data: [DONE]` 就抛异常，拒绝把半截思考、半截正文或半截工具参数当正常回复返回；
+  - 新增 `is_retryable_before_output(exc)`：只有还没进入 `200 OK` 正文读取阶段（`_after_response_start` 未置位）且属于 `HTTP 429 / 502 / 503` 或响应头前连接异常（`ConnectError / ConnectTimeout / PoolTimeout / RemoteProtocolError`）才允许第 1 层重试。
+- 修改 [src/margin/semaphore.py](../../src/margin/semaphore.py)：在 `GovernedChatModel` 外层加入 `_call_with_retry`（最多重试 3 次，指数退避 `1 / 2 / 4 秒 + 抖动`，若响应带 `Retry-After` 且 `<= 60 秒` 则按它等待，超过 60 秒直接快速失败）。重试循环包在 `_call_once` 之外——每次失败先走完 `_call_once` 的 `finally` 归还 Redis 名额，**退避睡眠期间不占用任何模型名额**，睡醒下一轮重新排队申请。
+- 测试：新增 [tests/test_retry.py](../../tests/test_retry.py)（无 `[DONE]` 抛 `LLMIncompleteStream` 且不重试、`429 / 502 / ConnectError` 退避重试成功且睡眠期释放名额、已进入流式正文或纯 `tool_calls` 分片后断流绝不重试、超 3 次与超长 `Retry-After` 快速失败）；[tests/test_semaphore_pg.py](../../tests/test_semaphore_pg.py) 增加真实 Redis 退避睡眠期他人借牌测试。
+
+**为什么**
+
+1. **为什么重试循环要包在“借牌 / 还牌”外面，而不是拿着牌睡 1、2、4 秒**：遇到 `429` 本来就说明下游网关此刻已经满载了。如果拿着 Redis 名额原地睡觉，别的排队任务也借不走，大家干耗着；更糟的是退避期间名额白白空占。先退牌、再可中断地睡 `stop_event.wait(delay)`、醒来重新抢牌，既不空占资源，丢租约时也能立刻取消退避。
+2. **为什么不能只看 `on_delta` 有没有被调用来判断“能不能重试”**：`_chat_stream` 里模型输出工具调用参数（`tool_calls`）时根本不会调 `on_delta`。用“是否已跨过 `200 OK` 响应头进入读正文阶段”结合 `saw_delta` 双重把关，只要网关已经开始吐 `200` 流（不管吐的是思考、正文还是工具参数）后中途断线，一律交给 M4 的整次执行级恢复，绝不在单次调用层重发造成重复半截话。
+
+**一个具体例子**
+
+`DeepSeek` 上限为 3，某次网关侧其他业务也在调，第 3 个调用撞上网关返回 `HTTP 429`（头里带 `Retry-After: 2`）：
+- `_chat_stream` 在 `response.raise_for_status()` 抛 `HTTPStatusError(429)`（此时还没进正文，`_after_response_start` 为假）；
+- `with self.http.stream(...)` 先关掉响应，接着 `_call_once` 的 `finally` 从 Redis `ZREM` 退掉这张令牌；
+- `_call_with_retry` 算出睡 `2.0 + 抖动` 秒，睡眠期间其他就绪请求可以借走名额；
+- 2 秒后醒来重新调 `_call_once` 抢牌、核对租约、重发请求，拿到完整 `data: [DONE]` 流返回。
+
+**怎么验证的**
+
+- `conda run -n margin ruff check src tests scripts` 通过；
+- `conda run -n margin pytest` 通过；
+- `conda run -n margin pytest -m integration` 通过。
+
+**建议重点看**
+
+- [client.py](../../src/margin/llm/client.py) 的 `is_retryable_before_output` 与 `saw_done` 检查；
+- [semaphore.py](../../src/margin/semaphore.py) 的 `_call_once` 与 `_call_with_retry` 两层分工（一眼能看清 `finally` 还牌发生在 `stop_event.wait(delay)` 之前）。

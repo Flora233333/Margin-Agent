@@ -67,6 +67,38 @@ class LLMTimeout(Exception):
     """一次模型调用超过了总时长上限。"""
 
 
+class LLMIncompleteStream(Exception):
+    """流式响应还没收到结尾标志 `data: [DONE]` 连接就断开了（半截输出不能当成功返回）。"""
+
+
+RETRYABLE_STATUS = {429, 502, 503}
+
+
+def is_retryable_before_output(exc: Exception) -> bool:
+    """判断这次调用报错能不能做第 1 层单次重试（PLAN §5.10 M3b-3）。
+
+    只允许“网关还没开始生成正文”的临时错误：
+        1. 网关明确返回忙或上游暂不可用：HTTP 429 / 502 / 503；
+        2. 还没收到响应头就连接失败：ConnectError / ConnectTimeout / PoolTimeout，
+           或复用连接在对端已关闭、尚未返回响应头（RemoteProtocolError）。
+    一旦已经收到 200 响应头进入读取响应体阶段（_after_response_start=True），一律不重试。
+    """
+    if getattr(exc, "_after_response_start", False):
+        return False
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code in RETRYABLE_STATUS
+    return isinstance(
+        exc,
+        (
+            httpx.ConnectError,
+            httpx.ConnectTimeout,
+            httpx.PoolTimeout,
+            httpx.RemoteProtocolError,
+            httpx.ReadError,
+        ),
+    )
+
+
 @contextmanager
 def call_deadline(deadline: float, total_timeout: float) -> Iterator[None]:
     """由外层治理层（如信号量借牌时刻）先行锚定本次调用的最晚截止时间。"""
@@ -503,10 +535,14 @@ class OpenAICompatibleClient:
         timeout = httpx.Timeout(remaining, connect=connect, pool=connect)
         with self.http.stream("POST", "/chat/completions", json=body, timeout=timeout) as response:
             response.raise_for_status()
-            chunks: list[bytes] = []
-            for chunk in response.iter_bytes():
-                _check_deadline(deadline, budget)
-                chunks.append(chunk)
+            try:
+                chunks: list[bytes] = []
+                for chunk in response.iter_bytes():
+                    _check_deadline(deadline, budget)
+                    chunks.append(chunk)
+            except Exception as exc:
+                exc._after_response_start = True  # type: ignore[attr-defined]
+                raise
         _check_deadline(deadline, budget)
         data = json.loads(b"".join(chunks))
         choice = data["choices"][0]
@@ -539,37 +575,45 @@ class OpenAICompatibleClient:
         connect = min(CONNECT_TIMEOUT, remaining)
         step = min(READ_TIMEOUT, remaining)
         timeout = httpx.Timeout(step, connect=connect, pool=connect)
+        saw_done = False
         with self.http.stream("POST", "/chat/completions", json=body, timeout=timeout) as response:
             response.raise_for_status()
-            for line in _iter_sse_lines(response, deadline, budget):
-                if not line.startswith("data:"):
-                    continue  # 空行、SSE 注释行（心跳）
-                data = line.removeprefix("data:").strip()
-                if data == "[DONE]":
-                    break
-                chunk = json.loads(data)
-                usage = chunk.get("usage") or usage
-                if not chunk.get("choices"):
-                    continue
-                choice = chunk["choices"][0]
-                finish_reason = choice.get("finish_reason") or finish_reason
-                delta = choice.get("delta") or {}
+            try:
+                for line in _iter_sse_lines(response, deadline, budget):
+                    if not line.startswith("data:"):
+                        continue  # 空行、SSE 注释行（心跳）
+                    data = line.removeprefix("data:").strip()
+                    if data == "[DONE]":
+                        saw_done = True
+                        break
+                    chunk = json.loads(data)
+                    usage = chunk.get("usage") or usage
+                    if not chunk.get("choices"):
+                        continue
+                    choice = chunk["choices"][0]
+                    finish_reason = choice.get("finish_reason") or finish_reason
+                    delta = choice.get("delta") or {}
 
-                think = delta.get("reasoning_content") or delta.get("reasoning")
-                if think:
-                    reasoning.append(think)
-                    on_delta("reasoning", think)
-                if delta.get("content"):
-                    content.append(delta["content"])
-                    on_delta("content", delta["content"])
-                for piece in delta.get("tool_calls") or []:
-                    call = calls.setdefault(piece["index"], {
-                        "id": None, "type": "function",
-                        "function": {"name": "", "arguments": ""}})
-                    call["id"] = piece.get("id") or call["id"]
-                    function = piece.get("function") or {}
-                    call["function"]["name"] += function.get("name") or ""
-                    call["function"]["arguments"] += function.get("arguments") or ""
+                    think = delta.get("reasoning_content") or delta.get("reasoning")
+                    if think:
+                        reasoning.append(think)
+                        on_delta("reasoning", think)
+                    if delta.get("content"):
+                        content.append(delta["content"])
+                        on_delta("content", delta["content"])
+                    for piece in delta.get("tool_calls") or []:
+                        call = calls.setdefault(piece["index"], {
+                            "id": None, "type": "function",
+                            "function": {"name": "", "arguments": ""}})
+                        call["id"] = piece.get("id") or call["id"]
+                        function = piece.get("function") or {}
+                        call["function"]["name"] += function.get("name") or ""
+                        call["function"]["arguments"] += function.get("arguments") or ""
+                if not saw_done:
+                    raise LLMIncompleteStream("模型流式输出未收到 [DONE] 就提前结束")
+            except Exception as exc:
+                exc._after_response_start = True  # type: ignore[attr-defined]
+                raise
 
         _check_deadline(deadline, budget)
         return LLMResponse(
