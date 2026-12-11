@@ -41,7 +41,6 @@ from .llm.client import (
     TOTAL_TIMEOUT,
     ChatModel,
     LLMResponse,
-    LLMTimeout,
     OnDelta,
     call_deadline,
     describe_error,
@@ -179,6 +178,10 @@ class SlotWaitCancelled(Exception):
     """主线程已结束或报错退出，通知后台仍在排队等名额的线程（如理解题目）立即收工。"""
 
 
+class SlotWaitTimeout(Exception):
+    """排队等模型并发名额超过上限（600 秒）：与 HTTP 调用的 180 秒 LLMTimeout 区分开，不做重试。"""
+
+
 class GovernedChatModel:
     """给底层 ChatModel 套上并发治理外壳（PLAN §5.10 M3b-2）：
 
@@ -257,7 +260,9 @@ class GovernedChatModel:
 
                 now = time.monotonic()
                 if now - wait_start >= MAX_WAIT_SECONDS:
-                    raise LLMTimeout(f"等待模型 {self.model} 并发名额超过 {MAX_WAIT_SECONDS} 秒")
+                    raise SlotWaitTimeout(
+                        f"等待模型 {self.model} 并发名额超过 {MAX_WAIT_SECONDS} 秒"
+                    )
 
                 if now >= next_notice_at:
                     if not announced:

@@ -127,6 +127,9 @@ class Attempt(Base):
     lease_epoch: Mapped[int] = mapped_column(server_default="0")  # 第几代执行权，每次领取 +1
     lease_until: Mapped[datetime | None]  # 租约到期时间，worker 不断续租往后推
     last_step: Mapped[int | None]  # 最后一个已提交步骤的序号
+    # 最新一步提交后的 Harness 断点（messages + episode_state + loop_counters，迁移 0010）：
+    # 崩溃接管时据此从下一步续跑；none_as_null=True 确保赋 None 时写 SQL NULL 而不是 JSON 'null'
+    checkpoint: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     # ---- 结果 ----
     final: Mapped[dict[str, Any] | None]  # finalize / escalate 的结果
     violation: Mapped[str | None] = mapped_column(Text)  # Harness 的停止原因，正常提交为空

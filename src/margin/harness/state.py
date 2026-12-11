@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -36,3 +37,48 @@ class EpisodeState:
     # ---- 终止 ----
     terminal: str | None = None  # "finalize" / "escalate"
     final_answers: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        """序列化成可直接存入 PostgreSQL JSONB 的纯 JSON 字典（M4-1 断点存档）。
+
+        Python 的 set 与 tuple 键字典无法直接转成 JSON：
+        这里显式转换成排序后的列表，既避免序列化报错，也让同一状态生成的结构顺序稳定、易于排查。
+        task（题目内容）已存在 runs 表各列里，不在每一步断点中重复存储。
+        """
+        return {
+            "searched": self.searched,
+            "searched_doc_ids": sorted(self.searched_doc_ids),
+            "located_pairs": [list(pair) for pair in sorted(self.located_pairs)],
+            "visible_texts": [
+                [doc_id, block_id, list(texts)]
+                for (doc_id, block_id), texts in self.visible_texts.items()
+            ],
+            "citations": copy.deepcopy(self.citations),
+            "citation_reminded": self.citation_reminded,
+            "note": self.note,
+            "note_revision": self.note_revision,
+            "note_allowed": self.note_allowed,
+            "terminal": self.terminal,
+            "final_answers": list(self.final_answers),
+        }
+
+    @classmethod
+    def from_dict(cls, task: dict[str, Any], data: dict[str, Any]) -> EpisodeState:
+        """从 JSONB 断点还原完整的工具共享状态，让接管的新 worker 无缝延续之前的检索与笔记门控。"""
+        return cls(
+            task=copy.deepcopy(task),
+            searched=bool(data["searched"]),
+            searched_doc_ids=set(data["searched_doc_ids"]),
+            located_pairs={(doc_id, block_id) for doc_id, block_id in data["located_pairs"]},
+            visible_texts={
+                (doc_id, block_id): list(texts)
+                for doc_id, block_id, texts in data["visible_texts"]
+            },
+            citations=copy.deepcopy(data["citations"]),
+            citation_reminded=bool(data["citation_reminded"]),
+            note=data["note"],
+            note_revision=int(data["note_revision"]),
+            note_allowed=bool(data["note_allowed"]),
+            terminal=data["terminal"],
+            final_answers=list(data["final_answers"]),
+        )

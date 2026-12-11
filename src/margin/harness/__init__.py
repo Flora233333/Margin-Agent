@@ -7,7 +7,7 @@
     trace.steps      # 每一轮的思考、工具调用和结果
 """
 
-from .loop import Step, Trace, run_episode
+from .loop import EpisodeStopped, Step, Trace, run_episode
 from .tools import TOOLS, build_registry
 
-__all__ = ["TOOLS", "Step", "Trace", "build_registry", "run_episode"]
+__all__ = ["TOOLS", "EpisodeStopped", "Step", "Trace", "build_registry", "run_episode"]

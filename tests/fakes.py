@@ -34,7 +34,7 @@ class FakeLLM:
     没准备时 complete() 抛错，调用方按“模型调用失败”处理（退回默认标题、短答案）。
     """
 
-    def __init__(self, script: list[LLMResponse], *, understand: str | Exception | None = None,
+    def __init__(self, script: list[Any], *, understand: str | Exception | None = None,
                  compose: str | Exception | None = None) -> None:
         self.script = list(script)
         self.replies = {"understand": understand, "compose": compose}
@@ -45,6 +45,10 @@ class FakeLLM:
         self.requests.append({"messages": json.loads(json.dumps(messages)),
                               "tool_choice": tool_choice})
         response = self.script.pop(0)
+        if isinstance(response, Exception):
+            raise response
+        if callable(response):
+            return response(on_delta)
         if on_delta and response.reasoning:
             on_delta("reasoning", response.reasoning)  # 模拟流式：整段思考作为一个片段推出
         return response

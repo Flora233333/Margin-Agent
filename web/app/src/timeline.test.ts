@@ -15,8 +15,8 @@ const step = (seq: number, attempt_id: number, step_no: number, reasoning = `完
   type: 'step', seq,
   data: { attempt_id, step_no, tool_name: 'search_docs', arguments: '{}', result: { ok: true }, reasoning, citation_no: null },
 })
-const delta = (attempt_id: number, epoch: number, turn: number, text: string): StreamEvent => ({
-  type: 'delta', data: { attempt_id, epoch, turn, kind: 'reasoning', text },
+const delta = (attempt_id: number, epoch: number, turn: number, text: string, retry?: number): StreamEvent => ({
+  type: 'delta', data: { attempt_id, epoch, turn, ...(retry !== undefined ? { retry } : {}), kind: 'reasoning', text },
 })
 const finished = (seq: number, attempt_id: number): StreamEvent => ({
   type: 'attempt_finished', seq, data: { attempt_id, final: { submitted: ['1'] }, violation: null },
@@ -41,7 +41,7 @@ describe('持久事件', () => {
 describe('实时片段', () => {
   test('同一轮的片段拼接起来，逐字显示', () => {
     const t = play([queued(1, 7), started(2, 7), delta(7, 1, 0, '先找'), delta(7, 1, 0, '年报')])
-    expect(t.attempts[0].live).toEqual({ turn: 0, reasoning: '先找年报', content: '' })
+    expect(t.attempts[0].live).toEqual({ turn: 0, retry: 0, reasoning: '先找年报', content: '' })
   })
 
   test('这一轮的 step 到了，片段换成完整思考；之后迟到的同一轮片段丢掉', () => {
@@ -66,6 +66,45 @@ describe('实时片段', () => {
     const t = play([queued(1, 7), started(2, 7, 1), started(3, 7, 2), delta(7, 1, 0, '旧 worker')])
     expect(t.attempts[0].live).toBeNull()
     expect(play([delta(7, 2, 0, '新 worker')], t).attempts[0].live?.reasoning).toBe('新 worker')
+  })
+
+  test('单轮超时原地重做（retry 0 -> 1）时丢弃旧半截思考，断线重连或迟到旧片段也不拼接', () => {
+    const firstTry = play([
+      queued(1, 7),
+      started(2, 7, 1),
+      step(3, 7, 0),
+      step(4, 7, 1),
+      delta(7, 1, 2, '半截卡住的', 0),
+      delta(7, 1, 2, '思考…', 0),
+    ])
+    expect(firstTry.attempts[0].live?.reasoning).toBe('半截卡住的思考…')
+
+    // 单轮重做刚启动（text=''、retry=1）还未拿到并发名额时：旧半截思考已被清空，正常显示“排队等模型…”
+    const retryQueued = play(
+      [
+        delta(7, 1, 2, '', 1),
+        { type: 'delta', data: { attempt_id: 7, epoch: 1, turn: 0, kind: 'waiting', text: '1' } },
+      ],
+      firstTry,
+    )
+    expect(workLabel(retryQueued.attempts[0])).toBe('排队等模型 · 已完成 2 步')
+
+    // 即使浏览器在重做切换瞬间短暂断线、重连后直接收到 retry=1 的后续片段，也自动换新缓冲
+    const retried = play([delta(7, 1, 2, '重做后的', 1), delta(7, 1, 2, '完整思考', 1)], firstTry)
+    expect(retried.attempts[0].live).toEqual({
+      turn: 2,
+      retry: 1,
+      reasoning: '重做后的完整思考',
+      content: '',
+    })
+
+    // 乱序迟到的 retry=0 残余片段直接忽略，不会冲掉正在输出的 retry=1
+    const afterStale = play([delta(7, 1, 2, '迟到旧片段', 0)], retried)
+    expect(afterStale.attempts[0].live?.reasoning).toBe('重做后的完整思考')
+
+    // SSE 断线重连收到 caught_up 时，断线前的孤儿半截思考一并清空，不留残片
+    const afterReconnect = applyEvent(firstTry, { type: 'caught_up' })
+    expect(afterReconnect.attempts[0].live).toBeNull()
   })
 })
 

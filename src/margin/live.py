@@ -51,12 +51,21 @@ class DeltaPublisher:
         self.epoch = epoch
         self.broken = False
 
-    def __call__(self, turn: int, kind: str, text: str) -> None:
-        """签名和 run_episode 的 on_delta 一致：(轮次, 类型 reasoning / content, 片段)。"""
+    def __call__(self, turn: int, kind: str, text: str, retry: int = 0) -> None:
+        """签名兼容 on_delta(轮次, 类型, 片段, 重试序号) 与 waiting / answer 推送。"""
         if self.broken:
             return
-        message = json.dumps({"attempt_id": self.attempt_id, "epoch": self.epoch, "turn": turn,
-                              "kind": kind, "text": text}, ensure_ascii=False)
+        message = json.dumps(
+            {
+                "attempt_id": self.attempt_id,
+                "epoch": self.epoch,
+                "turn": turn,
+                "retry": retry,
+                "kind": kind,
+                "text": text,
+            },
+            ensure_ascii=False,
+        )
         try:
             self.client.publish(self.channel, message)
         except redis.RedisError:

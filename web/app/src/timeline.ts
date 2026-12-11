@@ -30,6 +30,7 @@ export interface Delta {
   attempt_id: number
   epoch: number
   turn: number
+  retry?: number // 单轮超时原地重做序号（0 = 首次，1 = 重做 1 次，M4-1）：换号时丢弃本轮旧半截思考
   // answer：Harness 结束后撰写的回答正文（compose.py）；waiting：排队等模型并发名额超过 2 秒（M3b-2）
   kind: 'reasoning' | 'content' | 'answer' | 'waiting'
   text: string
@@ -68,6 +69,7 @@ export type StreamEvent =
 /** 正在输出、还没有对应 step 事件的那一轮 */
 export interface LiveTurn {
   turn: number
+  retry: number
   reasoning: string
   content: string
 }
@@ -126,8 +128,15 @@ function applyDelta(timeline: Timeline, delta: Delta): Timeline {
     if (a.status !== 'running' || (lastStep && delta.turn <= lastStep.step_no)) {
       return a // 规则 3：这一轮已经有完整的 step 了，迟到的片段不再显示
     }
-    // 新的一轮开始：上一轮的片段丢弃（正常情况下它已被 step 替换）
-    const live = a.live?.turn === delta.turn ? a.live : { turn: delta.turn, reasoning: '', content: '' }
+    const retry = delta.retry ?? 0
+    if (a.live && a.live.turn === delta.turn && retry < a.live.retry) {
+      return a // 同一轮已进入超时重做（retry=1），迟到的首次半截片段直接丢弃
+    }
+    // 新的一轮开始、或同一轮超时进入 retry=1 重做：旧片段整体丢弃，不把两次半截思考拼在一起
+    const live =
+      a.live?.turn === delta.turn && a.live.retry === retry
+        ? a.live
+        : { turn: delta.turn, retry, reasoning: '', content: '' }
     const kind = delta.kind as 'reasoning' | 'content'
     return { ...a, waiting: false, live: { ...live, [kind]: live[kind] + delta.text } }
   })
@@ -138,9 +147,12 @@ export function applyEvent(timeline: Timeline, event: StreamEvent): Timeline {
     return applyDelta(timeline, event.data)
   }
   if (event.type === 'caught_up') {
-    // 断线期间可能漏收了 waiting="" 清除片段（pub/sub 不补发）：补发结束时先复位，若仍在排队后端 2 秒内会重发
+    // 断线期间可能漏收了实时片段（pub/sub 不补发）：补发结束时复位临时 waiting 与断线前的半截思考，
+    // 若当前仍在排队或输出，新连接上紧接着到达的片段会继续显示
     const attemptId = timeline.current?.attemptId ?? -1
-    return updateAttempt(timeline, attemptId, (a) => (a.waiting ? { ...a, waiting: false } : a))
+    return updateAttempt(timeline, attemptId, (a) =>
+      a.waiting || a.live ? { ...a, waiting: false, live: null } : a,
+    )
   }
   if (event.seq <= timeline.lastSeq) {
     return timeline // 规则 1：重复的持久事件
@@ -225,7 +237,7 @@ export function workLabel(attempt: Attempt, atUserLimit = false): string {
         ? `排队中 · 已达同时 ${USER_ACTIVE_LIMIT} 题上限，完成后自动开始`
         : '排队中，即将开始…'
     case 'running':
-      if (attempt.live) {
+      if (attempt.live && (attempt.live.reasoning || attempt.live.content)) {
         return `正在思考 · 已完成 ${n} 步`
       }
       // 放在撰写回答判断前面：compose 调模型前若在等名额且尚未吐出首个字，优先如实显示在等模型

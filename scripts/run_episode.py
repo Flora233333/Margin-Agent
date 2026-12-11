@@ -55,14 +55,15 @@ def main() -> None:
     task = {"question": args.question, "options": options, "answer_format": args.format}
     print(f"模型：{model}")
     llm = build_llm(settings, model, args.replica)
-    shown_turn = -1
+    shown_turn = (-1, -1)
 
-    def show_delta(turn: int, kind: str, text: str) -> None:
-        """流式模式：思考一边生成一边打印，换轮时先打一行标题。"""
+    def show_delta(turn: int, kind: str, text: str, retry: int = 0) -> None:
+        """流式模式：思考一边生成一边打印，换轮或单轮重做时先打一行标题。"""
         nonlocal shown_turn
-        if turn != shown_turn:
-            shown_turn = turn
-            print(f"\n--- 第 {turn} 轮思考 ---")
+        if (turn, retry) != shown_turn:
+            shown_turn = (turn, retry)
+            suffix = "（超时重做）" if retry else ""
+            print(f"\n--- 第 {turn} 轮思考{suffix} ---")
         print(text, end="", flush=True)
 
     started = time.monotonic()
