@@ -117,7 +117,10 @@ def test_fenced_old_worker_cannot_commit_step_understanding_finish_or_fail(db):
         lease.finish(db, old_a, {"name": "finalize", "submitted": ["0"]}, None)
     with pytest.raises(lease.LeaseLost):
         lease.fail(db, old_a, "ReadTimeout")
+    with pytest.raises(lease.LeaseLost):
+        lease.fail(db, old_a, "llm_http_502", retry_model="GLM")
 
+    assert count(db, Attempt) == 2  # 被取代的旧 worker 也绝不能越权派生出第 2 层自动重试
     assert count(db, StepRow) == 0
     assert count(db, Event) == events_before
     assert lease.renew(db, alive)

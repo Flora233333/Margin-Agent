@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pytest
 from fakes import FakeLLM, call, say
-from sqlalchemy import select, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.orm import Session
 
 from margin import compose, lease, live, runs
@@ -815,13 +815,15 @@ def test_hung_main_thread_stops_lease_renewal_fires_stuck_kill_and_allows_takeov
     db, load, live_redis, monkeypatch
 ):
     """故障注入 #3：worker A 完成第 0 步后，主线程卡死在无响应调用里、心跳线程仍然正常 ->
-    1. 监督者检测到阶段超时，立即停掉续租（且 stopped_renewing 同步封死 verify_lease 旁路续租）；
+    1. 监督者检测到阶段超时，真正停掉数据库续租（主线程仍卡着时租约自然过期，不用手动拨回时间），
+       且 stopped_renewing 同步封死在途 running 租约上的 verify_lease 旁路续租；
     2. 卡死满宽限期后触发 on_stuck_kill 自杀钩子（若在宽限期内恢复退出则绝不误杀）；
-    3. 租约过期后，worker B 从第 0 步断点接管完成第 1 步。"""
+    3. 租约自然过期后，worker B 从第 0 步断点接管完成第 1 步。"""
+    monkeypatch.setattr(lease, "LEASE", timedelta(seconds=0.35))
     monkeypatch.setattr(lease, "SUPERVISOR_EVERY_SECONDS", 0.03)
     monkeypatch.setattr(lease, "RENEW_EVERY_SECONDS", 0.05)
     monkeypatch.setattr(lease, "LLM_BUDGET_SECONDS", 0.12)
-    monkeypatch.setattr(lease, "STUCK_GRACE_SECONDS", 0.18)
+    monkeypatch.setattr(lease, "STUCK_GRACE_SECONDS", 0.65)
 
     run_id = submit(db)
     entered_hang = threading.Event()
@@ -834,7 +836,7 @@ def test_hung_main_thread_stops_lease_renewal_fires_stuck_kill_and_allows_takeov
 
     def hang_forever(_on_delta):
         entered_hang.set()
-        unblock_hang.wait(timeout=3.0)
+        unblock_hang.wait(timeout=4.0)
         # 即使被卡死的调用恢复后抛出普通 RuntimeError，监督者既已判定 phase_timeout 停租，
         # worker 也绝不能误调 lease.fail 清空断点，必须直接退出把 checkpoint 留给 worker-b 接管！
         raise RuntimeError("hung call finally crashed")
@@ -849,20 +851,28 @@ def test_hung_main_thread_stops_lease_renewal_fires_stuck_kill_and_allows_takeov
     t_a.start()
     assert entered_hang.wait(timeout=2.0)
 
-    # 等监督者判定阶段超时 + 宽限期满触发 on_stuck_kill
+    # 在主线程仍阻塞、on_stuck_kill 尚未触发期间，观察数据库里的租约真的因停止续租而自然过期
+    expire_deadline = time.monotonic() + 1.5
+    naturally_expired = False
+    while time.monotonic() < expire_deadline:
+        with Session(db) as session:
+            expired_now = session.scalar(
+                select(Attempt.lease_until < func.clock_timestamp()).where(Attempt.id == 1)
+            )
+        if expired_now:
+            naturally_expired = True
+            break
+        time.sleep(0.03)
+    assert naturally_expired is True
+    assert t_a.is_alive()  # 此时主线程仍卡在 hang_forever 里，证明确实是心跳线程主动停了续租
+
+    # 等宽限期满触发 on_stuck_kill
     assert kill_called.wait(timeout=2.0)
     t_a.join(timeout=2.0)
     assert not t_a.is_alive()
 
-    # worker A 因 phase_timeout 主动放弃续租退出（不能把题写成 failed，留给 worker B 从断点接管！）
+    # 不用任何人工修改 lease_until：直接巡检自然过期的租约并交由 worker B 从断点接管完成
     assert runs.get_run(db, OWNER, run_id)["status"] == "running"
-
-    with Session(db) as session, session.begin():
-        session.execute(
-            update(Attempt)
-            .where(Attempt.id == 1)
-            .values(lease_until=datetime.now(UTC) - timedelta(seconds=5))
-        )
     assert lease.requeue_expired_leases(db) == ([1], [])
 
     llm_b = FakeLLM([call("finalize", answers=["120.5"])], compose="营业收入为120.50亿元。")
@@ -872,12 +882,16 @@ def test_hung_main_thread_stops_lease_renewal_fires_stuck_kill_and_allows_takeov
     assert detail["status"] == "completed"
     assert [s["step_no"] for s in detail["attempts"][0]["steps"]] == [0, 1]
 
-    # 补充核验：若阻塞调用在宽限期内恢复返回，且停租后后台 verify_lease 被拦下，绝不误触发自杀
-    held_dummy = lease.Lease(1, run_id, 2, "DeepSeek", {"question": "x"})
+    # 补充核验（在真实仍处于 running 且 epoch 匹配的在途租约上）：
+    # 触发 phase_timeout 后，verify_lease() 必须被停租标志当场拦下（否则数据库 renew 会返回 True）；
+    # 且阻塞调用在 0.30s 自杀宽限期内恢复离开该阶段时，绝不误触发 on_stuck_kill
+    submit(db, "k-live-bypass")
+    held_live = lease.claim(db, 2, "worker-live")
+    assert held_live is not None
     false_kills: list[bool] = []
     keeper = lease.LeaseKeeper(
         db,
-        held_dummy,
+        held_live,
         on_stuck_kill=lambda: false_kills.append(True),
         supervisor_interval=0.02,
         renew_interval=10.0,
@@ -888,7 +902,7 @@ def test_hung_main_thread_stops_lease_renewal_fires_stuck_kill_and_allows_takeov
             with keeper.phase("tool:compute", 0.05):
                 time.sleep(0.10)  # 触发 phase_timeout，但在 0.30s 自杀宽限期前离开该 phase
             keeper.check_stop()
-        assert keeper.verify_lease() is False  # 停租后旁路 verify_lease 同样返回 False
+        assert keeper.verify_lease() is False  # attempt 2 仍是 running/epoch=1，全靠停租标志拦住
         time.sleep(0.25)  # 即使在收尾阶段再停一会儿，因原卡死阶段已退出，不会误杀
     assert false_kills == []
 
@@ -914,6 +928,7 @@ def test_replaced_worker_aborts_live_stream_and_releases_redis_slot_immediately(
         session.execute(update(Run).where(Run.id == run_id).values(title="甲公司营收"))
 
     first_chunk_sent = threading.Event()
+    client_disconnected = threading.Event()
     stop_server = threading.Event()
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.bind(("127.0.0.1", 0))
@@ -950,7 +965,17 @@ def test_replaced_worker_aborts_live_stream_and_releases_redis_slot_immediately(
                     + b"\n\n"
                 )
                 first_chunk_sent.set()
-                stop_server.wait(5.0)
+                conn.settimeout(0.1)
+                while not stop_server.is_set():
+                    try:
+                        if conn.recv(256) == b"":
+                            client_disconnected.set()
+                            break
+                    except TimeoutError:
+                        continue
+                    except OSError:
+                        client_disconnected.set()
+                        break
         finally:
             srv.close()
 
@@ -971,21 +996,24 @@ def test_replaced_worker_aborts_live_stream_and_releases_redis_slot_immediately(
         assert first_chunk_sent.wait(timeout=2.0)
         assert live_redis.zcard(f"{prefix}DeepSeek") == 1  # 唯一模型名额正被 worker-a 拿着
 
-        # 模拟租约过期并被 worker-b 抢走（epoch=2）
+        # 单事务原子将租约划归 worker-b（epoch=2），避免两个事务之间被 0.06s 高频测试心跳穿插续回去
         with Session(db) as session, session.begin():
             session.execute(
                 update(Attempt)
                 .where(Attempt.id == 1)
-                .values(lease_until=datetime.now(UTC) - timedelta(seconds=5))
+                .values(
+                    lease_owner="worker-b",
+                    lease_epoch=2,
+                    lease_until=datetime.now(UTC) + timedelta(seconds=90),
+                )
             )
-        taken = lease.claim(db, 1, "worker-b")
-        assert taken is not None and taken.epoch == 2
 
         t0 = time.monotonic()
         t_a.join(timeout=2.0)
         elapsed = time.monotonic() - t0
         assert not t_a.is_alive()
-        assert elapsed < 1.2  # 远小于 60s 读超时与 210s 令牌 TTL
+        assert elapsed < 0.9  # 0.06s 续租检测 + 0.5s 读片轮询，亚秒级断流退牌
+        assert client_disconnected.wait(timeout=0.5)  # 确认客户端真的在退出时关闭了底层 TCP 连接
         assert live_redis.zcard(f"{prefix}DeepSeek") == 0
 
         # 同伴立刻可以借走这张刚退回来的名额
@@ -1345,6 +1373,7 @@ def test_cancel_run_across_all_eight_timings_stops_cleanly_and_releases_slot(
 
         elif timing in ("streaming", "silent_first_byte"):
             ready = threading.Event()
+            client_closed = threading.Event()
             stop_srv = threading.Event()
             srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             srv.bind(("127.0.0.1", 0))
@@ -1376,7 +1405,17 @@ def test_cancel_run_across_all_eight_timings_stops_cleanly_and_releases_slot(
                                 + b"\n\n"
                             )
                         ready.set()
-                        stop_srv.wait(5.0)
+                        conn.settimeout(0.1)
+                        while not stop_srv.is_set():
+                            try:
+                                if conn.recv(256) == b"":
+                                    client_closed.set()
+                                    break
+                            except TimeoutError:
+                                continue
+                            except OSError:
+                                client_closed.set()
+                                break
                 finally:
                     srv.close()
 
@@ -1402,7 +1441,8 @@ def test_cancel_run_across_all_eight_timings_stops_cleanly_and_releases_slot(
                 )
                 t.join(timeout=2.0)
                 assert not t.is_alive()
-                assert time.monotonic() - t0 < 1.2  # Redis 广播 + 0.5s 分片轮询立即断流
+                assert time.monotonic() - t0 < 0.9  # Redis 广播 + 0.5s 分片轮询亚秒级断流
+                assert client_closed.wait(timeout=0.5)
                 assert live_redis.zcard(f"{prefix}DeepSeek") == 0
             finally:
                 stop_srv.set()
@@ -1411,6 +1451,7 @@ def test_cancel_run_across_all_eight_timings_stops_cleanly_and_releases_slot(
 
         elif timing == "composing":
             ready = threading.Event()
+            client_closed = threading.Event()
             stop_srv = threading.Event()
             srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             srv.bind(("127.0.0.1", 0))
@@ -1441,7 +1482,17 @@ def test_cancel_run_across_all_eight_timings_stops_cleanly_and_releases_slot(
                             + b"\n\n"
                         )
                         ready.set()
-                        stop_srv.wait(5.0)
+                        conn.settimeout(0.1)
+                        while not stop_srv.is_set():
+                            try:
+                                if conn.recv(256) == b"":
+                                    client_closed.set()
+                                    break
+                            except TimeoutError:
+                                continue
+                            except OSError:
+                                client_closed.set()
+                                break
                 finally:
                     srv.close()
 
@@ -1478,7 +1529,8 @@ def test_cancel_run_across_all_eight_timings_stops_cleanly_and_releases_slot(
                 )
                 t.join(timeout=2.0)
                 assert not t.is_alive()
-                assert time.monotonic() - t0 < 1.2
+                assert time.monotonic() - t0 < 0.9
+                assert client_closed.wait(timeout=0.5)
                 assert live_redis.zcard(f"{prefix}DeepSeek") == 0
             finally:
                 stop_srv.set()
@@ -1519,3 +1571,130 @@ def test_cancel_run_across_all_eight_timings_stops_cleanly_and_releases_slot(
         assert [a["status"] for a in after_regen["attempts"]] == ["cancelled", "completed"]
     finally:
         live_redis.delete(f"{prefix}DeepSeek")
+
+
+# ---- M4-6：7 大故障注入全链路总检补强（毒任务 4 代全链路封顶 + 取消等锁穿插自动重试）----
+
+
+def test_poison_worker_crashing_across_four_epochs_settles_as_worker_lost_without_auto_retry(
+    db, load, live_redis
+):
+    """故障注入 #7 全链路版：一跑第 1 步就崩溃的毒任务经 dispatcher 派发、经历首次 + 3 次接管
+    （epoch 1 -> 2 -> 3 -> 4）全部过期后，巡检判 failed(worker_lost)，不再派单也不自动重试。"""
+    run_id = submit(db, "k-poison-e2e")
+    published: list[int] = []
+
+    class ProcessCrash(BaseException):
+        pass
+
+    def crash(_on_delta):
+        raise ProcessCrash
+
+    for gen in range(1, 5):
+        assert dispatch_once(db, published.append, CAPACITY) == 1
+        # 第 1 代跑完第 0 步存下断点后在第 1 步崩溃；第 2~4 代从断点接管第 1 步，一跑就再次崩溃
+        poison_llm = FakeLLM(
+            [call("search_docs", query="甲公司"), crash] if gen == 1 else [crash]
+        )
+        with pytest.raises(ProcessCrash):
+            execute(
+                db,
+                load,
+                lambda _m, cur=poison_llm: cur,
+                live_redis,
+                1,
+                f"worker-{gen}",
+                fallback_model="GLM",
+            )
+        if gen >= 2:
+            # 确认第 2~4 代确实从第 0 步 checkpoint 续跑（最后一条消息是第 0 步工具结果）
+            assert poison_llm.requests[0]["messages"][-1]["role"] == "tool"
+        with Session(db) as session, session.begin():
+            session.execute(
+                update(Attempt)
+                .where(Attempt.id == 1)
+                .values(lease_until=datetime.now(UTC) - timedelta(seconds=5))
+            )
+        requeued, failed = lease.requeue_expired_leases(db)
+        if gen < 4:
+            assert (requeued, failed) == ([1], [])
+        else:
+            assert (requeued, failed) == ([], [1])
+
+    assert published == [1, 1, 1, 1]
+    assert dispatch_once(db, published.append, CAPACITY) == 0
+    detail = runs.get_run(db, OWNER, run_id)
+    assert (detail["status"], len(detail["attempts"])) == ("failed", 1)
+    assert detail["attempts"][0]["error"] == "worker_lost"
+    assert [s["step_no"] for s in detail["attempts"][0]["steps"]] == [0]
+
+
+def test_cancel_waiting_on_attempt_lock_during_auto_retry_loops_and_cancels_new_retry(
+    db, monkeypatch
+):
+    """跨阶段交错（M4-4 × M4-5）：cancel_run(attempt_no=1) 等 Attempt 1 的 FOR UPDATE 锁期间，
+    持锁的 lease.fail 同事务将 Attempt 1 标为 failed 并新建了 Attempt 2(trigger='retry') ->
+    cancel_run 拿锁后循环重查发现更新的 Attempt 2，顺移锁住并一并取消，绝不留下后台孤儿重试。"""
+    run_id = submit(db, "k-cancel-lock-race")
+    held = lease.claim(db, 1, "worker-a")
+    assert held is not None
+
+    fail_locked_attempt1 = threading.Event()
+    allow_fail_commit = threading.Event()
+    fail_backend_pid: list[int] = []
+    orig_enqueue = lease._enqueue_attempt
+
+    def paused_enqueue(session, *args, **kwargs):
+        res = orig_enqueue(session, *args, **kwargs)
+        # 记下当前持有 Attempt 1 行锁的 PG 会话 PID，确保等 cancel_run 真的阻塞在该锁上再放行提交
+        pid = session.scalar(text("SELECT pg_backend_pid()"))
+        assert isinstance(pid, int)
+        fail_backend_pid.append(pid)
+        fail_locked_attempt1.set()
+        allow_fail_commit.wait(timeout=3.0)
+        return res
+
+    monkeypatch.setattr(lease, "_enqueue_attempt", paused_enqueue)
+
+    t_fail = threading.Thread(
+        target=lambda: lease.fail(db, held, "llm_http_502", retry_model="GLM"),
+        daemon=True,
+    )
+    t_fail.start()
+    assert fail_locked_attempt1.wait(timeout=2.0)
+
+    cancel_out: list[tuple[str, bool]] = []
+    t_cancel = threading.Thread(
+        target=lambda: cancel_out.append(runs.cancel_run(db, OWNER, run_id, attempt_no=1)),
+        daemon=True,
+    )
+    t_cancel.start()
+    wait_deadline = time.monotonic() + 2.0
+    blocked_on_attempt1 = False
+    while time.monotonic() < wait_deadline:
+        with db.connect() as conn:
+            waiters = conn.scalar(
+                text(
+                    "SELECT count(*) FROM pg_stat_activity "
+                    "WHERE wait_event_type = 'Lock' AND :pid = ANY(pg_blocking_pids(pid))"
+                ),
+                {"pid": fail_backend_pid[0]},
+            )
+        if waiters and waiters > 0:
+            blocked_on_attempt1 = True
+            break
+        time.sleep(0.01)
+    assert blocked_on_attempt1 is True
+    allow_fail_commit.set()
+
+    t_fail.join(timeout=2.0)
+    t_cancel.join(timeout=2.0)
+    assert not t_fail.is_alive() and not t_cancel.is_alive()
+    assert cancel_out == [("cancelled", True)]
+
+    detail = runs.get_run(db, OWNER, run_id)
+    assert detail["status"] == "cancelled"
+    assert [(a["attempt_no"], a["trigger"], a["status"]) for a in detail["attempts"]] == [
+        (1, "submit", "failed"),
+        (2, "retry", "cancelled"),
+    ]
