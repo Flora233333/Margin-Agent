@@ -8,7 +8,7 @@
  */
 
 import { type RefObject, useEffect, useMemo, useRef, useState } from 'react'
-import { type AnswerFormat, ApiError, type AttemptOut, getRun, getSessionVersion, regenerate, type RunDetail } from '../api'
+import { type AnswerFormat, ApiError, type AttemptOut, getRun, getSessionVersion, regenerate, type RunDetail, type RunSummary } from '../api'
 import { citationsOf, searchedDocsOf } from '../citations'
 import { Answer } from '../components/Answer'
 import { Composer } from '../components/Composer'
@@ -17,7 +17,7 @@ import { Icon } from '../components/Icons'
 import { Sources } from '../components/Sources'
 import { Work } from '../components/Work'
 import { FOLD_DELAY_MS, FOLD_MS } from '../motion'
-import { type Attempt, understoodOf } from '../timeline'
+import { type Attempt, understoodOf, USER_ACTIVE_LIMIT } from '../timeline'
 import { useRunStream } from '../useRunStream'
 import { NotFound } from './NotFound'
 
@@ -29,12 +29,13 @@ function formatTime(iso: string): string {
 
 interface Props {
   runId: number
+  runs: RunSummary[]
   onCreated: (runId: number) => void
   onRunsChanged: () => void
   onQuotaChanged: () => void
 }
 
-export function RunPage({ runId, onCreated, onRunsChanged, onQuotaChanged }: Props) {
+export function RunPage({ runId, runs, onCreated, onRunsChanged, onQuotaChanged }: Props) {
   // App 按 runId 给 RunPage 加了 key：换一道题时整个重建，下面的状态都从头开始，旧题的结果不会被当成新题显示
   const [loaded, setLoaded] = useState<Loaded>()
   const [openedAt] = useState(() => performance.now()) // 打开这道题的时刻：“加载中…”从这一刻算起才淡入（Loading）
@@ -74,6 +75,7 @@ export function RunPage({ runId, onCreated, onRunsChanged, onQuotaChanged }: Pro
   return (
     <RunView
       run={loaded.run}
+      runs={runs}
       openedAt={openedAt}
       onCreated={onCreated}
       onRunsChanged={onRunsChanged}
@@ -100,13 +102,14 @@ function Loading({ since }: { since: number }) {
 
 interface ViewProps {
   run: RunDetail
+  runs: RunSummary[]
   openedAt: number // 打开这道题的时刻（performance.now），给“加载中…”算延迟
   onCreated: (runId: number) => void
   onRunsChanged: () => void
   onQuotaChanged: () => void
 }
 
-function RunView({ run, openedAt, onCreated, onRunsChanged, onQuotaChanged }: ViewProps) {
+function RunView({ run, runs, openedAt, onCreated, onRunsChanged, onQuotaChanged }: ViewProps) {
   const [actionError, setActionError] = useState('') // 重新生成失败（409 等）的提示
   // 打开页面时题目还在执行：等它结束要刷新左侧列表的状态点。打开时已结束的题不用（列表本来就是对的）
   const watching = useRef(run.status === 'queued' || run.status === 'running')
@@ -123,6 +126,7 @@ function RunView({ run, openedAt, onCreated, onRunsChanged, onQuotaChanged }: Vi
     }
   })
   const thread = useRef<HTMLDivElement>(null)
+  const [sourceAttemptId, setSourceAttemptId] = useState<number>()
   const [linked, setLinked] = useState<number | null>(null) // 鼠标停在哪个引用上：[n] 和旁注一起高亮
   const [flash, setFlash] = useState({ no: 0, count: 0 }) // 点了哪个 [n]：对应旁注展开并闪一下
 
@@ -180,6 +184,21 @@ function RunView({ run, openedAt, onCreated, onRunsChanged, onQuotaChanged }: Vi
 
   // 来源只显示最近一次执行的引用；更早的执行只保留过程和结论，不再标引用编号
   const latest = attempts.at(-1)
+  if (latest?.id !== sourceAttemptId) {
+    // 每次执行的引用都从 [1] 开始编号，换轮时同时清掉上一轮的悬停和点击状态。
+    setSourceAttemptId(latest?.id)
+    setLinked(null)
+    setFlash({ no: 0, count: 0 })
+  }
+  // 排在当前这次执行前面的“本人未结束提问”数：
+  // 已在 running 的其他题一定占着名额；同为 queued 时，重新生成排在队尾，新提交按 run.id 先来后到
+  const aheadActive = runs.filter(
+    (r) =>
+      r.id !== run.id &&
+      (r.status === 'running' ||
+        (r.status === 'queued' && (latest?.trigger === 'regenerate' || r.id < run.id))),
+  ).length
+  const atUserLimit = aheadActive >= USER_ACTIVE_LIMIT
   const citations = useMemo(() => citationsOf(latest?.steps ?? []), [latest?.steps])
   const others = useMemo(() => searchedDocsOf(latest?.steps ?? [], citations), [latest?.steps, citations])
   const citeNos = useMemo(() => new Map(citations.map((c) => [c.stepNo, c.no])), [citations])
@@ -230,6 +249,7 @@ function RunView({ run, openedAt, onCreated, onRunsChanged, onQuotaChanged }: Vi
                   watched={watched(attempt)}
                   citeNos={isLatest ? citeNos : NO_CITES}
                   understanding={isLatest && attempt.status === 'running' && !understood && run.title === null}
+                  atUserLimit={isLatest && atUserLimit}
                 />
                 {attempt.status === 'failed' && <Failure error={attempt.error} steps={attempt.steps.length} />}
                 {/* 撰写完（执行结束）才显示回答：先结论、再逐字出现的正文（Answer.tsx） */}
@@ -263,6 +283,7 @@ function RunView({ run, openedAt, onCreated, onRunsChanged, onQuotaChanged }: Vi
         <Composer onCreated={onCreated} onQuotaChanged={onQuotaChanged} />
       </main>
       <Sources
+        attemptId={latest?.id}
         citations={citations}
         others={others}
         live={latest?.status === 'running' || latest?.status === 'queued'}
@@ -301,20 +322,32 @@ function scroller(): Element {
  */
 function useFollowBottom(running: boolean, thread: RefObject<HTMLElement | null>) {
   const stick = useRef(true)
+  const lastScrollTop = useRef<number | undefined>(undefined)
+  // 执行结束时的布局变化不能说明用户的意图，记住执行中最后的跟随状态。
+  const following = useRef(false)
 
   useEffect(() => {
-    const onScroll = () => {
+    const onScroll = (event: Event) => {
       const el = scroller()
-      stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+      if (event.target !== (el === document.scrollingElement ? document : el)) {
+        return
+      }
+      const top = el.scrollTop
+      // 自动滚动的通知可能晚于下一批文字撑高正文。同一位置的通知不能算作用户往上翻。
+      if (lastScrollTop.current === top) {
+        return
+      }
+      lastScrollTop.current = top
+      stick.current = el.scrollHeight - top - el.clientHeight < 80
+      if (running) {
+        following.current = stick.current
+      }
     }
     // 滚动事件不冒泡，用捕获阶段在 document 上统一监听 .app 和整页的滚动
     document.addEventListener('scroll', onScroll, true)
     return () => document.removeEventListener('scroll', onScroll, true)
-  }, [])
+  }, [running])
 
-  // 执行中最后一次更新时用户是否在跟随。结束那一刻过程区收起、旁注换位，页面高度一下子变了，
-  // 那时的滚动位置不能说明用户的意图，所以记执行中的
-  const following = useRef(false)
   useEffect(() => {
     if (!running) {
       return
@@ -324,6 +357,7 @@ function useFollowBottom(running: boolean, thread: RefObject<HTMLElement | null>
       if (stick.current) {
         const el = scroller()
         el.scrollTop = el.scrollHeight
+        lastScrollTop.current = el.scrollTop
       }
     }
     // .thread 的高度随内容增长（.app 的行高取正文实际高度，见 app.css）；内容不满一屏时它被撑满、不变化，本来也不用滚

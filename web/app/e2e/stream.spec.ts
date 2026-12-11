@@ -70,6 +70,29 @@ test('窗口很矮、过程区很长：回答写完收起后，结论在屏幕�
   expect(extra).toBeLessThan(100)
 })
 
+test('自动滚动的通知晚于长思考撑高正文时，仍跟到最新一步并在结束后收起', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 600 })
+  await submit(page, 'num_multi')
+  await page.waitForFunction(() => {
+    const app = document.querySelector('.app')!
+    return app.scrollTop > 100 && app.scrollHeight - app.clientHeight - app.scrollTop < 1
+  })
+  await page.evaluate(() => {
+    const app = document.querySelector('.app')!
+    const steps = document.querySelector<HTMLElement>('.work.is-running .steps')!
+    // 模拟同一帧先提交长思考，再派发上一次自动滚动的通知。
+    steps.style.minHeight = `${steps.offsetHeight + 1200}px`
+    app.dispatchEvent(new Event('scroll'))
+  })
+  await expect.poll(() => page.locator('.app').evaluate(
+    (app) => app.scrollHeight - app.clientHeight - app.scrollTop,
+  )).toBeLessThan(80)
+
+  await waitSettled(page)
+  await expect(page.locator('.work-head')).toHaveAttribute('aria-expanded', 'false')
+  await expect(page.locator('.attempt:last-child .verdict')).toBeInViewport()
+})
+
 test('执行中刷新页面：补发的历史卡片不画连线，之后的步骤照常到达（M2.5-5 修订二）', async ({ page }) => {
   const errors = collectErrors(page)
   await submit(page, 'text_long')
@@ -155,4 +178,24 @@ test('执行失败：显示原因，不显示回答区', async ({ page }) => {
   await submit(page, 'failed')
   await expect(page.locator('.failure')).toContainText('模型网关返回错误（HTTP 500）', { timeout: 15_000 })
   await expect(page.locator('.answer')).toHaveCount(0)
+})
+
+test('重新生成后的新来源首帧已定位，且不会继承上一轮引用的展开和闪烁', async ({ page }) => {
+  await submit(page, 'regenerated')
+  await waitSettled(page)
+  await page.locator('.answer .cite[data-src="1"]').first().click()
+  await expect(page.locator('.source[data-src="1"] .source-head')).toHaveAttribute('aria-expanded', 'true')
+
+  await page.getByRole('button', { name: '重新生成' }).click()
+  await expect(page.locator('.attempt')).toHaveCount(2)
+  const firstFrame = await page.waitForFunction(() => {
+    const card = document.querySelector('.source[data-src="1"]')
+    const heading = document.querySelector('.panel-head')!
+    return card && {
+      belowHeading: card.getBoundingClientRect().top >= heading.getBoundingClientRect().bottom - 1,
+      expanded: card.classList.contains('is-expanded'),
+    }
+  }, undefined, { timeout: 20_000 })
+  expect(await firstFrame.jsonValue()).toEqual({ belowHeading: true, expanded: false })
+  await expect(page.locator('.source[data-src="1"]')).not.toHaveClass(/is-flash/)
 })

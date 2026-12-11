@@ -78,3 +78,60 @@ test('模型并发槽满时：过程区标题显示“排队等模型…”，�
   expect(thinkingAfterWait).toBeGreaterThan(waitingIdx)
   expect(labels.at(-1)).toMatch(/^思考与检索 · \d+ 步$/)
 })
+
+test('跨标签页换号后，迟到的配额响应不会切回旧账号', async ({ page, context }) => {
+  await loginAs(page, 'dev')
+  await page.goto('/')
+  const account = page.locator('.account-name .label')
+  const quota = page.locator('.account-quota')
+  await expect(account).toHaveText('dev')
+
+  let markOldResponseHeld!: () => void
+  const oldResponseHeld = new Promise<void>((resolve) => { markOldResponseHeld = resolve })
+  let releaseOldResponse!: () => void
+  const oldResponseGate = new Promise<void>((resolve) => { releaseOldResponse = resolve })
+  let refreshes = 0
+  await page.route('**/api/auth/me', async (route) => {
+    const isOld = ++refreshes === 1
+    const response = await route.fetch()
+    const me = await response.json()
+    if (isOld) {
+      markOldResponseHeld()
+      await oldResponseGate
+    }
+    await route.fulfill({ response, json: { ...me, quota_used: isOld ? 7 : 20 } })
+  })
+  await page.route('**/api/runs', async (route) => {
+    if (route.request().method() === 'POST') {
+      await route.fulfill({ status: 429, json: { detail: '本小时提交次数已达上限' } })
+      return
+    }
+    await route.continue()
+  })
+
+  // 用同一浏览器的另一标签页改 cookie，本页的 React 会话版本还没变。
+  const otherTab = await context.newPage()
+  await loginAs(otherTab, 'test_b')
+  await page.locator('textarea').fill('测试配额刷新')
+  await page.locator('.send').click()
+  await oldResponseHeld
+
+  await loginAs(otherTab, 'dev')
+  await otherTab.close()
+  const currentResponse = page.waitForResponse((response) => response.url().endsWith('/api/auth/me'))
+  await page.locator('.send').click()
+  const currentMe = await (await currentResponse).json()
+  expect(currentMe.username).toBe('dev')
+  await expect(quota).toContainText('20 / 20')
+
+  const lateResponse = page.waitForResponse((response) => response.url().endsWith('/api/auth/me'))
+  releaseOldResponse()
+  const lateMe = await (await lateResponse).json()
+  expect(lateMe.username).toBe('test_b')
+  // 等页面处理迟到响应并渲染后，再检查账号和配额。
+  await page.evaluate(() => new Promise<void>((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+  }))
+  await expect(account).toHaveText('dev')
+  await expect(quota).toContainText('20 / 20')
+})

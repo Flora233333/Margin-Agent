@@ -26,6 +26,43 @@ for (const name of ['num_short', 'pct', 'text_long', 'escalated', 'compose_faile
   })
 }
 
+test('撰写失败时，带连续文档 ID 的文本答案留在正文栏内', async ({ page }) => {
+  const runId = await replayId(page, 'compose_failed')
+  const submitted = `核实结果保存在提交的答案里。\n来源：${'annual_example_report_b0017_'.repeat(8)}`
+  await page.route(`**/api/runs/${runId}/events?*`, async (route) => {
+    const response = await route.fetch()
+    // 保留原回放的引用，把数值答案换成格式校验后按文本收下的答案。
+    const body = (await response.text()).replace(
+      /(event: attempt_finished\ndata: )([^\n]+)/,
+      (_match, prefix: string, payload: string) => {
+        const data = JSON.parse(payload)
+        return prefix + JSON.stringify({
+          ...data, final: { ...data.final, submitted: [submitted], answer_format_fallback: 'pct' },
+        })
+      },
+    )
+    await route.fulfill({ response, body })
+  })
+
+  await page.goto(`/runs/${runId}`)
+  const answer = page.locator('.answer')
+  const source = page.locator('.source').first()
+  await expect(answer.locator('.answer-foot')).toBeVisible()
+  await expect(source).toBeVisible()
+  const answerBox = (await answer.boundingBox())!
+  const sourceBox = (await source.boundingBox())!
+  expect(answerBox.x + answerBox.width).toBeLessThanOrEqual(sourceBox.x)
+  await expect(answer.locator('.verdict-figure')).toHaveCount(0)
+  await expect(answer.locator('p').filter({ hasText: 'annual_example_report_b0017' })).toHaveText(submitted)
+  await expect(answer.locator('.evidence .cite').first()).toBeVisible()
+  await expect(answer.locator('.answer-note')).toContainText('回答生成失败')
+
+  await page.setViewportSize({ width: 900, height: 900 })
+  await expect.poll(() => page.evaluate(() =>
+    document.documentElement.scrollWidth - window.innerWidth,
+  )).toBeLessThanOrEqual(1)
+})
+
 test('打开已结束的题、补发的历史分几批慢慢到达：过程区从头到尾不展开，正文整段出现（M1.6-6）', async ({ page }) => {
   // 慢网络下补发被拆成几批：中间那几批到达时，这次执行还处在“执行中”（结束事件在最后一批）。
   // 以前过程区不展开只是因为补发几乎同时到达，来不及画出中间状态；这里让中间状态停留 300 毫秒

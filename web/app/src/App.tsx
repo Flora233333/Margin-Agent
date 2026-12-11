@@ -90,7 +90,7 @@ export function App() {
     const seq = ++quotaSeqRef.current
     getMe().then(
       (me) => {
-        if (getSessionVersion() !== version) {
+        if (getSessionVersion() !== version || quotaSeqRef.current !== seq) {
           return
         }
         // 另一个同源标签页若刚切换过登录账号，cookie 已变成新用户：同步切过去并重取历史，不把别人的配额挂在旧名字下
@@ -100,9 +100,7 @@ export function App() {
           reloadRuns()
           return
         }
-        if (quotaSeqRef.current === seq) {
-          setQuota({ used: me.quota_used, limit: me.quota_limit })
-        }
+        setQuota({ used: me.quota_used, limit: me.quota_limit })
       },
       (e) => console.warn('配额刷新失败', e),
     )
@@ -191,6 +189,7 @@ export function App() {
         <RunPage
           key={`${who}:${route.runId}`}
           runId={route.runId}
+          runs={runs}
           onCreated={onCreated}
           onRunsChanged={reloadRuns}
           onQuotaChanged={refreshQuota}

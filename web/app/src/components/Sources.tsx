@@ -72,8 +72,9 @@ function finalItemHeight(item: HTMLElement): number {
   return height
 }
 
-function useMarginLayout(track: RefObject<HTMLDivElement | null>, thread: RefObject<HTMLElement | null>,
-  count: number, hasGroup: boolean, live: boolean) {
+function useMarginLayout(thread: RefObject<HTMLElement | null>,
+  attemptId: number | undefined, count: number, hasGroup: boolean, live: boolean) {
+  const track = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const trackEl = track.current!
     const body = trackEl.parentElement! // .panel-body
@@ -162,7 +163,8 @@ function useMarginLayout(track: RefObject<HTMLDivElement | null>, thread: RefObj
     const toggled = new MutationObserver(schedule)
     toggled.observe(threadEl, { subtree: true, attributes: true, attributeFilter: ['class'] })
     window.addEventListener('resize', schedule)
-    schedule()
+    // 新卡片的首帧就要在正确位置，避免它先以 top: 0 出现、下一帧再跳过去。
+    layout()
     return () => {
       cancelAnimationFrame(frame)
       watcher.disconnect()
@@ -170,7 +172,8 @@ function useMarginLayout(track: RefObject<HTMLDivElement | null>, thread: RefObj
       toggled.disconnect()
       window.removeEventListener('resize', schedule)
     }
-  }, [track, thread, count, hasGroup, live])
+  }, [thread, attemptId, count, hasGroup, live])
+  return track
 }
 
 const ANNOUNCE_DELAY = 550 // 等卡片入场动画（0.5 秒）基本播完再画线，线的终点才是卡片的最终位置
@@ -206,12 +209,13 @@ function drawConnector(line: SVGPathElement, from: Element, card: Element) {
  * 那些不算“新出现”（那时引用那一步多半已经滚出屏幕，线会从屏幕上方斜着画下来）。
  * caughtUp（服务端补发完历史的标记）变成 true 的那一次只记下当时的卡片数，之后增加的才画。
  */
-function useAnnounce(path: RefObject<SVGPathElement | null>, count: number, live: boolean, caughtUp: boolean) {
-  const seen = useRef(count)
+function useAnnounce(path: RefObject<SVGPathElement | null>, attemptId: number | undefined,
+  count: number, live: boolean, caughtUp: boolean) {
+  const seen = useRef({ attemptId, count })
   const ready = useRef(false)
   useEffect(() => {
-    const before = seen.current
-    seen.current = count
+    const before = seen.current.attemptId === attemptId ? seen.current.count : 0
+    seen.current = { attemptId, count }
     const baseline = !ready.current // 追上之后的第一次：可能和最后一批历史事件同一次渲染，当成起点不画
     ready.current = caughtUp
     if (!caughtUp || baseline || !live || count <= before || !matchMedia(WIDE).matches) {
@@ -234,7 +238,7 @@ function useAnnounce(path: RefObject<SVGPathElement | null>, count: number, live
       clearTimeout(hide)
       line.classList.remove('is-on')
     }
-  }, [path, count, live, caughtUp])
+  }, [path, attemptId, count, live, caughtUp])
 }
 
 /**
@@ -348,6 +352,7 @@ function SourceCard({ citation, linked, flash, onHover }: CardProps) {
 }
 
 interface Props {
+  attemptId: number | undefined
   citations: Citation[]
   others: SearchedDoc[]
   live: boolean // 最近一次执行还没结束
@@ -360,8 +365,7 @@ interface Props {
   onHover: (no: number | null) => void
 }
 
-export function Sources({ citations, others, live, waiting, caughtUp, thread, linked, flash, onHover }: Props) {
-  const track = useRef<HTMLDivElement>(null)
+export function Sources({ attemptId, citations, others, live, waiting, caughtUp, thread, linked, flash, onHover }: Props) {
   const line = useRef<SVGPathElement>(null)
   const [closed, setClosed] = useState(false)
   // 收起状态是整个三栏布局的类（.app 在 App.tsx 里），这里直接加在 .app 上；离开这道题（组件卸载）时去掉
@@ -370,8 +374,8 @@ export function Sources({ citations, others, live, waiting, caughtUp, thread, li
     app.classList.toggle('is-sources-closed', closed)
     return () => app.classList.remove('is-sources-closed')
   }, [closed])
-  useMarginLayout(track, thread, citations.length, others.length > 0, live)
-  useAnnounce(line, citations.length, live, caughtUp)
+  const track = useMarginLayout(thread, attemptId, citations.length, others.length > 0, live)
+  useAnnounce(line, attemptId, citations.length, live, caughtUp)
   useLinkLine(line, linked, live)
   return (
     <>
@@ -398,7 +402,7 @@ export function Sources({ citations, others, live, waiting, caughtUp, thread, li
           <div className="margin-track-mark" />
           <div className="margin-track" ref={track}>
             {citations.map((c) => (
-              <div className="reveal margin-item" key={c.no} data-src={c.no}>
+              <div className="reveal margin-item" key={`${attemptId}:${c.no}`} data-src={c.no}>
                 <div className="reveal-inner">
                   <SourceCard
                     citation={c}
@@ -409,7 +413,7 @@ export function Sources({ citations, others, live, waiting, caughtUp, thread, li
                 </div>
               </div>
             ))}
-            {others.length > 0 && <OtherDocs docs={others} />}
+            {others.length > 0 && <OtherDocs key={attemptId} docs={others} />}
           </div>
         </div>
       </aside>

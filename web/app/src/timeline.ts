@@ -213,12 +213,17 @@ export function hasEndedHarness(attempt: Attempt): boolean {
   return !!last && (last.tool_name === 'finalize' || last.tool_name === 'escalate') && last.result.ok === true
 }
 
-/** 过程区折叠栏标题 */
-export function workLabel(attempt: Attempt): string {
+/** 单人同时在途提问上限（与后端 settings.user_max_active_runs 默认值一致） */
+export const USER_ACTIVE_LIMIT = 3
+
+/** 过程区折叠栏标题（不暴露 worker 等后台术语；个人同时满 3 题时明确提示个人上限） */
+export function workLabel(attempt: Attempt, atUserLimit = false): string {
   const n = attempt.steps.length
   switch (attempt.status) {
     case 'queued':
-      return '排队中，等待 worker 领取…'
+      return atUserLimit
+        ? `排队中 · 已达同时 ${USER_ACTIVE_LIMIT} 题上限，完成后自动开始`
+        : '排队中，即将开始…'
     case 'running':
       if (attempt.live) {
         return `正在思考 · 已完成 ${n} 步`

@@ -48,9 +48,10 @@ interface Props {
   citeNos: Map<number, number>
   // 这次执行正在理解题目（第一次执行、标题还没有）：第一项先占位转圈，结果到了原地换成标题
   understanding: boolean
+  atUserLimit?: boolean // 本人前面已有 >= 3 道未结束提问占满个人同时上限
 }
 
-export function Work({ attempt, watched, citeNos, understanding }: Props) {
+export function Work({ attempt, watched, citeNos, understanding, atUserLimit = false }: Props) {
   const [userOpen, setUserOpen] = useState<boolean | null>(null)
   const active = attempt.status === 'queued' || attempt.status === 'running'
   const running = attempt.status === 'running'
@@ -115,7 +116,7 @@ export function Work({ attempt, watched, citeNos, understanding }: Props) {
     <section className={classes}>
       <button className="work-head" type="button" aria-expanded={open} onClick={() => setUserOpen(!open)}>
         <Icon name="chev" className="icon chev" />
-        <SwapLabel text={workLabel(attempt)} />
+        <SwapLabel text={workLabel(attempt, atUserLimit)} />
         <span className="pulse" aria-hidden="true">
           <i />
           <i />

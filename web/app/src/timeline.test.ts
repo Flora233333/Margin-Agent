@@ -134,4 +134,10 @@ describe('排队等模型提示（M3b-2）', () => {
     expect(reconnected.attempts[0].waiting).toBe(false)
     expect(workLabel(reconnected.attempts[0])).toBe('正在执行 · 已完成 1 步')
   })
+
+  test('派单排队提示不暴露 worker 术语，个人同时满 3 题时明确说明个人上限', () => {
+    const t = play([queued(1, 7)])
+    expect(workLabel(t.attempts[0])).toBe('排队中，即将开始…')
+    expect(workLabel(t.attempts[0], true)).toBe('排队中 · 已达同时 3 题上限，完成后自动开始')
+  })
 })

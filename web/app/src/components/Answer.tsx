@@ -5,7 +5,7 @@
  *   正文    撰写的回答（compose.py），事实后面跟着可点的 [n]，点了跳到右侧对应的来源旁注；
  *           以“口径说明”开头的一段小号灰字；
  *   账目行  模型、步数、引用数、耗时；“复制”按钮。
- * 撰写失败（或 M2.5 之前的旧题，没有撰写的回答）时退回原来的样子：依据列表，每条引文一行。
+ * 撰写失败或旧题缺少撰写正文时，显示提交的答案和依据列表；文本答案用正文字号展示。
  * 结论是单个数字时，出现时从 0 滚动到这个数（CountUp，设计稿的 countUp）。
  *
  * 看着执行结束时的出场顺序（同设计稿 demo.js 的 play）：回答写完、执行结束后，过程区停一下再收起，
@@ -218,9 +218,9 @@ type Phase = 'folding' | 'verdict' | 'text'
 export function Answer(props: Props) {
   const { attempt, format, citations, model } = props
   const fullText = attempt.written?.text ?? ''
-  // 开放问题只要有正文就不显示结论行；没有正文（撰写失败、旧题）时仍用结论行显示短答案
-  const showVerdict = format !== 'text' || !fullText || attempt.final?.name === 'escalate' || !attempt.final?.submitted
   const figure = figureOf(attempt, format)
+  // 结构化答案和无答案状态用结论行。文本答案缺少撰写正文时，用提交的原文补上。
+  const showVerdict = format !== 'text' || figure === null
   const counting = showVerdict && figure !== null && countableOf(figure, format) !== null
 
   // 只看挂载时：RunPage 在执行结束时才放这个组件，挂载那一刻就是“看着它结束”的那一刻
@@ -240,8 +240,15 @@ export function Answer(props: Props) {
   const verdict = showVerdict && phase !== 'folding' && (
     <Verdict attempt={attempt} format={format} label={props.label} options={props.options} />
   )
+  const fallback = phase === 'text' && !showVerdict && !fullText && (
+    <p className="answer-fallback">{figure}</p>
+  )
   if (citations === null) {
-    return <section className="answer is-earlier">{verdict || <p>{text.replace(/\[\d+\]/g, '').split('\n')[0]}</p>}</section>
+    return (
+      <section className="answer is-earlier">
+        {verdict || fallback || <p>{text.replace(/\[\d+\]/g, '').split('\n')[0]}</p>}
+      </section>
+    )
   }
   if (phase === 'folding') {
     return null
@@ -254,6 +261,7 @@ export function Answer(props: Props) {
   return (
     <section className={writing ? 'answer is-writing' : 'answer'}>
       {verdict}
+      {fallback}
       {attempt.final?.uncited === true && (
         <p className="answer-note">
           <Icon name="alert" />

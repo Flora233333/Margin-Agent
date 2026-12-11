@@ -58,6 +58,12 @@
 .attempt { display: grid; gap: var(--space-3); }
 .attempt-head { font-family: var(--font-mono); font-size: var(--text-xs); color: var(--ink-faint); }
 
+/* 文本回退保留原文换行，连续的文档 ID 在正文栏内断行。 */
+.answer .answer-fallback {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* 回答里的依据列表：每条引文一行，末尾是引用编号 */
 .evidence {
   margin: 0 0 var(--space-4);
