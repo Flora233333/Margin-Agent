@@ -1234,3 +1234,288 @@ def test_concurrent_auto_retries_compete_for_last_quota_slot_without_overflow(
         for rid in (r1, r2)
     )
     assert statuses == [("failed", 1), ("queued", 2)]
+
+
+# ---- M4-5：用户点击“停止”取消（8 种时机零后续模型调用、0.5s 断流退牌与取消后重新生成）----
+
+
+@pytest.mark.parametrize(
+    "timing",
+    [
+        "pending",
+        "sent",
+        "loading",
+        "waiting_slot",
+        "streaming",
+        "silent_first_byte",
+        "composing",
+        "already_finished",
+    ],
+)
+def test_cancel_run_across_all_eight_timings_stops_cleanly_and_releases_slot(
+    db, load, live_redis, monkeypatch, timing
+):
+    """M4-5 全时机取消验证：覆盖待发、已发未领、加载资料、排队等名额、流式思考、静默等首包、
+    撰写回答、已结束 8 种时机——取消后零后续模型调用、<= 1s 内断流并归还 Redis 名额、
+    不触发接管或自动重试、配额不退还，且取消后可立即重新生成跑完。"""
+    for name in (
+        "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(semaphore_mod, "POLL_MIN_SECONDS", 0.02)
+    monkeypatch.setattr(semaphore_mod, "POLL_MAX_SECONDS", 0.04)
+
+    prefix = f"test:cancel_{timing}:{secrets.token_hex(4)}:"
+    sem = ModelSemaphore(live_redis, default_limit=1, prefix=prefix)
+    run_id = submit(db, f"k-cancel-{timing}")
+    # 预置标题使流式/静默套接字测试专注于当前阶段连接，不被并行理解抢占唯一测试名额
+    with Session(db) as session, session.begin():
+        session.execute(update(Run).where(Run.id == run_id).values(title="甲公司营收"))
+    assert runs.count_recent_attempts(db, OWNER) == 1
+
+    try:
+        if timing == "pending":
+            assert runs.cancel_run(db, OWNER, run_id, live_redis=live_redis) == ("cancelled", True)
+            published: list[int] = []
+            assert dispatch_once(db, published.append, CAPACITY) == 0
+            llm = FakeLLM([call("finalize", answers=["120.5"])])
+            execute(db, load, lambda _m: llm, live_redis, 1, "worker-a", semaphore=sem)
+            assert llm.requests == []
+
+        elif timing == "sent":
+            published = []
+            assert dispatch_once(db, published.append, CAPACITY) == 1
+            assert runs.cancel_run(db, OWNER, run_id, live_redis=live_redis) == ("cancelled", True)
+            llm = FakeLLM([call("finalize", answers=["120.5"])])
+            execute(db, load, lambda _m: llm, live_redis, 1, "worker-a", semaphore=sem)
+            assert llm.requests == []
+
+        elif timing == "loading":
+            in_load = threading.Event()
+            release_load = threading.Event()
+
+            def slow_load():
+                in_load.set()
+                release_load.wait(timeout=3.0)
+                return load()
+
+            llm = FakeLLM([call("finalize", answers=["120.5"])])
+            t = threading.Thread(
+                target=execute,
+                args=(db, slow_load, lambda _m: llm, live_redis, 1, "worker-a"),
+                kwargs={"semaphore": sem, "fallback_model": "GLM"},
+                daemon=True,
+            )
+            t.start()
+            assert in_load.wait(timeout=2.0)
+            assert runs.cancel_run(db, OWNER, run_id, live_redis=live_redis) == ("cancelled", True)
+            release_load.set()
+            t.join(timeout=2.0)
+            assert not t.is_alive()
+            assert llm.requests == []
+
+        elif timing == "waiting_slot":
+            blocker = sem.try_acquire("DeepSeek")
+            assert blocker is not None
+            llm = FakeLLM([call("finalize", answers=["120.5"])])
+            t = threading.Thread(
+                target=execute,
+                args=(db, load, lambda _m: llm, live_redis, 1, "worker-a"),
+                kwargs={"semaphore": sem, "fallback_model": "GLM"},
+                daemon=True,
+            )
+            try:
+                t.start()
+                deadline = time.monotonic() + 2.0
+                while runs.get_run(db, OWNER, run_id)["status"] != "running":
+                    assert time.monotonic() < deadline
+                    time.sleep(0.02)
+                time.sleep(0.05)
+                t0 = time.monotonic()
+                assert runs.cancel_run(db, OWNER, run_id, live_redis=live_redis) == (
+                    "cancelled",
+                    True,
+                )
+                t.join(timeout=1.5)
+                assert not t.is_alive()
+                assert time.monotonic() - t0 < 1.0
+                assert llm.requests == []
+            finally:
+                sem.release("DeepSeek", blocker)
+
+        elif timing in ("streaming", "silent_first_byte"):
+            ready = threading.Event()
+            stop_srv = threading.Event()
+            srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            srv.bind(("127.0.0.1", 0))
+            srv.listen(1)
+            port = srv.getsockname()[1]
+
+            def gateway() -> None:
+                try:
+                    conn, _ = srv.accept()
+                    with conn:
+                        conn.recv(4096)
+                        if timing == "streaming":
+                            chunk = json.dumps(
+                                {
+                                    "choices": [
+                                        {
+                                            "index": 0,
+                                            "delta": {"reasoning": "思考一半…"},
+                                            "finish_reason": None,
+                                        }
+                                    ]
+                                },
+                                ensure_ascii=False,
+                            ).encode("utf-8")
+                            conn.sendall(
+                                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
+                                + b"data: "
+                                + chunk
+                                + b"\n\n"
+                            )
+                        ready.set()
+                        stop_srv.wait(5.0)
+                finally:
+                    srv.close()
+
+            srv_t = threading.Thread(target=gateway, daemon=True)
+            srv_t.start()
+            client = OpenAICompatibleClient(
+                f"http://127.0.0.1:{port}/v1", "DeepSeek", total_timeout=60.0
+            )
+            t = threading.Thread(
+                target=execute,
+                args=(db, load, lambda _m: client, live_redis, 1, "worker-a"),
+                kwargs={"semaphore": sem, "fallback_model": "GLM"},
+                daemon=True,
+            )
+            try:
+                t.start()
+                assert ready.wait(timeout=2.0)
+                assert live_redis.zcard(f"{prefix}DeepSeek") == 1
+                t0 = time.monotonic()
+                assert runs.cancel_run(db, OWNER, run_id, live_redis=live_redis) == (
+                    "cancelled",
+                    True,
+                )
+                t.join(timeout=2.0)
+                assert not t.is_alive()
+                assert time.monotonic() - t0 < 1.2  # Redis 广播 + 0.5s 分片轮询立即断流
+                assert live_redis.zcard(f"{prefix}DeepSeek") == 0
+            finally:
+                stop_srv.set()
+                client.close()
+                srv_t.join(timeout=2.0)
+
+        elif timing == "composing":
+            ready = threading.Event()
+            stop_srv = threading.Event()
+            srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            srv.bind(("127.0.0.1", 0))
+            srv.listen(1)
+            port = srv.getsockname()[1]
+
+            def compose_gateway() -> None:
+                try:
+                    conn, _ = srv.accept()
+                    with conn:
+                        conn.recv(4096)
+                        chunk = json.dumps(
+                            {
+                                "choices": [
+                                    {
+                                        "index": 0,
+                                        "delta": {"content": "半截回答…"},
+                                        "finish_reason": None,
+                                    }
+                                ]
+                            },
+                            ensure_ascii=False,
+                        ).encode("utf-8")
+                        conn.sendall(
+                            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
+                            + b"data: "
+                            + chunk
+                            + b"\n\n"
+                        )
+                        ready.set()
+                        stop_srv.wait(5.0)
+                finally:
+                    srv.close()
+
+            srv_t = threading.Thread(target=compose_gateway, daemon=True)
+            srv_t.start()
+            real_compose = OpenAICompatibleClient(
+                f"http://127.0.0.1:{port}/v1", "DeepSeek", total_timeout=60.0
+            )
+
+            class RealStreamComposeLLM(FakeLLM):
+                """主循环走 FakeLLM 快速交卷，compose() 走真实 TCP 流验证取消广播真能断流退牌。"""
+
+                def complete(self, messages, max_tokens, on_delta=None):
+                    return real_compose.complete(messages, max_tokens, on_delta=on_delta)
+
+            llm = RealStreamComposeLLM([
+                call("search_docs", query="甲公司"),
+                call("finalize", answers=["120.5"]),
+            ])
+            t = threading.Thread(
+                target=execute,
+                args=(db, load, lambda _m: llm, live_redis, 1, "worker-a"),
+                kwargs={"semaphore": sem, "fallback_model": "GLM"},
+                daemon=True,
+            )
+            try:
+                t.start()
+                assert ready.wait(timeout=2.0)
+                assert live_redis.zcard(f"{prefix}DeepSeek") == 1
+                t0 = time.monotonic()
+                assert runs.cancel_run(db, OWNER, run_id, live_redis=live_redis) == (
+                    "cancelled",
+                    True,
+                )
+                t.join(timeout=2.0)
+                assert not t.is_alive()
+                assert time.monotonic() - t0 < 1.2
+                assert live_redis.zcard(f"{prefix}DeepSeek") == 0
+            finally:
+                stop_srv.set()
+                real_compose.close()
+                srv_t.join(timeout=2.0)
+
+        elif timing == "already_finished":
+            llm = FakeLLM(
+                [call("search_docs", query="甲公司"), call("finalize", answers=["120.5"])],
+                compose="已完成回答。",
+            )
+            execute(db, load, lambda _m: llm, live_redis, 1, "worker-a", semaphore=sem)
+            assert runs.cancel_run(db, OWNER, run_id, live_redis=live_redis) == (
+                "completed",
+                False,
+            )
+            assert runs.get_run(db, OWNER, run_id)["status"] == "completed"
+            return
+
+        # 对前 7 种活动期取消统一核验：落定 cancelled、无自动重试、不补投、配额不退、可重新生成
+        detail = runs.get_run(db, OWNER, run_id)
+        assert detail["status"] == "cancelled"
+        assert len(detail["attempts"]) == 1
+        assert detail["attempts"][0]["status"] == "cancelled"
+        assert lease.requeue_expired_leases(db) == ([], [])
+        assert runs.count_recent_attempts(db, OWNER) == 1
+        assert live_redis.zcard(f"{prefix}DeepSeek") == 0
+
+        new_no = runs.regenerate(db, OWNER, run_id)
+        assert new_no == 2
+        regen_llm = FakeLLM(
+            [call("search_docs", query="甲公司"), call("finalize", answers=["120.5"])],
+            compose="重新生成完成。",
+        )
+        execute(db, load, lambda _m: regen_llm, live_redis, 2, "worker-b", semaphore=sem)
+        after_regen = runs.get_run(db, OWNER, run_id)
+        assert after_regen["status"] == "completed"
+        assert [a["status"] for a in after_regen["attempts"]] == ["cancelled", "completed"]
+    finally:
+        live_redis.delete(f"{prefix}DeepSeek")

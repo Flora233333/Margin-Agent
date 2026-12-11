@@ -162,11 +162,22 @@ class _SupervisedLLM:
     """
 
     def __init__(
-        self, inner: ChatModel, keeper: lease.LeaseKeeper, stop_event: threading.Event
+        self,
+        inner: ChatModel,
+        keeper: lease.LeaseKeeper,
+        stop_event: threading.Event,
+        *,
+        verify_before_call: bool = False,
     ) -> None:
         self.inner = inner
         self.keeper = keeper
         self.stop_event = stop_event
+        self.verify_before_call = verify_before_call
+
+    def _check_before_call(self) -> None:
+        self.keeper.check_stop()
+        if self.verify_before_call and not self.keeper.verify_lease():
+            raise lease.LeaseLost
 
     def _should_abort(self) -> bool:
         self.keeper.check_stop()
@@ -180,12 +191,14 @@ class _SupervisedLLM:
         tool_choice: str,
         on_delta: OnDelta | None = None,
     ) -> LLMResponse:
+        self._check_before_call()
         with self.keeper.phase("llm", lease.LLM_BUDGET_SECONDS), call_abort(self._should_abort):
             return self.inner.chat(messages, tools, max_tokens, tool_choice, on_delta=on_delta)
 
     def complete(
         self, messages: list[dict[str, Any]], max_tokens: int, on_delta: OnDelta | None = None
     ) -> LLMResponse:
+        self._check_before_call()
         with self.keeper.phase("llm", lease.LLM_BUDGET_SECONDS), call_abort(self._should_abort):
             return self.inner.complete(messages, max_tokens, on_delta=on_delta)
 
@@ -297,7 +310,11 @@ def execute(
     publish = DeltaPublisher(live_redis, held.run_id, held.attempt_id, held.epoch)
     stop_waiting = threading.Event()
     keeper = lease.LeaseKeeper(
-        engine, held, on_lost=stop_waiting.set, on_stuck_kill=on_stuck_kill
+        engine,
+        held,
+        live_redis=live_redis,
+        on_lost=stop_waiting.set,
+        on_stuck_kill=on_stuck_kill,
     )
 
     # 退出 with 时先等理解题目的线程结束，再停止续租：那个线程写库也要校验租约
@@ -305,7 +322,10 @@ def execute(
         understood = None
         try:
             supervised_llm: ChatModel = _SupervisedLLM(
-                make_llm(held.model), keeper, stop_waiting
+                make_llm(held.model),
+                keeper,
+                stop_waiting,
+                verify_before_call=(semaphore is None),
             )
             llm: ChatModel = (
                 GovernedChatModel(

@@ -242,3 +242,23 @@ describe('第 2 层整次自动重试（M4-4）', () => {
     expect(isSettled(terminalFail)).toBe(true)
   })
 })
+
+describe('用户点击“停止”取消（M4-5）', () => {
+  test('attempt_cancelled 清空在途思考、排队提示与半截回答，保留已完成步骤并标记已结束', () => {
+    const cancelled = play([
+      queued(1, 7),
+      started(2, 7, 1),
+      step(3, 7, 0, '第 0 步检索完成'),
+      delta(7, 1, 1, '半截思考'),
+      { type: 'delta', data: { attempt_id: 7, epoch: 1, turn: 2, kind: 'answer', text: '半截回答' } },
+      { type: 'delta', data: { attempt_id: 7, epoch: 1, turn: 0, kind: 'waiting', text: '1' } },
+      { type: 'attempt_cancelled', seq: 4, data: { attempt_id: 7 } },
+    ])
+    const attempt = cancelled.attempts[0]
+    expect(attempt.status).toBe('cancelled')
+    expect([attempt.live, attempt.waiting, attempt.answer]).toEqual([null, false, ''])
+    expect(attempt.steps.map((s) => s.step_no)).toEqual([0])
+    expect(isSettled(cancelled)).toBe(true)
+    expect(workLabel(attempt)).toBe('思考与检索 · 1 步 · 已取消')
+  })
+})

@@ -14,7 +14,7 @@
  *      回答正文同理：answer_written 到了，逐字拼起来的正文换成校验后的（后端可能删掉了不存在的 [n]）。
  */
 
-export type AttemptStatus = 'queued' | 'running' | 'completed' | 'failed'
+export type AttemptStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
 
 export interface StepEvent {
   attempt_id: number
@@ -71,6 +71,7 @@ export type StreamEvent =
       seq: number
       data: { attempt_id: number; error: string; will_retry?: boolean }
     }
+  | { type: 'attempt_cancelled'; seq: number; data: { attempt_id: number } }
   | { type: 'delta'; data: Delta }
   | { type: 'caught_up' }
 
@@ -234,6 +235,17 @@ export function applyEvent(timeline: Timeline, event: StreamEvent): Timeline {
         waiting: false,
       }))
     }
+    case 'attempt_cancelled': {
+      const { attempt_id } = event.data
+      return updateAttempt(next, attempt_id, (a) => ({
+        ...a,
+        status: 'cancelled',
+        willRetry: false,
+        live: null,
+        waiting: false,
+        answer: '',
+      }))
+    }
   }
 }
 
@@ -246,7 +258,7 @@ export function understoodOf(timeline: Timeline): Understood | null {
 export function isSettled(timeline: Timeline): boolean {
   const latest = timeline.attempts.at(-1)
   if (!latest) return false
-  if (latest.status === 'completed') return true
+  if (latest.status === 'completed' || latest.status === 'cancelled') return true
   if (latest.status === 'failed') return !latest.willRetry
   return false
 }
@@ -286,5 +298,7 @@ export function workLabel(attempt: Attempt, atUserLimit = false): string {
       return `思考与检索 · ${n} 步`
     case 'failed':
       return `思考与检索 · ${n} 步 · 未完成`
+    case 'cancelled':
+      return `思考与检索 · ${n} 步 · 已取消`
   }
 }

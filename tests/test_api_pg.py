@@ -68,6 +68,7 @@ def test_other_users_run_returns_404(client, make_client):
     assert other.get("/runs/1").status_code == 404
     assert other.get("/runs/1/events").status_code == 404
     assert other.post("/runs/1/regenerate").status_code == 404
+    assert other.post("/runs/1/cancel").status_code == 404
 
 
 def test_regenerate_while_attempt_is_pending_returns_409(client):
@@ -194,3 +195,44 @@ def test_run_list_shows_only_my_runs_newest_first(client, make_client):
     listed = client.get("/runs").json()
     assert [(r["id"], r["question"], r["status"]) for r in listed] == [
         (2, "乙公司的票面利率是多少？", "queued"), (1, QUESTION["question"], "queued")]
+
+
+def test_cancel_endpoint_closes_sse_protects_newer_regenerate_and_cancels_spawned_retry(
+    client, db
+):
+    """M4-5 HTTP 取消接口：
+    1. 支持无请求体或带 attempt_no，取消后 SSE 推完 attempt_cancelled 正常关闭，配额不退还；
+    2. 传入旧标签页的 attempt_no=1 时：若已是新一轮手动 regenerate(2) 则幂等跳过不误杀；
+       若刚派生出同次提交的自动重试 retry(2) 则一并取消。"""
+    submit(client, key="k-cancel-api")
+    assert client.get("/auth/me").json()["quota_used"] == 1
+
+    res = client.post("/runs/1/cancel")
+    assert res.status_code == 200
+    assert res.json() == {"status": "cancelled", "cancelled": True}
+    # 重复取消已结束的题：幂等返回 200 且不再重复写事件；已扣的 1 次配额不退还
+    assert client.post("/runs/1/cancel").json() == {"status": "cancelled", "cancelled": False}
+    assert client.get("/auth/me").json()["quota_used"] == 1
+
+    sse = client.get("/runs/1/events")
+    blocks = [b for b in sse.text.split("\n\n") if b]
+    assert [b.splitlines()[:2] for b in blocks] == [
+        ["id: 1", "event: attempt_queued"],
+        ["id: 2", "event: attempt_cancelled"],
+    ]
+
+    # 取消后手动点重新生成（attempt_no=2）：旧标签页迟到的 attempt_no=1 取消不误杀新执行
+    regen = client.post("/runs/1/regenerate")
+    assert (regen.status_code, regen.json()) == (202, {"attempt_no": 2})
+    stale = client.post("/runs/1/cancel", json={"attempt_no": 1})
+    assert stale.json() == {"status": "queued", "cancelled": False}
+    assert client.get("/runs/1").json()["attempts"][1]["status"] == "pending"
+
+    # 若第 2 次执行遇临时网关故障自动派生了第 3 次（attempt_no=3, trigger='retry'），
+    # 看着第 2 次执行点停止的用户传 attempt_no=2 仍会把派生的自动重试一并取消
+    held2 = lease.claim(db, 2, "worker-a")
+    assert held2 is not None
+    assert lease.fail(db, held2, "llm_http_502", retry_model="GLM") is True
+    cascade = client.post("/runs/1/cancel", json={"attempt_no": 2})
+    assert cascade.json() == {"status": "cancelled", "cancelled": True}
+    assert client.get("/runs/1").json()["attempts"][2]["status"] == "cancelled"

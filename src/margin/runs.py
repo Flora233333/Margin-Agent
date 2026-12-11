@@ -10,9 +10,11 @@ import math
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import redis
 from sqlalchemy import Engine, func, select, text, update
 from sqlalchemy.orm import Session
 
+from . import live
 from .models import Attempt, Event, Outbox, Run, Step
 
 OUTBOX_CHANNEL = "outbox"  # LISTEN / NOTIFY 的频道名：有新的 outbox 待投递
@@ -268,6 +270,81 @@ def regenerate(
             session, run_id, attempt_no, trigger="regenerate", model=run.model, created_at=now
         )
         return attempt_no
+
+
+def cancel_run(
+    engine: Engine,
+    owner_id: int,
+    run_id: int,
+    *,
+    attempt_no: int | None = None,
+    live_redis: redis.Redis | None = None,
+) -> tuple[str, bool]:
+    """用户点击“停止”取消当前题目（M4-5）。返回 (当前 run 状态, 本次是否实际取消了活动执行)。
+
+    关键约定：
+        1. 加锁顺序严守 Attempt -> Run -> Outbox（先无锁验 404，再锁最新 Attempt），
+           与 worker 的 commit_step / finish / fail 全局同序，绝不互锁死锁；
+        2. 可选传入前端看到的 attempt_no：若恰与最新执行一致，或是同次提交刚派生的自动重试
+           （attempt_no + 1 且 trigger='retry'），一并取消；若另一标签页已点手动 regenerate，
+           则幂等返回当前状态，绝不误杀新执行；
+        3. 已处于终态（completed / failed / cancelled）重复点取消幂等返回当前状态；已扣配额不退还。
+    """
+    cancelled_attempt_id: int | None = None
+    with Session(engine) as session, session.begin():
+        current_status = session.scalar(
+            select(Run.status).where(Run.id == run_id, Run.owner_id == owner_id)
+        )
+        if current_status is None:
+            raise RunNotFound
+
+        # 若等行锁期间恰好赶上 lease.fail 同事务插入了自动重试的新 Attempt，循环重锁最新一条
+        while True:
+            latest = session.execute(
+                select(Attempt)
+                .where(Attempt.run_id == run_id)
+                .order_by(Attempt.attempt_no.desc())
+                .limit(1)
+                .with_for_update()
+            ).scalar_one_or_none()
+            if latest is None:
+                return current_status, False
+            newer_id = session.scalar(
+                select(Attempt.id)
+                .where(Attempt.run_id == run_id, Attempt.attempt_no > latest.attempt_no)
+                .limit(1)
+            )
+            if newer_id is None:
+                break
+
+        matches_target = (
+            attempt_no is None
+            or latest.attempt_no == attempt_no
+            or (latest.attempt_no == attempt_no + 1 and latest.trigger == "retry")
+        )
+        if not matches_target or latest.status not in ("pending", "running"):
+            settled = "queued" if latest.status == "pending" else latest.status
+            return settled, False
+
+        now = session.scalar(select(func.clock_timestamp()))
+        assert now is not None
+        latest.status = "cancelled"
+        latest.lease_epoch = latest.lease_epoch + 1
+        latest.checkpoint = None
+        latest.finished_at = now
+
+        session.execute(update(Run).where(Run.id == run_id).values(status="cancelled"))
+        add_event(session, run_id, "attempt_cancelled", {"attempt_id": latest.id})
+        session.execute(
+            update(Outbox)
+            .where(Outbox.attempt_id == latest.id, Outbox.status != "cancelled")
+            .values(status="cancelled")
+        )
+        notify_outbox(session)
+        cancelled_attempt_id = latest.id
+
+    live.publish_stop(live_redis, run_id, cancelled_attempt_id)
+    return "cancelled", True
 
 
 def list_runs(engine: Engine, owner_id: int, limit: int) -> list[dict[str, Any]]:

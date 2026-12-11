@@ -27,10 +27,12 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
+import redis
 from sqlalchemy import Engine, func, select, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
+from . import live
 from .harness import Step
 from .models import Attempt, Outbox, Run
 from .models import Step as StepRow
@@ -541,6 +543,7 @@ class LeaseKeeper:
         engine: Engine,
         lease: Lease,
         *,
+        live_redis: redis.Redis | None = None,
         on_lost: Callable[[], None] | None = None,
         on_stuck_kill: Callable[[], None] | None = None,
         supervisor_interval: float | None = None,
@@ -549,6 +552,7 @@ class LeaseKeeper:
     ) -> None:
         self.engine = engine
         self.lease = lease
+        self._live_redis = live_redis
         self.main_thread = threading.current_thread()
         self.lost = threading.Event()  # 供信号量等牌与收尾识别“本次执行已进入中止态”
         self.stopped_renewing = threading.Event()  # 一旦置位，后台 verify_lease 也立即返回 False
@@ -570,7 +574,14 @@ class LeaseKeeper:
         self._flagged_at: float | None = None
         self._flagged_phase_seq: int | None = None
         self._stop = threading.Event()
+        self._wake = threading.Event()  # 被退出信号或 Redis 取消广播立即拍醒
+        self._stop_requested = threading.Event()  # Redis 收到停止广播，唤醒监督者立刻去 PG 复核租约
         self._thread = threading.Thread(target=self._run, daemon=True)
+        self._stop_thread = (
+            threading.Thread(target=self._watch_stop, daemon=True)
+            if live_redis is not None
+            else None
+        )
 
     @contextmanager
     def phase(
@@ -661,9 +672,41 @@ class LeaseKeeper:
             )
         return notify
 
+    def _watch_stop(self) -> None:
+        """在同一条线程内订阅 Redis 取消频道：收到停止广播后立即拍醒监督者去 PG 核实失权。
+
+        收到消息后不提前退出循环（直到 stop_reason 置位或退出 with）：即便遇到同 run 旧轮次残留广播
+        或测试重置主键留下的旧标记，也不会丢失后续真正的停止通知。
+        """
+        assert self._live_redis is not None
+        pubsub = self._live_redis.pubsub()
+        try:
+            pubsub.subscribe(live.stop_channel(self.lease.run_id))
+            # 先收下 Redis 订阅成功回执，再查短期标记：防 SUBSCRIBE 与 SET/PUBLISH 跨连接乱序漏接
+            pubsub.get_message(timeout=1.0)
+            if self._live_redis.exists(live.stop_key(self.lease.attempt_id)):
+                self._stop_requested.set()
+                self._wake.set()
+            while not self._stop.is_set() and self.stop_reason is None:
+                msg = pubsub.get_message(ignore_subscribe_messages=True, timeout=0.05)
+                if msg is not None:
+                    self._stop_requested.set()
+                    self._wake.set()
+        except redis.RedisError:
+            log.debug("attempt %s 监听 Redis 停止频道不可用，回退 PG 续租", self.lease.attempt_id)
+        finally:
+            try:
+                pubsub.close()
+            except redis.RedisError:
+                pass
+
     def _run(self) -> None:
         next_renew = time.monotonic() + self._renew_interval
-        while not self._stop.wait(self._supervisor_interval):
+        while True:
+            self._wake.wait(self._supervisor_interval)
+            self._wake.clear()
+            if self._stop.is_set():
+                return
             now = time.monotonic()
             if self.stop_reason is None:
                 if now >= self._attempt_deadline:
@@ -686,7 +729,8 @@ class LeaseKeeper:
                             phase_name,
                         )
                     continue
-                if now >= next_renew:
+                if self._stop_requested.is_set() or now >= next_renew:
+                    self._stop_requested.clear()
                     next_renew = now + self._renew_interval
                     try:
                         if not renew(self.engine, self.lease):
@@ -720,8 +764,13 @@ class LeaseKeeper:
 
     def __enter__(self) -> LeaseKeeper:
         self._thread.start()
+        if self._stop_thread is not None:
+            self._stop_thread.start()
         return self
 
     def __exit__(self, *exc_info: object) -> None:
         self._stop.set()
+        self._wake.set()
         self._thread.join()
+        if self._stop_thread is not None:
+            self._stop_thread.join()

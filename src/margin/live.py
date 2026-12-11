@@ -30,10 +30,32 @@ import redis.asyncio
 log = logging.getLogger(__name__)
 
 REDIS_TIMEOUT_SECONDS = 1  # Redis 卡住时最多等 1 秒，不能拖慢模型的流式输出
+STOP_TTL_SECONDS = 300  # 取消标记保留 5 分钟，补齐刚 claim 还未完成 pub/sub 订阅的毫秒窗口
 
 
 def channel(run_id: int) -> str:
     return f"run:{run_id}:live"
+
+
+def stop_channel(run_id: int) -> str:
+    """用户点“停止”时向正在跑这道题的 worker 广播唤醒信号（M4-5）。"""
+    return f"run:{run_id}:stop"
+
+
+def stop_key(attempt_id: int) -> str:
+    """按 attempt_id 记一份短期停止标记：既补齐订阅前窗口，又绝不影响随后新建的重新生成 attempt。"""
+    return f"attempt:{attempt_id}:stop"
+
+
+def publish_stop(client: redis.Redis | None, run_id: int, attempt_id: int) -> None:
+    """事务提交后尽力经 Redis 立刻叫醒持租 worker；Redis 故障时只记日志，由 15s PG 续租兜底。"""
+    if client is None:
+        return
+    try:
+        client.set(stop_key(attempt_id), "1", ex=STOP_TTL_SECONDS)
+        client.publish(stop_channel(run_id), str(attempt_id))
+    except redis.RedisError:
+        log.warning("run %s 的停止唤醒广播发送失败，将由数据库续租周期兜底", run_id, exc_info=True)
 
 
 class DeltaPublisher:

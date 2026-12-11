@@ -13,7 +13,7 @@ export type AnswerFormat = 'num' | 'pct' | 'tf' | 'mcq' | 'multi' | 'date' | 'ra
 export const FORMAT_LABEL: Record<AnswerFormat, string> = {
   num: '数值', pct: '百分比', tf: '判断', mcq: '单选', multi: '多选', date: '日期', rank: '排序', text: '文本',
 }
-export type RunStatus = 'queued' | 'running' | 'completed' | 'failed'
+export type RunStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
 
 /** 页面只提交问题：答案格式由后端理解题目后判断，选项只给评测回放用（PLAN §5.8） */
 export interface RunCreate {
@@ -209,6 +209,17 @@ export function getRun(runId: number): Promise<RunDetail> {
 
 export function regenerate(runId: number): Promise<{ attempt_no: number }> {
   return request(`/runs/${runId}/regenerate`, { method: 'POST' })
+}
+
+export function cancelRun(
+  runId: number,
+  attemptNo?: number,
+): Promise<{ status: RunStatus; cancelled: boolean }> {
+  return request(`/runs/${runId}/cancel`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(attemptNo !== undefined ? { attempt_no: attemptNo } : {}),
+  })
 }
 
 /** SSE 地址。after 是已经收到的最后一个 seq，服务端从它之后补发（EventSource 不能自己设请求头）。 */

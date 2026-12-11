@@ -16,6 +16,7 @@ const DOT: Record<RunStatus, string> = {
   running: 'running',
   completed: 'ok',
   failed: 'failed',
+  cancelled: 'cancelled',
 }
 
 function isToday(iso: string): boolean {

@@ -74,6 +74,7 @@ function newRun(id, name, live, owner = 'dev') {
     id, name, fixture, live, owner,
     segments: attemptsOf(fixture.events),
     played: 0, // 已经开始推的执行段数
+    playToken: 0, // 每次启动或取消回放递增，旧定时回放见序号变了立即停手（M4-5）
     published: [], // 已经发生的持久事件
     subscribers: new Set(),
     running: false,
@@ -112,10 +113,14 @@ function broadcast(run, message) {
 
 /** 推一次执行：持久事件按顺序发生，step 之前先推这一步的思考片段，answer_written 之前先推回答片段 */
 async function play(run, segment) {
+  const token = ++run.playToken
   run.running = true
   let current = null
   for (const [i, event] of segment.entries()) {
     await sleep(event.type === 'attempt_started' ? GAP.queued : GAP.event)
+    if (run.playToken !== token) {
+      return
+    }
     if (event.type === 'attempt_started') {
       current = event.data
     }
@@ -124,21 +129,35 @@ async function play(run, segment) {
     })
     if (event.type === 'step' && event.data.reasoning) {
       for (const text of pieces(event.data.reasoning)) {
+        if (run.playToken !== token) {
+          return
+        }
         broadcast(run, delta(event.data.step_no, 'reasoning', text))
         await sleep(GAP.chunk)
+        if (run.playToken !== token) {
+          return
+        }
       }
     }
     if (event.type === 'answer_written' && event.data.text) {
       const turn = run.published.filter((e) => e.type === 'step' && e.data.attempt_id === current.attempt_id).length
       for (const text of pieces(event.data.text)) {
+        if (run.playToken !== token) {
+          return
+        }
         broadcast(run, delta(turn, 'answer', text))
         await sleep(GAP.chunk)
+        if (run.playToken !== token) {
+          return
+        }
       }
     }
-    // 最后一个事件发出之前就算结束：订阅者据此在发完它之后关闭连接
+    // 最后一个事件发出之前就算结束：订阅者据此在发完它之后关闭连接；seq 单调递增兼容中途取消后再重新生成
+    const seq = Math.max(event.seq, (run.published.at(-1)?.seq ?? 0) + 1)
+    const nextEvent = seq === event.seq ? event : { ...event, seq }
     run.running = i < segment.length - 1
-    run.published.push(event)
-    broadcast(run, event)
+    run.published.push(nextEvent)
+    broadcast(run, nextEvent)
     if (event.type === 'attempt_started' && run.waitSlotMs > 0) {
       const waitMs = run.waitSlotMs
       run.waitSlotMs = 0
@@ -146,12 +165,24 @@ async function play(run, segment) {
       const connectDeadline = Date.now() + 5000
       while (run.subscribers.size === 0 && Date.now() < connectDeadline) {
         await sleep(30)
+        if (run.playToken !== token) {
+          return
+        }
       }
       await sleep(60) // 先让“正在准备资料…”画出来，再进入等模型并发槽
+      if (run.playToken !== token) {
+        return
+      }
       const deadline = Date.now() + waitMs
       while (Date.now() < deadline) {
+        if (run.playToken !== token) {
+          return
+        }
         broadcast(run, delta(0, 'waiting', '1'))
         await sleep(Math.min(120, Math.max(20, deadline - Date.now())))
+      }
+      if (run.playToken !== token) {
+        return
       }
       broadcast(run, delta(0, 'waiting', ''))
     }
@@ -159,7 +190,11 @@ async function play(run, segment) {
 }
 
 function finished(event) {
-  return event.type === 'attempt_finished' || event.type === 'attempt_failed'
+  return (
+    event.type === 'attempt_finished' ||
+    event.type === 'attempt_failed' ||
+    event.type === 'attempt_cancelled'
+  )
 }
 
 /** 题目详情：实时的题按已经发生的事件拼出当前的样子（标题理解完才有，执行没结束就没有结束时间） */
@@ -169,16 +204,38 @@ function detailOf(run) {
     return { ...recorded, id: run.id }
   }
   const understood = run.published.find((e) => e.type === 'run_understood')?.data
-  const done = new Set(run.published.filter(finished).map((e) => e.data.attempt_id))
+  const terminalByAttempt = new Map(run.published.filter(finished).map((e) => [e.data.attempt_id, e.type]))
   const queued = run.published.filter((e) => e.type === 'attempt_queued').length
   const attempts = recorded.attempts.slice(0, queued).map((attempt, i) => {
     const id = run.segments[i][0].data.attempt_id
-    return done.has(id) ? attempt : { ...attempt, status: 'running', final: null, finished_at: null }
+    const terminal = terminalByAttempt.get(id)
+    if (terminal === 'attempt_cancelled') {
+      const stepsDone = run.published.filter((e) => e.type === 'step' && e.data.attempt_id === id).length
+      return {
+        ...attempt,
+        status: 'cancelled',
+        final: null,
+        violation: null,
+        error: null,
+        finished_at: new Date().toISOString(),
+        steps: attempt.steps.slice(0, stepsDone),
+      }
+    }
+    return terminal ? attempt : { ...attempt, status: 'running', final: null, finished_at: null }
   })
+  const lastTerminal = [...terminalByAttempt.values()].at(-1)
+  const settledStatus =
+    lastTerminal === 'attempt_cancelled'
+      ? 'cancelled'
+      : lastTerminal === 'attempt_failed'
+        ? 'failed'
+        : lastTerminal === 'attempt_finished'
+          ? 'completed'
+          : recorded.status
   return {
     ...recorded,
     id: run.id,
-    status: run.running ? 'running' : recorded.status,
+    status: run.running ? 'running' : settledStatus,
     title: understood?.title ?? (run.played > 1 ? recorded.title : null),
     answer_label: understood?.label ?? (run.played > 1 ? recorded.answer_label : null),
     guessed_format: understood?.answer_format ?? (run.played > 1 ? recorded.guessed_format : null),
@@ -466,13 +523,47 @@ const server = createServer(async (request, response) => {
     void play(run, run.segments[0])
     return sendJson(response, 202, { run_id: run.id })
   }
-  if ((match = path.match(/^\/runs\/(\d+)(\/regenerate|\/events)?$/))) {
+  if ((match = path.match(/^\/runs\/(\d+)(\/regenerate|\/cancel|\/events)?$/))) {
     const run = runs.get(Number(match[1]))
     if (!run || run.owner !== user) {
       return sendJson(response, 404, { detail: 'run 不存在' }) // 别人的题和不存在一样
     }
     if (request.method === 'GET' && !match[2]) {
       return sendJson(response, 200, detailOf(run))
+    }
+    if (request.method === 'POST' && match[2] === '/cancel') {
+      const body = await readBody(request)
+      if (!run.running || run.played === 0) {
+        return sendJson(response, 200, { status: detailOf(run).status, cancelled: false })
+      }
+      const currentSegment = run.segments[run.played - 1]
+      const queuedEvent = currentSegment[0]
+      const latestQueued = queuedEvent.data
+      const targetNo = body.attempt_no
+      const matchesTarget =
+        targetNo == null ||
+        latestQueued.attempt_no === targetNo ||
+        (latestQueued.attempt_no === targetNo + 1 && latestQueued.trigger === 'retry')
+      if (!matchesTarget) {
+        return sendJson(response, 200, { status: detailOf(run).status, cancelled: false })
+      }
+      run.playToken += 1
+      // 若提交后 250ms 内极快点停止、attempt_queued 还未发到队列，先补齐它再把 running 置 false 发取消事件
+      const hasQueued = run.published.some(
+        (e) => e.type === 'attempt_queued' && e.data.attempt_id === latestQueued.attempt_id,
+      )
+      if (!hasQueued) {
+        const qSeq = Math.max(queuedEvent.seq, (run.published.at(-1)?.seq ?? 0) + 1)
+        const qEv = qSeq === queuedEvent.seq ? queuedEvent : { ...queuedEvent, seq: qSeq }
+        run.published.push(qEv)
+        broadcast(run, qEv)
+      }
+      run.running = false
+      const seq = (run.published.at(-1)?.seq ?? 0) + 1
+      const cancelEvent = { type: 'attempt_cancelled', seq, data: { attempt_id: latestQueued.attempt_id } }
+      run.published.push(cancelEvent)
+      broadcast(run, cancelEvent)
+      return sendJson(response, 200, { status: 'cancelled', cancelled: true })
     }
     if (request.method === 'POST' && match[2] === '/regenerate') {
       if (run.running) {

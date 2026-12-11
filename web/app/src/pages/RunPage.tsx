@@ -8,11 +8,21 @@
  */
 
 import { type RefObject, useEffect, useMemo, useRef, useState } from 'react'
-import { type AnswerFormat, ApiError, type AttemptOut, getRun, getSessionVersion, regenerate, type RunDetail, type RunSummary } from '../api'
+import {
+  type AnswerFormat,
+  ApiError,
+  type AttemptOut,
+  cancelRun,
+  getRun,
+  getSessionVersion,
+  regenerate,
+  type RunDetail,
+  type RunSummary,
+} from '../api'
 import { citationsOf, searchedDocsOf } from '../citations'
 import { Answer } from '../components/Answer'
 import { Composer } from '../components/Composer'
-import { Failure } from '../components/Failure'
+import { Cancelled, Failure } from '../components/Failure'
 import { Icon } from '../components/Icons'
 import { Sources } from '../components/Sources'
 import { Work } from '../components/Work'
@@ -110,7 +120,8 @@ interface ViewProps {
 }
 
 function RunView({ run, runs, openedAt, onCreated, onRunsChanged, onQuotaChanged }: ViewProps) {
-  const [actionError, setActionError] = useState('') // 重新生成失败（409 等）的提示
+  const [actionError, setActionError] = useState('') // 重新生成 / 停止失败（409 等）的提示
+  const [cancelling, setCancelling] = useState(false)
   // 打开页面时题目还在执行：等它结束要刷新左侧列表的状态点。打开时已结束的题不用（列表本来就是对的）
   const watching = useRef(run.status === 'queued' || run.status === 'running')
   // 每次执行的开始 / 结束时间（账目行的“耗时”）：事件里不带时间，用 GET /runs/{id} 的 started_at / finished_at。
@@ -159,16 +170,57 @@ function RunView({ run, runs, openedAt, onCreated, onRunsChanged, onQuotaChanged
     reopen()
   }
 
+  /**
+   * 停止当前正在排队或执行中的题目（M4-5）：传入当前看到的 attempt_no 防多标签页旧请求误伤新重新生成；
+   * 后端同事务写 attempt_cancelled 并经 Redis 立即打断流式调用、归还模型名额，已用配额不退还。
+   */
+  async function onCancel() {
+    const version = getSessionVersion()
+    const targetNo =
+      timeline.attempts.length >= run.attempts.length
+        ? timeline.attempts.at(-1)?.no
+        : run.attempts.at(-1)?.attempt_no
+    setCancelling(true)
+    setActionError('')
+    let res: { status: string; cancelled: boolean }
+    try {
+      res = await cancelRun(run.id, targetNo)
+    } catch (e) {
+      if (getSessionVersion() === version) {
+        setActionError(e instanceof ApiError ? e.message : String(e))
+      }
+      return
+    } finally {
+      if (getSessionVersion() === version) {
+        setCancelling(false)
+      }
+    }
+    if (getSessionVersion() !== version) {
+      return
+    }
+    onRunsChanged()
+    // 若另一标签页已开启了新一轮手动重新生成，当前页已关闭的事件流顺带重连跟上最新一轮
+    if (!res.cancelled && (res.status === 'queued' || res.status === 'running')) {
+      watching.current = true
+      getRun(run.id).then((r) => setTimes(r.attempts), () => {})
+      reopen()
+    }
+  }
+
   // 打开页面时已经结束的执行（按 attempt_no 记）：打开时就结束的，回答直接显示；
   // 其余的是看着它结束的，过程区停一下再收起、回答按“结论 → 正文”出场（Work.tsx、Answer.tsx）。
   // 不能用“渲染时见过它在执行”判断：打开一道已结束的题，补发的历史事件也会经过“执行中”。
-  //   题目已结束（completed / failed，M1.6-6）：GET /runs/{id} 返回的就是全部执行，一开始就定下来；
+  //   题目已结束（completed / failed / cancelled，M1.6-6 & M4-5）：GET /runs/{id} 返回的就是全部执行，一开始就定下来；
   //   还在执行的题：等补发完（caught_up）那一刻，已经结束的就是打开时就结束的
   const [settledEarly, setSettledEarly] = useState<Set<number> | null>(() =>
-    run.status === 'completed' || run.status === 'failed' ? new Set(run.attempts.map((a) => a.attempt_no)) : null,
+    run.status === 'completed' || run.status === 'failed' || run.status === 'cancelled'
+      ? new Set(run.attempts.map((a) => a.attempt_no))
+      : null,
   )
   if (caughtUp && settledEarly === null) {
-    const done = timeline.attempts.filter((a) => a.status === 'completed' || a.status === 'failed')
+    const done = timeline.attempts.filter(
+      (a) => a.status === 'completed' || a.status === 'failed' || a.status === 'cancelled',
+    )
     setSettledEarly(new Set(done.map((a) => a.no)))
   }
   const watched = (attempt: Attempt) => settledEarly !== null && !settledEarly.has(attempt.no)
@@ -237,6 +289,12 @@ function RunView({ run, runs, openedAt, onCreated, onRunsChanged, onQuotaChanged
       : undefined) ??
     run.attempts.at(-1)?.model ??
     run.model
+  const tailAttempt =
+    timeline.attempts.length >= run.attempts.length ? timeline.attempts.at(-1) : undefined
+  const isActive =
+    tailAttempt && !settledEarly?.has(tailAttempt.no)
+      ? tailAttempt.status === 'queued' || tailAttempt.status === 'running'
+      : run.status === 'queued' || run.status === 'running'
 
   return (
     <>
@@ -245,6 +303,17 @@ function RunView({ run, runs, openedAt, onCreated, onRunsChanged, onQuotaChanged
           <span className="main-title">{title}</span>
           {connection === 'retrying' && <span className="main-meta is-warn">连接中断，正在重连…</span>}
           <span className="main-meta">{currentModel}</span>
+          {isActive && (
+            <button
+              className="icon-btn is-stop"
+              type="button"
+              disabled={cancelling}
+              onClick={() => void onCancel()}
+            >
+              <Icon name="stop" />
+              停止
+            </button>
+          )}
           <button className="icon-btn" type="button" onClick={() => void onRegenerate()}>
             <Icon name="redo" />
             重新生成
@@ -288,6 +357,7 @@ function RunView({ run, runs, openedAt, onCreated, onRunsChanged, onQuotaChanged
                     retrying={attempt.willRetry}
                   />
                 )}
+                {attempt.status === 'cancelled' && <Cancelled steps={attempt.steps.length} />}
                 {/* 撰写完（执行结束）才显示回答：先结论、再逐字出现的正文（Answer.tsx） */}
                 {attempt.status === 'completed' && (
                   <Answer

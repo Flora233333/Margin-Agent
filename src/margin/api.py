@@ -4,6 +4,7 @@
     GET  /runs                      最近提交的题目（前端左侧历史列表）
     GET  /runs/{run_id}             题目、状态、每次执行及其每一步
     POST /runs/{run_id}/regenerate  重新生成：新建一次执行
+    POST /runs/{run_id}/cancel      停止当前正在排队或执行中的题目
     GET  /runs/{run_id}/events      SSE 事件流，断线重连带 Last-Event-ID（或 ?after=）从断点补发
     POST /auth/login                登录：用户名 + 密码，成功后下发 session cookie
     POST /auth/logout               退出：删掉这个 session，清掉 cookie
@@ -27,7 +28,7 @@ from functools import cache
 from typing import Annotated, Any, Literal
 
 import redis
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
@@ -45,7 +46,7 @@ SESSION_COOKIE = "margin_session"  # 放 session 令牌的 cookie 名
 # SSE 平时等“有新事件”的通知（event_hub.py）；最多等 10 秒也查一次库（兜底：通知不持久，
 # LISTEN 连接重连期间会丢），同时发一个心跳事件（见 stream_events 里 event: ping 的说明）
 SSE_FALLBACK_SECONDS = 10.0
-FINISHED = {"completed", "failed"}
+FINISHED = {"completed", "failed", "cancelled"}
 RECENT_RUNS = 50  # 历史列表最多返回几道题
 
 
@@ -146,6 +147,12 @@ def get_login_limiter() -> SlidingWindowLimiter:
                                 settings.login_window_seconds)
 
 
+@cache
+def _redis_client(redis_url: str) -> redis.Redis:
+    """按 redis_url 缓存连接池：供取消广播复用，测试替换 get_redis_url 时也自动跟随。"""
+    return live.make_redis(redis_url)
+
+
 User = Annotated[CurrentUser, Depends(current_user)]
 Hub = Annotated[EventHub, Depends(get_hub)]
 RedisURL = Annotated[str, Depends(get_redis_url)]
@@ -183,6 +190,17 @@ class RunAccepted(BaseModel):
 
 class RegenerateAccepted(BaseModel):
     attempt_no: int
+
+
+class CancelBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    attempt_no: int | None = Field(default=None, ge=1)
+
+
+class CancelResult(BaseModel):
+    status: str
+    cancelled: bool
 
 
 class StepOut(BaseModel):
@@ -357,6 +375,25 @@ def regenerate(run_id: int, db: DB, user: User) -> RegenerateAccepted:
         db, user.id, run_id, hourly_limit=get_settings().hourly_submission_limit
     )
     return RegenerateAccepted(attempt_no=attempt_no)
+
+
+@app.post("/runs/{run_id}/cancel")
+def cancel_run(
+    run_id: int,
+    db: DB,
+    user: User,
+    redis_url: RedisURL,
+    body: Annotated[CancelBody | None, Body()] = None,
+) -> CancelResult:
+    """停止这道题当前正在排队或运行的执行（已结束则幂等返回当前状态，200 OK；已扣配额不退还）。"""
+    status, cancelled = runs.cancel_run(
+        db,
+        user.id,
+        run_id,
+        attempt_no=body.attempt_no if body is not None else None,
+        live_redis=_redis_client(redis_url),
+    )
+    return CancelResult(status=status, cancelled=cancelled)
 
 
 @app.get("/runs/{run_id}/events")

@@ -199,3 +199,27 @@ test('重新生成后的新来源首帧已定位，且不会继承上一轮引�
   expect(await firstFrame.jsonValue()).toEqual({ belowHeading: true, expanded: false })
   await expect(page.locator('.source[data-src="1"]')).not.toHaveClass(/is-flash/)
 })
+
+test('执行中点击顶栏“停止”立即收起为已取消，刷新后历史保持，再点“重新生成”完整跑通（M4-5）', async ({ page }) => {
+  await submit(page, 'regenerated')
+  await atLeast(page, 3)
+  const stopBtn = page.getByRole('button', { name: '停止' })
+  await expect(stopBtn).toBeVisible()
+  await stopBtn.click()
+
+  await expect(stopBtn).toHaveCount(0)
+  await expect(page.locator('.cancelled-note')).toContainText('已停止这次执行。')
+  await expect(page.locator('.work-head')).toContainText('已取消')
+  await expect(page.locator('.sidebar .run.is-active .dot.cancelled')).toHaveCount(1)
+
+  // 刷新页面：打开已取消的历史题，过程区默认收起，已取消提示与已完成步骤保留
+  await page.reload()
+  await expect(page.locator('.cancelled-note')).toContainText('已停止这次执行。')
+  await expect(page.locator('.work')).not.toHaveClass(/is-open/)
+
+  // 取消后随时可点“重新生成”发起第 2 次执行并顺利完成
+  await page.getByRole('button', { name: '重新生成' }).click()
+  await expect(page.locator('.attempt-head')).toHaveText(['第 1 次执行', '第 2 次执行（重新生成）'])
+  await waitSettled(page)
+  await expect(page.locator('.attempt:last-child .answer')).toBeVisible()
+})

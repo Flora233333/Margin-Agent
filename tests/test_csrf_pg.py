@@ -42,6 +42,7 @@ def test_every_kind_of_post_is_checked(db, client):
     evil = {"Origin": "https://evil.example"}
 
     assert client.post("/runs/1/regenerate", headers=evil).status_code == 403
+    assert client.post("/runs/1/cancel", headers=evil).status_code == 403
     assert client.post("/auth/login", json={"username": "dev", "password": PASSWORD},
                        headers=evil).status_code == 403
     assert client.post("/auth/logout", headers=evil).status_code == 403
