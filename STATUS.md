@@ -2,9 +2,9 @@
 
 更新：2026-12-11
 
-## 所在阶段：M1.5、M2、M2 补完（A）、M2.5 回答形态、端到端测试和 CI、M1.6 投递与对账改造、M3a 登录和隔离、M3b 多用户资源治理全部完成；作者已 review 完 M1.5（2026-10-13）、M2 / M2.5 和 M1.6（2026-10-21）、M3a（2026-12-10，D32 定稿）、M3b（2026-12-11，取舍 42～53 已确认、D33 定稿）；下一步开 M4 可靠性（先对齐 M4 实施计划并经 Codex 6.2-Sol XHigh 审核后分阶段开发）
+## 所在阶段：M1.5、M2、M2 补完（A）、M2.5 回答形态、端到端测试和 CI、M1.6 投递与对账改造、M3a 登录和隔离、M3b 多用户资源治理、M4 可靠性全部完成；作者已 review 完 M1.5（2026-10-13）、M2 / M2.5 和 M1.6（2026-10-21）、M3a（2026-12-10，D32 定稿）、M3b（2026-12-11，D33 定稿）；M4 待作者 review（取舍 54～64，D34）
 
-2026-12-07 复核：`main` 基线 `2358c39`。后端单测 71 项、前端单测 23 项、Playwright 33 项通过，依赖检查、lint、类型检查和前端构建通过。真实 PG / Redis 集成测试与 DeepSeek 联调以 2026-10-22 的阶段记录为准。
+2026-12-11 M4 收尾复核：后端单测 **95** 项、隔离 PG / Redis 集成测试 **133** 项、前端单测 **30** 项、Playwright 端到端 **41** 项（全仓共 **299** 项自动化测试）全部通过，依赖检查、ruff、oxlint、类型检查和前端生产构建全部通过；真容器 + 学校网关 `DeepSeek / GLM` 故障演练 C1～C5 全部通过。
 
 计划全文见 [docs/PLAN.md](docs/PLAN.md)。
 
@@ -585,21 +585,46 @@ RabbitMQ 和 dispatcher 的分工。
 - 过程区派单排队标题去掉内部 `worker` 术语，本人前面已有 ≥ 3 道未结束提问时明确显示“排队中 · 已达同时 3 题上限，完成后自动开始”，普通瞬时排队显示“排队中，即将开始…”。
 - 新增端到端回归在修复前复现重叠，修复后通过。前端单测 27 项、后端单测 84 项、oxlint 和前端构建通过。全套 Playwright 40 项通过。
 
-## 下一步：M4 可靠性
+## M4 记录（2026-12-11 完成，提交 32ad108 … M4-8，取舍见 D34、下方“执行中的取舍”54～64）
 
-**接续点（2026-12-11，供 `/compact` 后直接接手 M4）**：
+阶段报告（为什么做、三级容错与断点接管怎么走、实验 C1～C5 时间轴与截图、分阶段 Codex 6.2-Sol XHigh 审查与采纳/过滤汇报、待确认的取舍 54～64）：[review/M4_阶段报告.html](review/M4_阶段报告.html)，本地浏览器打开。
+逐个提交的说明、总览、测试地图、每个实验的完整记录在 [review/02_代码导读/M4_可靠性.md](review/02_代码导读/M4_可靠性.md)。
+
+做了什么（按提交顺序）：
+
+1. M4-1（`32ad108`）迁移 `0010`（`attempts.checkpoint` 可空 `JSONB` 列）；`EpisodeState` 无损往返序列化；`run_episode` 在每步完成 `write_note` 笔记压缩与停止判定后生成断点快照并支持恢复续跑（含 `finalize` 后零调用跳入撰写）；单轮 `llm.chat` 超时或流残缺原地重做 1 次（实时片段带 `retry: 0 | 1` 驱动前端换缓冲），拆出 `SlotWaitTimeout` 避免等牌超时重等 600 秒。
+2. M4-2（`eff0f35`）`lease.claim` 支持接管过期 `running` 任务（先 `FOR UPDATE` 锁行再核对 `lease_epoch < 4` 与 20 分钟整题上限，读回断点与历史步骤以续编引用编号）；`requeue_expired_leases` 在保留规则 3a 原 worker 自愈窗口的同时将满 3 次接管（共 4 代）判为 `worker_lost`；`Outbox.status` 扩为四态 `pending -> sent -> claimed / cancelled`，`free_slots` 立即释放过期死槽位防满槽死锁，`dispatch_once` 改为每条消息独立小事务确认即提交。
+3. M4-3（`9654ec9`）`LeaseKeeper` 升级为 5 秒巡检监督者（主线程阶段预算：加载 300s、持牌后单次 LLM 195s、检索 35s、普通工具 60s、DB/收尾 30s；超预算置 `stopped_renewing` 停续租，冻满 60 秒执行 `os._exit(1)` 自杀交由 Celery 补新进程；单次 `Attempt` 满 20 分钟判 `deadline_exceeded`；等待后台理解期间 `suspend_phase` 暂停工具计时）；`llm/client.py` 在 socket 读流阶段用 `selectors` `0.5s` 时间片由本线程安全中断静默流并退牌；向量检索设 30 秒单调预算转可重试 `tool_timeout`。
+4. M4-4（`b5e4a2e`）`Settings.llm_fallback_model`（代码默认空串，本地 `.env` 配 `GLM`）与 `is_retryable_for_attempt`；首次提交或手动重新生成的主循环遇上游临时错误时，在 `lease.fail` 同一事务内按 `User -> Attempt -> Run -> Outbox` 锁序检查配额余量、扣减 1 次 `20/小时` 配额并新建 `trigger="retry"` 备用模型执行（满 `20/20` 不越界重试），`attempt_failed` 带 `will_retry` + `events_after` 启用 `REPEATABLE READ` 保证同条 SSE 流不断线续推、前端侧栏配额实时刷新。
+5. M4-5（`4786519`）`POST /runs/{id}/cancel` 与 `runs.cancel_run`（循环重锁防漏掉并发自动重试，可选 `attempt_no` 保护跨标签页新开的手工 `regenerate` 并一并取消同轮 `retry`，终态幂等，已扣配额不退）；Redis `attempt:{id}:stop` 短期键 + `run:{id}:stop` 广播（单线程收妥 `SUBSCRIBE` 回执后再查键，收到广播仍调 PG `renew()` 核实唯一事实源）实现亚秒级断流退牌；前端顶栏新增“停止”按钮与中性“已取消”视图。
+6. M4-6（`c330185`）对照 `03_架构对齐与租约方案.md §6` 完成 7 大故障注入集成测试总检，补齐失权 worker 禁派生自动重试、毒任务 4 代全链路封顶、取消等锁穿插自动重试（`pg_blocking_pids` 实测）及自然租约过期与服务端 TCP 断流断言。
+7. M4-7（`52aa1f0`）真容器与学校网关 `DeepSeek / GLM` 故障演练 C1～C5 实测记录；M4-8 收尾文档与阶段报告。
+
+实验（compose 全套 8 个服务 + Vite 前端 + Playwright Chromium + 学校网关 `DeepSeek` 主用 / `GLM` 备用，保持生产原始 90s 租约与 60s 自杀宽限期，2026-12-11，全部一次通过，无代码修复提交）：
+
+| # | 实验 | 结果 |
+|---|---|---|
+| C1 | 执行中途 `SIGKILL` 强杀正在跑的 `worker` 子进程 | PID `29`（`epoch=1`）落库第 `0, 1` 步后被强杀；PG 租约到期 `5.77s` 后（宿主机 `+97.09s`）PID `28` 以 `epoch=2` 从 `step_no=2` 零重复续跑完 `0..11` 共 12 步与撰写，最终 `completed` 且 `checkpoint` 清空为 `NULL` |
+| C2 | 持有 Redis 模型令牌时在浏览器点击顶栏“停止” | 抓到握有剩余 TTL `209.31s` `DeepSeek` 令牌时点“停止”：并行探针首轮即测得 `model_slots:DeepSeek = 0`，页面 `1.74s` 内收拢为“已取消”，3s 后复查 PG 无新增步骤或事件 |
+| C3 | 主线程在检索工具阶段死锁挂起（心跳线程仍存活） | 只读挂载一次性探针让 PID `28` 在 `tool:search_in_document` 阻塞 `sleep(300)`：`+36.21s` 监督者超预算停续租，停租后 `+60.002s` 准时 `os._exit(1)`，Celery 补起新子进程 PID `618` 并在租约到期后（`t = +126.82s`）以 `epoch=2` 接管跑完 `1..5` 步 `completed` |
+| C4 | 主模型 `DeepSeek` 遇持续 `502`（常规余量组 + `20/20` 满额对照组） | **组 A**：走满第 1 层重试后同事务原子写出 `attempt_failed(will_retry=true)` + `attempt_queued(trigger='retry', model='GLM')`，同条 SSE 流无刷新由真实 `GLM` 跑完回答，侧栏配额实时 `2/20 → 3/20`；**组 B**：`20/20` 满额账号写出 `will_retry=false`、0 重试、配额严格保持 `20/20` |
+| C5 | 连续 4 代对认领同一题的 `worker` 子进程发送 `SIGKILL` | `epoch=1..4` 依次在 `+8.04s / +104.71s / +193.19s / +284.38s` 被强杀；`+374.32s` 第 4 代租约自然到期后巡检推进终态围栏 `lease_epoch=5`、清空断点并落定 `Attempt.error="worker_lost"`，0 后续重投、0 自动重试，前端保留前两步并提示连续中断 |
+
+自动化：后端单元 **95**、集成 **133**（M4 前 84、107），ruff 与 `pip check` 无报错；前端 vitest **30**、Playwright e2e **41**（M4 前 27、40），oxlint 与构建无报错（全仓共 **299** 项自动化测试，M4 新增 **41** 项）。开工前计划与 `M4-1`～`M4-8` 每个阶段提交前均经 Codex `6.2-Sol XHigh` 只读审查并按可读性优先择优采纳（详见阶段报告第六节）。
+动过的环境都已还原：临时 Vite 服务、C3 只读探针挂载与 C4 临时代理容器均已移除，服务栈按原始 `compose.yaml` 重建运行；所有 `exp_c*` 临时账号与题目已删除并复位序列，各表行数与 `max(id)` 与演练前基线快照完全一致（`users` 为 `dev` + `m2-other-user`，`runs` 210 行 / `max_id=212`，Redis 0 键，RabbitMQ 队列 0 积压）；本地 `.env` 保留作者确认的 `MARGIN_MODEL_MAX_CONCURRENCY=5` 与 `MARGIN_LLM_FALLBACK_MODEL=GLM`。
+
+和方案的差异：无功能删减；按作者开工前拍板的 4 项决定落地（流式维持 `60s` 单步读超时 + `0.5s` 可中断轮询、备用模型配置驱动、第 2 层自动重试计入并扣减每小时 20 次配额、顶栏“停止”按钮 + 学校网关演练）；其余实现细节见下方“执行中的取舍”54～64。
+
+## 下一步：review M4 → M4.5（待定）或 M5 评测回放
 
 1. ~~作者确认取舍 15～27，D29 定稿~~（2026-10-21 完成）。
 2. ~~**M1.6 收尾修复**~~（2026-10-22 完成，M1.6-9，见导读最后一节）。
-3. ~~M3 方案~~：2026-10-22 作者在聊天里批准，写进 PLAN §5.10、§7（M3a / M3b / M4.5 三行）和 D30。
-   作者的回答：账号用脚本建；证据缓存保留、先放 M4 之后（M4.5，做不做到时再看）；开发者视图挪到 M5；
-   “同时调模型上限”管这个模型的所有调用（主循环、理解题目、撰写回答），按模型分开计数。
-4. ~~M3a 登录和隔离~~（2026-10-22 完成，2026-12-10 review 定稿，见上方“M3a 记录”）。
-5. ~~M3b 多用户资源治理~~（2026-12-11 完成，实机体验 + 独立审查修复 `M3b-9` / `M3b-10` 已推送并通过 GitHub Actions CI，作者确认取舍 42～53，D33 定稿）。
-6. **开做 M4 可靠性**（`PLAN.md §7 M4` + `review/03_架构对齐与租约方案.md`）：
-   - **第一步（计划与审查）**：先基于当前最新代码（M1.6 按空位派单、M2.5 理解/主循环/撰写三段式、M3b 每小时配额与单用户 3 道公平轮转）起草清晰的 **M4 分阶段实施计划**——涵盖 ① 断点接管（`checkpoint` 续跑、最多接管 3 次）、② 监督者心跳（操作与整题超时预算、防主线程卡死无限续租）、③ Inspector 过期补投（与公平派单兼容）、④ 用户取消（流式 `on_delta` 秒断并立即归还 Redis 模型并发名额）、⑤ 第 2 层整次执行自动重试（与配额计数的边界）、⑥ 7 个事故级故障注入集成测试；调 Codex `6.2-Sol XHigh` 只读审核计划后交作者拍板。
-   - **第二步（按阶段执行）**：保持可读性优先（中文注释讲清“为什么”，拒绝过度防御），每完成一阶段经 Codex `6.2-Sol XHigh` 审查、跑通测试后再提交进入下一阶段，最后输出 M4 代码导读与阶段报告。
-   - **环境备注**：远端 `csu4m`（4 × RTX 3080）已释放回空闲，`/8T/wind_prj/m3b_vllm` 下双副本 `Qwen3.5-4B + C3` 脚本与环境保留完好，M4 实机实验随时可一键拉起；本地 `.env` 已恢复默认模型并发上限 `3`。
+3. ~~M3 方案~~（2026-10-22 批准，PLAN §5.10、D30）。
+4. ~~M3a 登录和隔离~~（2026-10-22 完成，2026-12-10 review 定稿，D32）。
+5. ~~M3b 多用户资源治理~~（2026-12-11 完成并 review 定稿，D33）。
+6. ~~M4 可靠性~~（2026-12-11 完成 `M4-1`～`M4-8` 与实验 `C1`～`C5`，见上方“M4 记录”）。
+7. **请作者 review M4**：对照 [review/M4_阶段报告.html](review/M4_阶段报告.html) 与 [review/02_代码导读/M4_可靠性.md](review/02_代码导读/M4_可靠性.md) 逐个提交审阅，确认下方“执行中的取舍”54～64（确认后 D34 定稿）。
+8. **下一里程碑拍板**：在 **M4.5 检索服务与证据缓存**（是否把每个子进程约 1.1～1.2GB 的语料 + BM25 拆成独立进程/服务，给证据原文加 Redis 缓存）与直接进入 **M5 评测回放 + 开发者视图（`llm_calls` 表）** 之间拍板。
 
 **2026-12-10 M3b 开工前代码审查与前置修复**：后端单测、真实 PostgreSQL / Redis 集成测试、前端单测和 Playwright 端到端测试全部通过。审查发现的两处 P1 已在开工 M3b 前修完：① 切换账号时丢弃旧会话迟到的历史列表响应与旧 401（M3a-10）；② RabbitMQ 队列状态探测补上底层 socket 超时与 `collect()` 断连清理，并把 PG 租约过期回收提到队列探测之前（M1.6-10）。接下来在 M3b 实现中按审查结论守住模型调用总时限与流式重试边界、每小时配额的用户行锁串行与幂等回放优先、以及跨轮公平投递顺序。
 
@@ -756,6 +781,31 @@ M1.5 / M2 执行时遇到、计划里没写清的取舍。每条写“问题 →
 53. **实验 B1/B2/B4/B5 用实验室双副本自训 `Qwen3.5-4B + C3`，B3 用学校网关 `DeepSeek` 8 并发探针 + WSL2 确定性 `429` 假网关**（M3b-7）：
     按作者决定部署双副本 `C3` 提升多题并发实验效率，并验证双副本共享同一个 `model_slots:C3` 信号量；B3 如实记录学校网关深夜未返 `429` 与 OpenResty `500` 零重试表现，再在 WSL2 内起确定性假网关跑通真容器 `Retry-After` 与指数退避退牌重试闭环。
 
+54～64 是 M4 执行时的取舍（2026-12-11，汇总在 D34，待作者确认）：
+
+54. **断点快照存在 `attempts.checkpoint` 单列（终态清空为 `NULL`），且在本步笔记压缩与停止判定算完之后才打快照**（M4-1，迁移 `0010` + `harness/loop.py` + `lease.py`）：
+    `steps` 表用于历史审计、评测与前端回放，每行塞一份包含整段 `messages` 与已读原文 `visible_texts` 的快照会造成无谓写放大；放在 `attempts.checkpoint` 只保留最新一步，任务进入终态即置 `None`（`JSONB(none_as_null=True)` 写 SQL `NULL`）。同时把 `on_step` 挪到本步 `write_note` 压缩与 `final / violation` 赋值之后，既让快照享受笔记压缩后的小体积，又保证 worker 若在 `finalize` 落库后的 `compose` 阶段崩溃，接管 worker 零次调模型直入回答撰写。不同意的话：在 `steps` 表加 `checkpoint` 列保留每一步历史快照。
+55. **`Outbox.status` 显式扩为四态 `pending -> sent -> claimed / cancelled`，且 `dispatch_once` 每条消息独立小事务确认即提交**（M4-2，`models.py` + `lease.py` + `dispatcher.py`）：
+    若不记录 `claimed` 而靠 `Outbox.sent_at` 与 `Attempt.lease_until` 比大小判断“本轮过期是否已补投”，在拨回时间的快速测试或同毫秒边界极易歧义；显式标 `claimed` 后，“有没有在途未认领消息”只看 `status == 'sent'`，“本轮过期补投过了没有”只看是不是 `claimed`，且原 worker 按规则 3a 自愈续租时顺手把 `pending / sent` 收口回 `claimed`。同时 `dispatch_once` 改为每条消息独立小事务确认即提交，防止同批第 2 条遇 RabbitMQ 慢确认（告警时可达 27s）拖住第 1 条已收消息 worker 的 `claim()` 行锁。不同意的话：改回三态并按时间戳比较。
+56. **过期补投时保持 `Attempt.status='running'` 和原 `lease_epoch` 不变（保留规则 3a），同时 `free_slots` 立即剔除过期死租约**（M4-2，`lease.py` + `dispatcher.py`）：
+    对齐 `03_架构对齐与租约方案.md §5.1` 规则 3a：巡检发现租约过期只重置 `Outbox` 回 `pending` 而不提前递增 `epoch`，若原 worker 只是短暂抖动，在新 worker `claim` 前醒来即可无缝继续完成；同时 `free_slots` 只统计 `lease_until >= clock_timestamp()` 的活跃 `running`，哪怕 `capacity=1` 单槽崩溃也能立即腾出空位派出接管消息不死锁，满 3 次接管（共 4 代，`lease_epoch >= 4`）判 `worker_lost`。不同意的话：`requeue_expired_leases` 发现过期当场就推进 `epoch` 废掉原 worker。
+57. **第 2 层整次自动重试（`trigger="retry"`）同事务原子创建、切换到 `MARGIN_LLM_FALLBACK_MODEL`，且占用 1 次 `20/小时` 配额（已满 `20/20` 不越界重试）**（M4-4，`lease.py` + `worker.py` + `RunPage.tsx`）：
+    按作者开工前拍板落地：仅首次提交或手动重新生成的主循环遇上游临时错误（`is_retryable_for_attempt`，排除 `401/403/404`、`SlotWaitTimeout` 及理解/撰写降级路径）才触发最多 1 次整次自动重试；在 `lease.fail` 同一事务内先锁 `User` 行检查 `has_quota_in_window`，有余量才新建 `Attempt(trigger='retry', model=备用模型)`（因此 `count_recent_attempts` 自然计 1 次配额，满 `20/20` 时 `will_retry=False` 严格封顶不超发到 `21/20`），前端监测到新增 `retry` 立即调 `/auth/me` 刷新侧栏配额条。不同意的话：`count_recent_attempts` 过滤 `Attempt.trigger != 'retry'` 改为系统免扣配额。
+58. **用户取消不退还已扣配额，支持可选 `attempt_no` 防多标签页误伤新开的手动 `regenerate`（但一并取消同轮派生的 `retry`）**（M4-5，`runs.py` + `api.py` + `RunPage.tsx`）：
+    取消发生在提交建好 `Attempt` 甚至已消耗多轮模型推理之后，不退配额可防止靠“提交跑几步→点停止→无限白嫖算力”绕过每小时 20 次上限；传入当前页面看到的 `attempt_no` 后，若另一标签页已结束旧轮并点出新一轮手动 `regenerate`，迟到取消幂等返回 `cancelled=False` 并自动重连同步新轮，而若旧轮刚在同一秒派生出同源 `trigger='retry'` 则照常一并取消。不同意的话：去掉 `attempt_no` 参数无条件取消当前最新执行。
+59. **监督者只跟踪主线程阶段（`keeper.phase` 放在抢到模型名额之后，等待后台理解时 `suspend_phase`），单阶段冻满 60 秒执行 `os._exit(1)` 自杀**（M4-3，`lease.py` + `worker.py`）：
+    Redis 模型信号量排队最长允许等 600 秒，把 `_SupervisedLLM` 放在 `GovernedChatModel` 里面可确保只有真正借到名额发 HTTP 时才计单次 195s LLM 阶段预算，产品模式下 `finalize` 等后台理解线程排队时也通过 `suspend_phase` 暂停 60s 工具计时，绝不把正常等名额误杀成死锁；而一旦主线程真在某阶段超预算停租（同时用 `stopped_renewing` 封死 `verify_lease` 旁路续租）且冻在同一阶段序号满 60 秒未退出，在 Celery `prefork` 子进程内调 `os._exit(1)` 让主进程立即补起健康子进程（实验 C3 实测验证）。不同意的话：不自杀，干等 Celery 25 分钟 `task_time_limit`。
+60. **流式读取维持统一 `60s` 单步读超时 + `180s` 总截止，挂有停止检查时用 `selectors` `0.5s` 时间片在本线程安全断流**（M4-3/M4-5，`llm/client.py`）：
+    按作者拍板保留 D18 的 `60s` 单步读超时；为让完全静默不吐字的网关在失权、超限或用户点“停止”后也能在半秒内退还并发名额，在 `_DeadlineStream.read` 内检测到 `call_abort` 时用 `selectors.DefaultSelector` 按 `0.5s` 分片等可读并由读线程自己抛错关闭连接——避免从监督者后台线程跨线程 `sock.close()` 触发 Python `SSLSocket` / OpenSSL 并发未定义行为。不同意的话：不切片轮询，静默流最多等满 60s 读超时才退牌。
+61. **向量检索设 30 秒单调预算（`embed_query` 带截止 + 借连接后扣减事务内 `SET LOCAL statement_timeout`），`401/404` 配置错不伪装成超时**（M4-3，`retrieval/dense.py` + `harness/tools/base.py`）：
+    一次 `DenseSearcher.search` 串联 llama.cpp HTTP 调用与 pgvector 扫描，用同一个 30 秒预算统管（`embed_query` 传 `call_deadline`，`engine.begin()` 借出连接后将剩余毫秒数设入事务级 `SET LOCAL statement_timeout`，事务结束自动失效不污染连接池），超时、网络错误或 `HTTP 408/429/500/502/503/504` 抛 `RetrievalTimeout` 转为可重试 `tool_timeout` 让模型换词或只靠 BM25 继续，而 `401/404` 配置错原样抛出便于排查。不同意的话：检索超时也直接判整次执行失败。
+62. **单轮超时原地重做 1 次通过每条实时片段带 `retry: 0 | 1` 序号切换前端缓冲，且等牌超时拆为 `SlotWaitTimeout`**（M4-1，`live.py` + `semaphore.py` + `timeline.ts`）：
+    Redis `pub/sub` 不持久化，若只发一条一次性 `reset` 事件，浏览器在单轮重做瞬间若恰好重连就会漏收并把两段半截思考拼在一起；给每条 `Delta` 标上 `retry` 序号并在 `retry=1` 启动前先发空片段清缓冲，任何时刻连上都能准确丢弃旧 `retry=0` 残片。同时把排队满 600s 拆为独立的 `SlotWaitTimeout`，防止被当成单次 HTTP 超时重等第二遍 600s。不同意的话：单轮不原地重做，第一次超时就直接走整次失败重试。
+63. **同一 `Attempt` 的并发状态流转统一锁序 `Attempt -> Run -> Outbox`（配额先锁 `User`），`events_after` 用 `REPEATABLE READ`，失败事件带 `will_retry`**（M4-2/M4-4/M4-5，`lease.py` + `runs.py` + `timeline.ts`）：
+    M4 起 `lease.fail`（自动重试扣配额）、`cancel_run`、`requeue_expired_leases`、`resend_lost` 会并发操作同一条执行，统一按 `Attempt -> Run -> Outbox` 加锁（涉及配额时先对 `User` 加 `FOR NO KEY UPDATE`）消除同一执行在多表间的锁反转；`events_after` 用 `REPEATABLE READ` 保证读到的 `Run.status` 与 `events` 来自同一快照；`attempt_failed` 带 `will_retry: true` 让前端即使恰好在 `attempt_failed` 与 `attempt_queued` 两条事件之间断网也不会误判已结束而停止重连。不同意的话：不带 `will_retry`，前端遇到 `failed` 延迟 1 秒再决定关不关流（脆弱且拖慢真实失败反馈）。
+64. **取消即时唤醒将 Redis 仅作“无损加速器”（`attempt:{id}:stop` 300s 短期键补订阅前窗口 + 收妥 `SUBSCRIBE` 回执再查键 + 收到广播仍向 PG `renew()` 核实）**（M4-5，`live.py` + `lease.py`）：
+    按 `attempt_id` 存 300s（5 分钟）短期停止键既补齐 `claim -> subscribe` 几毫秒窗口又绝不误伤随后同 `run_id` 的 `regenerate`；`_watch_stop` 在同一线程内先收下 Redis 的 `subscribe` 回执帧再查 `EXISTS` 彻底消除跨连接时序竞态；收到信号后仍调 PG `renew()` 以数据库 `(status, lease_epoch)` 为唯一准绳，Redis 挂掉时取消照样靠 15s PG 心跳兜底生效。不同意的话：收到 Redis 广播不查 PG 直接自停（违背“PG 是唯一事实源”）。
+
 ## 未决问题
 
 1. ~~DeepSeek 是否拒绝历史里的 `reasoning_content`~~：学校网关上不拒绝（2026-10-04 实测）。
@@ -765,8 +815,7 @@ M1.5 / M2 执行时遇到、计划里没写清的取舍。每条写“问题 →
 3. 文档身份 / 表格上下文两类结果增强未移植，先观察自训模型在缺少它们时的表现。
 5. 检索拆成独立服务：现在每个 worker 子进程各加载一份语料 + BM25（约 1.2GB / 进程），
    内存随并发线性增长。作者倾向于后续拆成独立检索服务，具体放在哪个里程碑待定。
-6. M1 的卡死检测有盲区：主线程卡住但续租线程还活着时，租约会一直被续上，只能等 25 分钟硬时限。
-   M4 的监督者（续租线程同时检查主线程有没有进展）解决。
+6. ~~M1 的卡死检测有盲区：主线程卡住但续租线程还活着时，租约会一直被续上，只能等 25 分钟硬时限~~：已在 M4-3 解决（`LeaseKeeper` 5 秒监督阶段预算，超预算停止续租，冻满 60 秒执行 `os._exit(1)` 交由 Celery 补新进程并在租约过期后从断点接管，实验 C3 真容器实测闭环）。
 7. 浏览器自带的 Last-Event-ID 自动重连在开发环境（经 Vite 代理）一次也没触发过，续传都走前端的 `?after=` 重建；
    这条路径只有后端测试覆盖。M6 上 Nginx 后在浏览器里再验证一次。
 8. ~~是否把前后端联动的场景做成仓库里的端到端测试~~：已做（D26）。
