@@ -31,9 +31,9 @@ from .citations import CitationNumbers
 from .compose import compose
 from .db import get_engine
 from .harness import TOOLS, build_registry, run_episode
-from .harness.tools.base import ToolError
+from .harness.tools.base import ToolError, ToolRegistry
 from .live import DeltaPublisher, make_redis
-from .llm import ChatModel, describe_error
+from .llm import ChatModel, LLMCallAborted, LLMResponse, OnDelta, call_abort, describe_error
 from .retrieval import Corpus, HybridRetriever
 from .semaphore import GovernedChatModel, ModelSemaphore, SlotWaitCancelled
 from .settings import get_settings
@@ -128,18 +128,75 @@ Guess = tuple[str, str | None]
 LABEL_UNIT = re.compile(r"[（(]([^（）()]+)[）)]\s*$")
 
 
-def _understand(engine: Engine, held: lease.Lease, llm: ChatModel) -> Guess:
+def _understand(
+    engine: Engine, held: lease.Lease, llm: ChatModel, keeper: lease.LeaseKeeper
+) -> Guess:
     """理解题目并写库（在另一个线程里和 Harness 并行），返回猜的答案格式和结论说明。"""
     try:
         understood = understand(llm, held.task["question"])
-    except SlotWaitCancelled:
-        # 主线程已经失败退出，后台理解线程无需再等模型名额，直接收工
+    except (SlotWaitCancelled, lease.LeaseLost, lease.AttemptDeadlineExceeded, LLMCallAborted):
+        # 主线程已经退出、租约已丢或整题已满 20 分钟上限：后台理解线程无需继续，立即收工
         return "text", None
+    if keeper.stopped_renewing.is_set():
+        # 监督者已举旗停租，不能再调 save_understanding 把租约往后顺延 90 秒推迟接管
+        return understood.answer_format, understood.label
     try:
         lease.save_understanding(engine, held, understood)
     except lease.LeaseLost:
         pass  # 执行权已被取代：标题不写了；主线程下一次提交步骤时也会发现并停止
     return understood.answer_format, understood.label
+
+
+class _SupervisedLLM:
+    """包在底层客户端外面、并发信号量里面：
+    1. 拿到 Redis 名额真正发起 HTTP 调用时，才给主线程登记单次 LLM 预算（排队时间不计入）；
+    2. 给主线程和后台理解线程都挂上 call_abort，失权或取消时静默连接也能在 0.5 秒内本线程安全断开。
+    """
+
+    def __init__(
+        self, inner: ChatModel, keeper: lease.LeaseKeeper, stop_event: threading.Event
+    ) -> None:
+        self.inner = inner
+        self.keeper = keeper
+        self.stop_event = stop_event
+
+    def _should_abort(self) -> bool:
+        self.keeper.check_stop()
+        return self.stop_event.is_set()
+
+    def chat(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        max_tokens: int,
+        tool_choice: str,
+        on_delta: OnDelta | None = None,
+    ) -> LLMResponse:
+        with self.keeper.phase("llm", lease.LLM_BUDGET_SECONDS), call_abort(self._should_abort):
+            return self.inner.chat(messages, tools, max_tokens, tool_choice, on_delta=on_delta)
+
+    def complete(
+        self, messages: list[dict[str, Any]], max_tokens: int, on_delta: OnDelta | None = None
+    ) -> LLMResponse:
+        with self.keeper.phase("llm", lease.LLM_BUDGET_SECONDS), call_abort(self._should_abort):
+            return self.inner.complete(messages, max_tokens, on_delta=on_delta)
+
+
+class _SupervisedRegistry(ToolRegistry):
+    """给每个工具执行套上监督者阶段预算（检索 35s 硬兜底，其余工具 60s）与 HTTP 可中断开关。"""
+
+    def __init__(self, base: ToolRegistry, keeper: lease.LeaseKeeper) -> None:
+        super().__init__(base.ctx, base.tools)
+        self.keeper = keeper
+
+    def execute(self, name: str, raw_args: str) -> dict[str, Any]:
+        budget = (
+            lease.SEARCH_BUDGET_SECONDS
+            if name in ("search_docs", "search_in_document")
+            else lease.TOOL_BUDGET_SECONDS
+        )
+        with self.keeper.phase(f"tool:{name}", budget), call_abort(self.keeper.check_stop):
+            return super().execute(name, raw_args)
 
 
 def _without_unit(answers: list[str], label: str | None) -> tuple[list[str], str] | None:
@@ -196,9 +253,17 @@ def _tools_with_guessed_format(guess: Callable[[], Guess]) -> dict[str, Any]:
     return {**TOOLS, "finalize": (finalize_with_guess, args_model)}
 
 
-def execute(engine: Engine, load: Callable[[], tuple[Corpus, HybridRetriever]],
-            make_llm: Callable[[str], ChatModel], live_redis: redis.Redis, attempt_id: int,
-            worker: str, *, semaphore: ModelSemaphore | None = None) -> None:
+def execute(
+    engine: Engine,
+    load: Callable[[], tuple[Corpus, HybridRetriever]],
+    make_llm: Callable[[str], ChatModel],
+    live_redis: redis.Redis,
+    attempt_id: int,
+    worker: str,
+    *,
+    semaphore: ModelSemaphore | None = None,
+    on_stuck_kill: Callable[[], None] | None = None,
+) -> None:
     """执行一个 attempt。拆成普通函数（而不是直接写在 Celery 任务里），测试可以直接调用。
 
     load 是“加载语料和检索器”的函数（测试里传一个直接返回小语料的函数）。
@@ -221,49 +286,69 @@ def execute(engine: Engine, load: Callable[[], tuple[Corpus, HybridRetriever]],
         numbers.number(prior.tool_name, prior.result)
     publish = DeltaPublisher(live_redis, held.run_id, held.attempt_id, held.epoch)
     stop_waiting = threading.Event()
-    keeper = lease.LeaseKeeper(engine, held, on_lost=stop_waiting.set)
-
-    raw_llm = make_llm(held.model)
-    llm: ChatModel = (
-        GovernedChatModel(
-            raw_llm,
-            held.model,
-            semaphore,
-            stop_event=stop_waiting,
-            lease_lost=keeper.lost,
-            verify_lease=lambda: lease.renew(engine, held),
-            on_waiting=lambda waiting: publish(0, "waiting", "1" if waiting else ""),
-        )
-        if semaphore is not None
-        else raw_llm
+    keeper = lease.LeaseKeeper(
+        engine, held, on_lost=stop_waiting.set, on_stuck_kill=on_stuck_kill
     )
+
     # 退出 with 时先等理解题目的线程结束，再停止续租：那个线程写库也要校验租约
     with keeper, ThreadPoolExecutor(max_workers=1) as pool:
-        tools = TOOLS
         understood = None
-        # 第一次执行才理解题目；重新生成时标题已经有了，不再调用
-        if held.needs_understanding:
-            understood = pool.submit(_understand, engine, held, llm)
-        # 提交时没给答案格式（产品里的题）才按猜的格式“软校验”；评测回放带着格式，finalize 严格校验
-        if held.task["answer_format"] is None:
-            stored: Guess = (held.guessed_format or "text", held.answer_label)
-            tools = _tools_with_guessed_format(understood.result if understood else lambda: stored)
         try:
-            # 理解题目不用语料，已经在另一个线程里和加载同时进行。
-            # 加载出错（语料路径不对等）和模型报错一样走下面的 except：这次执行判失败
-            corpus, retriever = load()
+            supervised_llm: ChatModel = _SupervisedLLM(
+                make_llm(held.model), keeper, stop_waiting
+            )
+            llm: ChatModel = (
+                GovernedChatModel(
+                    supervised_llm,
+                    held.model,
+                    semaphore,
+                    stop_event=stop_waiting,
+                    lease_lost=keeper.lost,
+                    check_stop=keeper.check_stop,
+                    verify_lease=keeper.verify_lease,
+                    on_waiting=lambda waiting: publish(0, "waiting", "1" if waiting else ""),
+                )
+                if semaphore is not None
+                else supervised_llm
+            )
+            tools = TOOLS
+            # 第一次执行才理解题目；重新生成或已理解过的接管直接复用库里的标题
+            if held.needs_understanding:
+                understood = pool.submit(_understand, engine, held, llm, keeper)
+            # 提交时没给答案格式（产品里的题）才按猜的格式软校验；评测回放带着格式，严格校验
+            if held.task["answer_format"] is None:
+                stored: Guess = (held.guessed_format or "text", held.answer_label)
+
+                def wait_guess() -> Guess:
+                    if understood is None:
+                        return stored
+                    # 等待后台理解（可能排队等名额）期间暂停工具 60s 计时，防正常排队被误判卡死
+                    with keeper.suspend_phase():
+                        return understood.result()
+
+                tools = _tools_with_guessed_format(wait_guess)
+            with keeper.phase("load", lease.LOAD_BUDGET_SECONDS):
+                corpus, retriever = load()
+            registry = _SupervisedRegistry(
+                build_registry(held.task, corpus, retriever, tools), keeper
+            )
+
+            def commit_with_budget(step: Any) -> None:
+                with keeper.phase("db", lease.FINISH_BUDGET_SECONDS):
+                    lease.commit_step(
+                        engine, held, step, numbers.number(step.tool_name, step.result)
+                    )
+
             trace = run_episode(
                 held.task,
                 llm,
-                build_registry(held.task, corpus, retriever, tools),
+                registry,
                 checkpoint=held.checkpoint,
                 prior_steps=held.prior_steps,
                 # 走流式调用：思考片段一到就 publish 到 Redis，前端逐字显示（live.py）；
                 # 流式下“60 秒收不到数据就放弃”也才能对每一块生效
                 on_delta=publish,
-                on_step=lambda step: lease.commit_step(
-                    engine, held, step, numbers.number(step.tool_name, step.result)
-                ),
+                on_step=commit_with_budget,
                 should_stop=keeper.check_stop,
             )
             written = None
@@ -280,27 +365,36 @@ def execute(engine: Engine, load: Callable[[], tuple[Corpus, HybridRetriever]],
                 )
             if understood is not None:
                 understood.result()  # 让 run_understood 事件排在 attempt_finished 前面
+            with keeper.phase("finish", lease.FINISH_BUDGET_SECONDS):
+                lease.finish(engine, held, trace.final, trace.violation, written)
         except lease.LeaseLost:
-            # 执行权已被取代：什么都不再写，直接退出
-            log.warning("attempt %s 执行权已被取代，停止执行", attempt_id)
+            # 执行权已被取代或单阶段卡死停租等待接管：什么都不再写，直接退出
+            log.warning("attempt %s 执行权已交出或失效，停止执行", attempt_id)
             return
         except Exception as exc:
-            # 先按亮取消开关阻止后台理解线程继续抢牌发请求，再写失败状态（M4 加自动重试）
+            # 若抛异常时监督者已判定失权或单阶段超时停租，直接退出留给接管，不调 fail 清空断点；
+            # 若已满 20 分钟整题上限，则统一按 deadline_exceeded 落库失败。
             stop_waiting.set()
+            if keeper.stop_reason in ("lease_lost", "phase_timeout"):
+                log.warning(
+                    "attempt %s 已停租（%s），跳过失败写库留待接管", attempt_id, keeper.stop_reason
+                )
+                return
+            error = (
+                "deadline_exceeded"
+                if keeper.stop_reason == "deadline_exceeded"
+                else describe_error(exc)
+            )
             log.exception("attempt %s 执行失败", attempt_id)
             try:
-                lease.fail(engine, held, describe_error(exc))
+                with keeper.phase("db", lease.FINISH_BUDGET_SECONDS, allow_after_stop=True):
+                    lease.fail(engine, held, error)
             except lease.LeaseLost:
                 log.warning("attempt %s 写失败结果时执行权已被取代", attempt_id)
             return
         finally:
-            # 无论正常跑完还是中途抛错跳出，离开前叫醒可能仍在排队等名额的后台理解线程
+            # 无论正常跑完还是中途抛错跳出，离开前叫醒可能仍在排队或读流的后台理解线程
             stop_waiting.set()
-        try:
-            lease.finish(engine, held, trace.final, trace.violation, written)
-        except lease.LeaseLost:
-            log.warning("attempt %s 写完成结果时执行权已被取代", attempt_id)
-            return
     log.info("attempt %s 完成：%s", attempt_id, trace.violation or trace.final)
 
 

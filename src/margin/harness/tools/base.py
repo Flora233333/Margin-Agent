@@ -23,6 +23,7 @@ from typing import Any
 from pydantic import BaseModel, ValidationError
 
 from ...retrieval import Corpus, HybridRetriever
+from ...retrieval.dense import RetrievalTimeout
 from ..state import EpisodeState
 
 # 训练数据里每个工具结果都带这个字段；保留它，让自训模型看到的格式与训练时一致。
@@ -116,6 +117,10 @@ class ToolRegistry:
             data = fn(self.ctx, args)
         except ToolError as exc:
             return error_result(exc.code, exc.detail, exc.hint, exc.state_changed)
+        except RetrievalTimeout as exc:
+            return error_result(
+                "tool_timeout", str(exc), "retry search_docs with a shorter or more specific query"
+            )
         except (KeyError, ValueError, ArithmeticError) as exc:
             # 工具内部的参数类问题（文档不存在、表达式非法、除零……）也交给模型修正
             return error_result("invalid_request", str(exc), "correct the arguments and retry")

@@ -33,6 +33,7 @@ DeepSeek 官方 API、vLLM 部署的自训模型、LM Studio 都实现了同一�
 from __future__ import annotations
 
 import json
+import selectors
 import socket
 import ssl
 import threading
@@ -54,6 +55,7 @@ OnDelta = Callable[[str, str], None]
 CONNECT_TIMEOUT = 10
 READ_TIMEOUT = 60
 TOTAL_TIMEOUT = 180
+ABORT_POLL_SECONDS = 0.5  # 挂载外部停止检查时，静默等待可读的分片轮询步长（本线程安全断流）
 
 T = TypeVar("T")
 
@@ -61,10 +63,16 @@ T = TypeVar("T")
 # 放在 ContextVar 而不是绑在连接上：keep-alive 连接会被不同线程、不同次调用复用
 # （例如 worker 里主线程和理解题目的后台线程共用同一个 Client），每次调用只受自己那 180 秒约束。
 _call_deadline: ContextVar[tuple[float, float] | None] = ContextVar("_call_deadline", default=None)
+# 当前线程这次调用的中断检查回调（返回真值或直接抛 LeaseLost / AttemptDeadlineExceeded 即断开连接）
+_call_abort: ContextVar[Callable[[], Any] | None] = ContextVar("_call_abort", default=None)
 
 
 class LLMTimeout(Exception):
     """一次模型调用超过了总时长上限。"""
+
+
+class LLMCallAborted(Exception):
+    """模型调用收到外部中止信号（租约已被取代、整题超时或用户取消），在本线程主动断开连接。"""
 
 
 class LLMIncompleteStream(Exception):
@@ -109,6 +117,16 @@ def call_deadline(deadline: float, total_timeout: float) -> Iterator[None]:
         _call_deadline.reset(token)
 
 
+@contextmanager
+def call_abort(check: Callable[[], Any]) -> Iterator[None]:
+    """注册当前线程本次 HTTP 调用的中断检查函数：既在数据块检查，也在静默等待时每 0.5 秒检查。"""
+    token = _call_abort.set(check)
+    try:
+        yield
+    finally:
+        _call_abort.reset(token)
+
+
 @dataclass
 class LLMResponse:
     content: str | None  # 模型的可见回复（调用工具时通常为空）
@@ -130,9 +148,77 @@ class ChatModel(Protocol):
                  on_delta: OnDelta | None = None) -> LLMResponse: ...
 
 
+def _check_abort() -> None:
+    check = _call_abort.get()
+    if check is not None and check():
+        raise LLMCallAborted("模型调用已中止")
+
+
 def _check_deadline(deadline: float, total_timeout: float) -> None:
+    _check_abort()
     if time.monotonic() >= deadline:
         raise LLMTimeout(f"模型调用超过 {total_timeout} 秒")
+
+
+def _recv_interruptible(
+    sock: socket.socket,
+    max_bytes: int,
+    effective: float | None,
+    timeout_cls: type[httpcore.TimeoutException],
+) -> bytes:
+    """支持 0.5 秒分片中止检查的本线程安全读取。
+
+    为什么不从监督者后台线程直接调 sock.close()：
+        在 Python / OpenSSL 里跨线程关闭正在 SSL_read 的 SSLSocket 存在崩溃与描述符复用风险。
+        改为在读线程自己用 selector 按 0.5 秒时间片等可读性，网关静默时也能在 0.5 秒内由本线程跳出，
+        沿着 with self.http.stream(...) 正常关闭连接并在 finally 归还 Redis 并发名额。
+    """
+    _check_abort()
+    if _call_abort.get() is None:
+        try:
+            sock.settimeout(effective)
+            return sock.recv(max_bytes)
+        except TimeoutError as exc:
+            raise timeout_cls from exc
+        except OSError as exc:
+            raise httpcore.ReadError from exc
+
+    step_deadline = None if effective is None else time.monotonic() + effective
+    while True:
+        _check_abort()
+        if step_deadline is None:
+            slice_timeout = ABORT_POLL_SECONDS
+        else:
+            left = step_deadline - time.monotonic()
+            if left <= 0:
+                raise timeout_cls
+            slice_timeout = min(ABORT_POLL_SECONDS, left)
+
+        has_buffered_tls = isinstance(sock, ssl.SSLSocket) and sock.pending() > 0
+        if not has_buffered_tls:
+            with selectors.DefaultSelector() as selector:
+                selector.register(sock, selectors.EVENT_READ)
+                ready = selector.select(slice_timeout)
+            if not ready:
+                if step_deadline is not None and time.monotonic() >= step_deadline:
+                    raise timeout_cls
+                continue
+            _check_abort()
+            if step_deadline is not None:
+                left = step_deadline - time.monotonic()
+                if left <= 0:
+                    raise timeout_cls
+                slice_timeout = min(ABORT_POLL_SECONDS, left)
+
+        try:
+            sock.settimeout(slice_timeout)
+            return sock.recv(max_bytes)
+        except TimeoutError as exc:
+            if step_deadline is not None and time.monotonic() >= step_deadline:
+                raise timeout_cls from exc
+            continue
+        except OSError as exc:
+            raise httpcore.ReadError from exc
 
 
 def _run_with_deadline(timeout: float | None, fn: Callable[[float | None], T]) -> T:
@@ -205,11 +291,7 @@ class _DeadlineTLSinTLSStream(TLSinTLSStream):
             raise self._timeout_cls from exc
 
     def _recv_once(self, timeout: float | None) -> bytes:
-        try:
-            self._sock.settimeout(timeout)
-            return self._sock.recv(self.TLS_RECORD_SIZE)
-        except TimeoutError as exc:
-            raise self._timeout_cls from exc
+        return _recv_interruptible(self._sock, self.TLS_RECORD_SIZE, timeout, self._timeout_cls)
 
     def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
         self._step_timeout = timeout
@@ -235,16 +317,12 @@ class _DeadlineStream(httpcore.NetworkStream):
         self._sock = sock
 
     def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
-        def recv_once(effective: float | None) -> bytes:
-            try:
-                self._sock.settimeout(effective)
-                return self._sock.recv(max_bytes)
-            except TimeoutError as exc:
-                raise httpcore.ReadTimeout from exc
-            except OSError as exc:
-                raise httpcore.ReadError from exc
-
-        return _run_with_deadline(timeout, recv_once)
+        return _run_with_deadline(
+            timeout,
+            lambda effective: _recv_interruptible(
+                self._sock, max_bytes, effective, httpcore.ReadTimeout
+            ),
+        )
 
     def write(self, buffer: bytes, timeout: float | None = None) -> None:
         if not buffer:
@@ -633,6 +711,9 @@ class OpenAICompatibleClient:
 
 def describe_error(exc: Exception) -> str:
     """写进数据库、会展示给用户的错误说明。不用 str(exc)：httpx 的报错里带网关地址。"""
+    code = getattr(exc, "error_code", None)
+    if isinstance(code, str):
+        return code
     if isinstance(exc, httpx.HTTPStatusError):
         return f"llm_http_{exc.response.status_code}"
     return type(exc).__name__

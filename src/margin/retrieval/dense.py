@@ -18,10 +18,27 @@ BM25 只认字面，"营收增长" 和 "营业收入同比增加" 字面重合�
 
 from __future__ import annotations
 
-import httpx
-from sqlalchemy import Engine, select
+import math
+import time
 
+import httpx
+import psycopg
+from sqlalchemy import Engine, select, text
+from sqlalchemy.exc import DBAPIError
+
+from ..llm.client import LLMTimeout, _install_deadline_backend, call_deadline
 from ..models import BlockVector
+
+# 向量检索（算查询向量 + PG pgvector 精确扫描）共享同一个 30 秒端到端截止时间（PLAN §5.2，M4-3）
+RETRIEVAL_TIMEOUT_SECONDS = 30.0
+
+
+# embedding 服务只有临时网络/超时或网关忙（408/429/5xx）才转成 tool_timeout；401/404 配置错原样暴露
+RETRYABLE_EMBED_STATUS = {408, 429, 500, 502, 503, 504}
+
+
+class RetrievalTimeout(Exception):
+    """向量检索（embedding 服务或 PG 向量扫描）超过 30 秒预算，交由上层工具转成可重试错误。"""
 
 # Qwen3-Embedding 要求查询带指令前缀（文档侧不带），否则召回质量明显下降。
 # 拼接方式照抄 RC6-C（afacpt.harness.local_embedding）：指令 + 一个空格 + 查询。
@@ -32,9 +49,16 @@ QUERY_INSTRUCTION = (
 
 
 class EmbeddingClient:
-    def __init__(self, base_url: str, model: str, timeout: float = 30) -> None:
+    def __init__(
+        self, base_url: str, model: str, timeout: float = RETRIEVAL_TIMEOUT_SECONDS
+    ) -> None:
         self.model = model
-        self.http = httpx.Client(base_url=base_url, timeout=timeout)
+        self.timeout = timeout
+        self.http = httpx.Client(
+            base_url=base_url, timeout=httpx.Timeout(timeout, connect=min(10.0, timeout))
+        )
+        # 挂上 _DeadlineBackend：建连、滴水响应和外部 call_abort 均按统一截止时间与 0.5s 分片受控
+        _install_deadline_backend(self.http)
 
     def embed_query(self, query: str) -> list[float]:
         response = self.http.post(
@@ -45,20 +69,59 @@ class EmbeddingClient:
 
 
 class DenseSearcher:
-    def __init__(self, engine: Engine, embedder: EmbeddingClient) -> None:
+    def __init__(
+        self,
+        engine: Engine,
+        embedder: EmbeddingClient,
+        *,
+        timeout: float = RETRIEVAL_TIMEOUT_SECONDS,
+    ) -> None:
         self.engine = engine  # 连接从 Engine 的连接池里借，用完归还
         self.embedder = embedder
+        self.timeout = timeout
 
     def search(self, query: str, limit: int) -> list[tuple[str, str, float]]:
         """返回 [(doc_id, block_id, 相似度), ...]，按相似度从高到低。
 
-        cosine_distance 对应 pgvector 的 `<=>` 余弦距离运算符（0 = 方向完全相同），
-        相似度 = 1 - 距离。
-        生成的 SQL：SELECT doc_id, block_id, 1 - (embedding <=> :v) ... ORDER BY embedding <=> :v
+        cosine_distance 对应 pgvector 的 `<=>` 余弦距离（0 = 方向完全相同），相似度 = 1 - 距离。
+        算查询向量与 PG 扫描共享同一个 30 秒预算：无论卡在 embedding 服务还是 PG 扫描，超时一律抛出
+        RetrievalTimeout，由 ToolRegistry 转成可重试的 tool_timeout 返回给模型，不炸垮整次执行。
         """
-        distance = BlockVector.embedding.cosine_distance(self.embedder.embed_query(query))
-        stmt = (select(BlockVector.doc_id, BlockVector.block_id, 1 - distance)
-                .order_by(distance).limit(limit))
-        with self.engine.connect() as conn:
-            rows = conn.execute(stmt).all()
+        deadline = time.monotonic() + self.timeout
+        try:
+            with call_deadline(deadline, self.timeout):
+                vector = self.embedder.embed_query(query)
+            distance = BlockVector.embedding.cosine_distance(vector)
+            stmt = (
+                select(BlockVector.doc_id, BlockVector.block_id, 1 - distance)
+                .order_by(distance)
+                .limit(limit)
+            )
+            with self.engine.begin() as conn:
+                # 在借出连接并通过 pre_ping 之后重算剩余毫秒，把借连接耗时一并纳进总 30 秒预算
+                remaining_ms = math.ceil((deadline - time.monotonic()) * 1000)
+                if remaining_ms <= 0:
+                    raise RetrievalTimeout(f"dense retrieval exceeded {self.timeout}s budget")
+                # SET LOCAL 只作用于当前短事务，结束归还连接池时自动恢复默认超时，不污染后续连接
+                conn.execute(text(f"SET LOCAL statement_timeout = {int(remaining_ms)}"))
+                rows = conn.execute(stmt).all()
+        except (
+            LLMTimeout,
+            httpx.TimeoutException,
+            httpx.NetworkError,
+            httpx.RemoteProtocolError,
+        ) as exc:
+            raise RetrievalTimeout(
+                f"embedding service timed out or unreachable ({type(exc).__name__})"
+            ) from exc
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code in RETRYABLE_EMBED_STATUS:
+                raise RetrievalTimeout(
+                    f"embedding service returned HTTP {exc.response.status_code}"
+                ) from exc
+            raise
+        except DBAPIError as exc:
+            if isinstance(exc.orig, psycopg.errors.QueryCanceled):
+                raise RetrievalTimeout(f"vector search timed out after {self.timeout}s") from exc
+            raise
         return [(doc_id, block_id, float(similarity)) for doc_id, block_id, similarity in rows]

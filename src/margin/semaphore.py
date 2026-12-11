@@ -198,6 +198,7 @@ class GovernedChatModel:
         *,
         stop_event: threading.Event | None = None,
         lease_lost: threading.Event | None = None,
+        check_stop: Callable[[], Any] | None = None,
         verify_lease: Callable[[], bool] | None = None,
         on_waiting: Callable[[bool], None] | None = None,
     ) -> None:
@@ -206,6 +207,7 @@ class GovernedChatModel:
         self.semaphore = semaphore
         self.stop_event = stop_event or threading.Event()
         self.lease_lost = lease_lost or threading.Event()
+        self.check_stop = check_stop
         self.verify_lease = verify_lease
         self.on_waiting = on_waiting
         self._wait_lock = threading.Lock()
@@ -239,6 +241,8 @@ class GovernedChatModel:
         )
 
     def _check_stopped(self) -> None:
+        if self.check_stop is not None:
+            self.check_stop()
         if self.lease_lost.is_set():
             raise LeaseLost
         if self.stop_event.is_set():
@@ -298,6 +302,8 @@ class GovernedChatModel:
             if self.verify_lease is not None and not self.verify_lease():
                 self.lease_lost.set()
                 self.stop_event.set()
+                if self.check_stop is not None:
+                    self.check_stop()
                 raise LeaseLost
             # 复核租约（网络查 PG）期间如果主线程恰好报错退出了，这里再看一眼，避免多发一次模型请求
             self._check_stopped()

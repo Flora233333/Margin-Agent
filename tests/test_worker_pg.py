@@ -5,6 +5,7 @@
 
 import json
 import secrets
+import socket
 import threading
 import time
 from datetime import UTC, datetime, timedelta
@@ -25,6 +26,7 @@ from margin.dispatcher import (
     wait_for_notify,
 )
 from margin.live import make_redis
+from margin.llm import OpenAICompatibleClient
 from margin.models import Attempt, Outbox, Run
 from margin.semaphore import ModelSemaphore
 from margin.worker import execute
@@ -792,3 +794,250 @@ def test_expired_worker_recovers_before_takeover_and_late_wakeup_is_skipped(
     assert detail["status"] == "completed"
     events, _ = runs.events_after(db, OWNER, run_id, 0)
     assert [e.payload["epoch"] for e in events if e.type == "attempt_started"] == [1]
+
+
+# ---- M4-3：监督者心跳（操作预算 / 20m 上限 / 60s 自杀）与 0.5s 可中断流退牌 ----
+
+
+def test_hung_main_thread_stops_lease_renewal_fires_stuck_kill_and_allows_takeover(
+    db, load, live_redis, monkeypatch
+):
+    """故障注入 #3：worker A 完成第 0 步后，主线程卡死在无响应调用里、心跳线程仍然正常 ->
+    1. 监督者检测到阶段超时，立即停掉续租（且 stopped_renewing 同步封死 verify_lease 旁路续租）；
+    2. 卡死满宽限期后触发 on_stuck_kill 自杀钩子（若在宽限期内恢复退出则绝不误杀）；
+    3. 租约过期后，worker B 从第 0 步断点接管完成第 1 步。"""
+    monkeypatch.setattr(lease, "SUPERVISOR_EVERY_SECONDS", 0.03)
+    monkeypatch.setattr(lease, "RENEW_EVERY_SECONDS", 0.05)
+    monkeypatch.setattr(lease, "LLM_BUDGET_SECONDS", 0.12)
+    monkeypatch.setattr(lease, "STUCK_GRACE_SECONDS", 0.18)
+
+    run_id = submit(db)
+    entered_hang = threading.Event()
+    unblock_hang = threading.Event()
+    kill_called = threading.Event()
+
+    def fake_stuck_kill() -> None:
+        kill_called.set()
+        unblock_hang.set()  # 测试进程里不真的调 os._exit，记录自杀触发并放行测试线程收尾
+
+    def hang_forever(_on_delta):
+        entered_hang.set()
+        unblock_hang.wait(timeout=3.0)
+        # 即使被卡死的调用恢复后抛出普通 RuntimeError，监督者既已判定 phase_timeout 停租，
+        # worker 也绝不能误调 lease.fail 清空断点，必须直接退出把 checkpoint 留给 worker-b 接管！
+        raise RuntimeError("hung call finally crashed")
+
+    llm_a = FakeLLM([call("search_docs", query="甲公司"), hang_forever])
+    t_a = threading.Thread(
+        target=execute,
+        args=(db, load, lambda _m: llm_a, live_redis, 1, "worker-a"),
+        kwargs={"on_stuck_kill": fake_stuck_kill},
+        daemon=True,
+    )
+    t_a.start()
+    assert entered_hang.wait(timeout=2.0)
+
+    # 等监督者判定阶段超时 + 宽限期满触发 on_stuck_kill
+    assert kill_called.wait(timeout=2.0)
+    t_a.join(timeout=2.0)
+    assert not t_a.is_alive()
+
+    # worker A 因 phase_timeout 主动放弃续租退出（不能把题写成 failed，留给 worker B 从断点接管！）
+    assert runs.get_run(db, OWNER, run_id)["status"] == "running"
+
+    with Session(db) as session, session.begin():
+        session.execute(
+            update(Attempt)
+            .where(Attempt.id == 1)
+            .values(lease_until=datetime.now(UTC) - timedelta(seconds=5))
+        )
+    assert lease.requeue_expired_leases(db) == ([1], [])
+
+    llm_b = FakeLLM([call("finalize", answers=["120.5"])], compose="营业收入为120.50亿元。")
+    execute(db, load, lambda _m: llm_b, live_redis, 1, "worker-b")
+
+    detail = runs.get_run(db, OWNER, run_id)
+    assert detail["status"] == "completed"
+    assert [s["step_no"] for s in detail["attempts"][0]["steps"]] == [0, 1]
+
+    # 补充核验：若阻塞调用在宽限期内恢复返回，且停租后后台 verify_lease 被拦下，绝不误触发自杀
+    held_dummy = lease.Lease(1, run_id, 2, "DeepSeek", {"question": "x"})
+    false_kills: list[bool] = []
+    keeper = lease.LeaseKeeper(
+        db,
+        held_dummy,
+        on_stuck_kill=lambda: false_kills.append(True),
+        supervisor_interval=0.02,
+        renew_interval=10.0,
+        stuck_grace_seconds=0.30,
+    )
+    with keeper:
+        with pytest.raises(lease.LeaseLost):
+            with keeper.phase("tool:compute", 0.05):
+                time.sleep(0.10)  # 触发 phase_timeout，但在 0.30s 自杀宽限期前离开该 phase
+            keeper.check_stop()
+        assert keeper.verify_lease() is False  # 停租后旁路 verify_lease 同样返回 False
+        time.sleep(0.25)  # 即使在收尾阶段再停一会儿，因原卡死阶段已退出，不会误杀
+    assert false_kills == []
+
+
+def test_replaced_worker_aborts_live_stream_and_releases_redis_slot_immediately(
+    db, load, live_redis, monkeypatch
+):
+    """故障注入 #6：worker A 正拿着唯一的 Redis 模型并发名额接收流式 SSE（吐出首块后静默思考）->
+    租约过期被 worker B 接管 -> A 的心跳发现失权后，通过 0.5s 分片轮询在 1 秒内主动断开本地 TCP 流、
+    立即归还 Redis 模型名额（不等 210s TTL），同伴可当场借走名额。"""
+    for name in (
+        "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(lease, "SUPERVISOR_EVERY_SECONDS", 0.04)
+    monkeypatch.setattr(lease, "RENEW_EVERY_SECONDS", 0.06)
+
+    prefix = f"test:stream_abort:{secrets.token_hex(4)}:"
+    sem = ModelSemaphore(live_redis, default_limit=1, prefix=prefix)
+    run_id = submit(db)
+    # 预置标题使本次执行只跑主循环流式 chat()，不让后台理解线程抢首条请求混淆测试路径
+    with Session(db) as session, session.begin():
+        session.execute(update(Run).where(Run.id == run_id).values(title="甲公司营收"))
+
+    first_chunk_sent = threading.Event()
+    stop_server = threading.Event()
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(2)
+    port = srv.getsockname()[1]
+
+    def sse_server() -> None:
+        try:
+            conn, _ = srv.accept()
+            with conn:
+                conn.settimeout(2.0)
+                buf = b""
+                while b"\r\n\r\n" not in buf:
+                    piece = conn.recv(4096)
+                    if not piece:
+                        break
+                    buf += piece
+                chunk = json.dumps(
+                    {
+                        "choices": [
+                            {
+                                "index": 0,
+                                "delta": {"reasoning": "正在思考一半…"},
+                                "finish_reason": None,
+                            }
+                        ]
+                    },
+                    ensure_ascii=False,
+                ).encode("utf-8")
+                conn.sendall(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
+                    + b"data: "
+                    + chunk
+                    + b"\n\n"
+                )
+                first_chunk_sent.set()
+                stop_server.wait(5.0)
+        finally:
+            srv.close()
+
+    srv_thread = threading.Thread(target=sse_server, daemon=True)
+    srv_thread.start()
+    real_client = OpenAICompatibleClient(
+        f"http://127.0.0.1:{port}/v1", "DeepSeek", total_timeout=60.0
+    )
+
+    t_a = threading.Thread(
+        target=execute,
+        args=(db, load, lambda _m: real_client, live_redis, 1, "worker-a"),
+        kwargs={"semaphore": sem},
+        daemon=True,
+    )
+    try:
+        t_a.start()
+        assert first_chunk_sent.wait(timeout=2.0)
+        assert live_redis.zcard(f"{prefix}DeepSeek") == 1  # 唯一模型名额正被 worker-a 拿着
+
+        # 模拟租约过期并被 worker-b 抢走（epoch=2）
+        with Session(db) as session, session.begin():
+            session.execute(
+                update(Attempt)
+                .where(Attempt.id == 1)
+                .values(lease_until=datetime.now(UTC) - timedelta(seconds=5))
+            )
+        taken = lease.claim(db, 1, "worker-b")
+        assert taken is not None and taken.epoch == 2
+
+        t0 = time.monotonic()
+        t_a.join(timeout=2.0)
+        elapsed = time.monotonic() - t0
+        assert not t_a.is_alive()
+        assert elapsed < 1.2  # 远小于 60s 读超时与 210s 令牌 TTL
+        assert live_redis.zcard(f"{prefix}DeepSeek") == 0
+
+        # 同伴立刻可以借走这张刚退回来的名额
+        peer_token = sem.try_acquire("DeepSeek")
+        assert peer_token is not None
+        sem.release("DeepSeek", peer_token)
+    finally:
+        stop_server.set()
+        real_client.close()
+        srv_thread.join(timeout=2.0)
+        live_redis.delete(f"{prefix}DeepSeek")
+
+
+def test_attempt_reaching_twenty_minute_cap_aborts_immediately_as_deadline_exceeded(
+    db, load, live_redis, monkeypatch
+):
+    """整题 20 分钟总上限：运行途中到达整题截止时刻后，监督者立刻打断静默 HTTP 流、归还 Redis 名额，
+    并由当前 worker 当场落定 failed(deadline_exceeded)，不用再干等 90 秒租约自然过期。"""
+    for name in (
+        "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(lease, "SUPERVISOR_EVERY_SECONDS", 0.04)
+    monkeypatch.setattr(lease, "ATTEMPT_DEADLINE", timedelta(seconds=0.35))
+
+    prefix = f"test:deadline_cap:{secrets.token_hex(4)}:"
+    sem = ModelSemaphore(live_redis, default_limit=1, prefix=prefix)
+    run_id = submit(db)
+    with Session(db) as session, session.begin():
+        session.execute(update(Run).where(Run.id == run_id).values(title="甲公司营收"))
+
+    request_received = threading.Event()
+    stop_server = threading.Event()
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    port = srv.getsockname()[1]
+
+    def silent_gateway() -> None:
+        try:
+            conn, _ = srv.accept()
+            with conn:
+                conn.recv(4096)
+                request_received.set()
+                stop_server.wait(5.0)
+        finally:
+            srv.close()
+
+    srv_thread = threading.Thread(target=silent_gateway, daemon=True)
+    srv_thread.start()
+    real_client = OpenAICompatibleClient(
+        f"http://127.0.0.1:{port}/v1", "DeepSeek", total_timeout=60.0
+    )
+
+    try:
+        t0 = time.monotonic()
+        execute(db, load, lambda _m: real_client, live_redis, 1, "worker-a", semaphore=sem)
+        assert request_received.is_set()  # 确认真的已进入静默流读取再被整题期限打断
+        assert time.monotonic() - t0 < 1.8
+        assert live_redis.zcard(f"{prefix}DeepSeek") == 0
+        detail = runs.get_run(db, OWNER, run_id)
+        assert (detail["status"], detail["attempts"][0]["error"]) == ("failed", "deadline_exceeded")
+    finally:
+        stop_server.set()
+        real_client.close()
+        srv_thread.join(timeout=2.0)
+        live_redis.delete(f"{prefix}DeepSeek")

@@ -30,8 +30,8 @@ from sqlalchemy.exc import OperationalError
 
 from .citations import CitationNumbers
 from .harness import Step
-from .lease import LeaseLost
-from .llm import ChatModel, describe_error
+from .lease import AttemptDeadlineExceeded, LeaseLost
+from .llm import ChatModel, LLMCallAborted, describe_error
 from .semaphore import SlotWaitCancelled
 
 log = logging.getLogger(__name__)
@@ -176,7 +176,14 @@ def compose(llm: ChatModel, question: str, final: dict[str, Any], steps: list[St
 
     try:
         response = llm.complete(messages, MAX_TOKENS, on_delta=forward)
-    except (LeaseLost, SlotWaitCancelled, redis.RedisError, OperationalError):
+    except (
+        LeaseLost,
+        AttemptDeadlineExceeded,
+        LLMCallAborted,
+        SlotWaitCancelled,
+        redis.RedisError,
+        OperationalError,
+    ):
         # 租约已丢或治理 Redis / PG 复核故障必须直达 worker，不能伪装成“没写成回答”把任务标为成功
         raise
     except Exception as exc:  # 外部模型报错或超时：退回短答案，不影响这道题

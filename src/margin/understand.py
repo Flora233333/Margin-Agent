@@ -25,8 +25,8 @@ import redis
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import OperationalError
 
-from .lease import LeaseLost
-from .llm import ChatModel
+from .lease import AttemptDeadlineExceeded, LeaseLost
+from .llm import ChatModel, LLMCallAborted
 from .semaphore import SlotWaitCancelled
 
 log = logging.getLogger(__name__)
@@ -52,7 +52,14 @@ def understand(llm: ChatModel, question: str) -> Understanding:
         # 模型偶尔会把 JSON 包在 ```json 代码块里，只取第一个 { 到最后一个 } 之间
         match = re.search(r"\{.*\}", reply, re.DOTALL)
         return Understanding.model_validate_json(match.group(0) if match else reply)
-    except (LeaseLost, SlotWaitCancelled, redis.RedisError, OperationalError):
+    except (
+        LeaseLost,
+        AttemptDeadlineExceeded,
+        LLMCallAborted,
+        SlotWaitCancelled,
+        redis.RedisError,
+        OperationalError,
+    ):
         # 租约已丢、取消排队、或治理 Redis / PG 复核故障：交给 worker 收口，不当成模型报错吞掉
         raise
     except Exception as exc:  # 外部模型报错、超时或 JSON 格式不对：退回默认值，不影响答题

@@ -18,8 +18,11 @@
 from __future__ import annotations
 
 import logging
+import os
 import threading
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
@@ -39,14 +42,30 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 LEASE = timedelta(seconds=90)  # 租约长度：超过 90 秒没续租就算失联，允许别的 worker 接管
-RENEW_EVERY_SECONDS = 15  # 续租间隔：90 秒内有 6 次机会，偶尔一两次抖动不会丢租约
+SUPERVISOR_EVERY_SECONDS = 5.0  # 监督者每 5 秒醒一次，检查阶段超时与整题 20 分钟总上限
+RENEW_EVERY_SECONDS = 15.0  # 续租间隔：90 秒内有 6 次机会，偶尔一两次抖动不会丢租约
+STUCK_GRACE_SECONDS = 60.0  # 举起停止标志后主线程若卡在同一阶段满 60 秒未退出，直接终结子进程
+
+# 主线程各阶段操作预算（监督者硬兜底线；排队等 Redis 并发名额不计入单次 LLM 阶段预算）：
+LOAD_BUDGET_SECONDS = 300.0  # 加载语料与检索索引（冷启动重建 BM25 约 100 秒）
+SEARCH_BUDGET_SECONDS = 35.0  # 检索工具（在 DenseSearcher 30 秒软超时之上兜住彻底挂死的调用）
+TOOL_BUDGET_SECONDS = 60.0  # 其余单个工具调用硬上限
+LLM_BUDGET_SECONDS = 195.0  # 拿到并发名额后的单次 HTTP 调用硬兜底（客户端 180 秒之上留 15 秒余量）
+FINISH_BUDGET_SECONDS = 30.0  # 收尾等待理解线程 / 写完成结果
+
 MAX_TAKEOVERS = 3  # 同一 attempt 最多允许被接管 3 次（加上首次共 4 代：epoch 1..4）
 MAX_LEASE_EPOCH = 1 + MAX_TAKEOVERS
 ATTEMPT_DEADLINE = timedelta(minutes=20)  # 单次 attempt 从首次 started_at 起算的总墙钟上限
 
 
 class LeaseLost(Exception):
-    """执行权已经不是自己的了（被新 worker 接管、巡检终止或取消）。收到它就停止，不再写任何东西。"""
+    """执行权已不是自己的了（被接管、阶段卡死停租或取消）。收到它就停止，不再写任何东西。"""
+
+
+class AttemptDeadlineExceeded(Exception):
+    """单次 attempt 总耗时超过 20 分钟上限：持租 worker 主动收口为 failed(deadline_exceeded)。"""
+
+    error_code = "deadline_exceeded"
 
 
 @dataclass
@@ -442,11 +461,16 @@ def requeue_expired_leases(engine: Engine) -> tuple[list[int], list[int]]:
 
 
 class LeaseKeeper:
-    """续租线程：执行期间每 15 秒续一次租。用法：with LeaseKeeper(engine, lease): 执行……
+    """心跳兼监督者线程（PLAN §5.2，review/03 §3）：每 5 秒检查一次，每 15 秒续一次 90 秒租约。
 
-    为什么要单独的线程：主线程一次模型调用可能要两三分钟（实测单轮最长 120 秒），
-    只靠“每提交一步顺带续租”，慢的那一轮里 90 秒的租约就过期了。
-    M4-3 在这里继续加上阶段操作预算、整题 20 分钟检查和 60 秒卡死自杀（监督者）。
+    承担三件事：
+        1. 续租与失权检测：每 15 秒调 renew()；一旦返回 False（被别的 worker 接管或用户点停止），
+           立即举起停止标志唤醒排队线程和 0.5 秒流读取；
+        2. 阶段预算与整题 20 分钟总上限：主线程进入 load / llm / 工具 / finish 时登记截止时刻；
+           单阶段超预算则停租让其他 worker 从断点接管，整题满 20 分钟则通知主线程判超时失败；
+        3. 60 秒卡死自杀：举旗后若主线程卡在同一阻塞阶段满 60 秒仍未退出，调 on_stuck_kill
+           （默认 os._exit(1)）直接结束当前子进程，由 Celery 自动补起新进程。
+    只跟踪主线程登记的 phase，后台理解线程不覆盖主线程阶段，且停租后堵住 verify_lease 旁路续租。
     """
 
     def __init__(
@@ -455,34 +479,181 @@ class LeaseKeeper:
         lease: Lease,
         *,
         on_lost: Callable[[], None] | None = None,
+        on_stuck_kill: Callable[[], None] | None = None,
+        supervisor_interval: float | None = None,
+        renew_interval: float | None = None,
+        stuck_grace_seconds: float | None = None,
     ) -> None:
         self.engine = engine
         self.lease = lease
-        self.lost = threading.Event()  # 一旦发现租约已被取代就置位，主线程与排队线程立即撤退
+        self.main_thread = threading.current_thread()
+        self.lost = threading.Event()  # 供信号量等牌与收尾识别“本次执行已进入中止态”
+        self.stopped_renewing = threading.Event()  # 一旦置位，后台 verify_lease 也立即返回 False
+        self.stop_reason: str | None = None  # "lease_lost" | "phase_timeout" | "deadline_exceeded"
         self._on_lost = on_lost
+        self._on_stuck_kill: Callable[[], None] = on_stuck_kill or (lambda: os._exit(1))
+        self._supervisor_interval = (
+            SUPERVISOR_EVERY_SECONDS if supervisor_interval is None else supervisor_interval
+        )
+        self._renew_interval = RENEW_EVERY_SECONDS if renew_interval is None else renew_interval
+        self._stuck_grace = (
+            STUCK_GRACE_SECONDS if stuck_grace_seconds is None else stuck_grace_seconds
+        )
+        self._attempt_deadline = time.monotonic() + max(0.0, lease.remaining_seconds)
+        self._lock = threading.Lock()
+        self._phase_name: str | None = None
+        self._phase_deadline: float | None = None
+        self._phase_seq = 0
+        self._flagged_at: float | None = None
+        self._flagged_phase_seq: int | None = None
         self._stop = threading.Event()
-        # daemon：主线程退出时不用等它
         self._thread = threading.Thread(target=self._run, daemon=True)
 
+    @contextmanager
+    def phase(
+        self, name: str, budget_seconds: float, *, allow_after_stop: bool = False
+    ) -> Iterator[None]:
+        """登记主线程当前执行阶段与预算秒数；非主线程（如后台理解题目）调用时不做任何覆盖。"""
+        if threading.current_thread() is not self.main_thread:
+            yield
+            return
+        if not allow_after_stop:
+            self.check_stop()
+        with self._lock:
+            self._phase_seq += 1
+            seq = self._phase_seq
+            self._phase_name = name
+            self._phase_deadline = time.monotonic() + budget_seconds
+        try:
+            yield
+        finally:
+            with self._lock:
+                if self._phase_seq == seq:
+                    self._phase_name = None
+                    self._phase_deadline = None
+                    # 主线程已走完/跳出被举旗的那一阶段，不再算作“冻死在原调用里”，避免收尾时被误杀
+                    self._flagged_phase_seq = None
+
+    @contextmanager
+    def suspend_phase(self) -> Iterator[None]:
+        """主线程在 finalize 等待后台理解（可能正在排队等并发名额）时，暂停当前工具的 60s 计时。"""
+        if threading.current_thread() is not self.main_thread:
+            yield
+            return
+        with self._lock:
+            saved_name = self._phase_name
+            saved_remaining = (
+                max(0.0, self._phase_deadline - time.monotonic())
+                if self._phase_deadline is not None
+                else None
+            )
+            self._phase_name = None
+            self._phase_deadline = None
+        try:
+            yield
+        finally:
+            if saved_name is not None and saved_remaining is not None:
+                with self._lock:
+                    self._phase_seq += 1
+                    self._phase_name = saved_name
+                    self._phase_deadline = time.monotonic() + saved_remaining
+
+    def verify_lease(self) -> bool:
+        """供 GovernedChatModel 借到名额后复核租约：监督者一旦停租就返回 False，禁后台旁路续命。"""
+        if self.stopped_renewing.is_set():
+            return False
+        ok = renew(self.engine, self.lease)
+        if not ok:
+            self._trigger_stop("lease_lost")
+        return ok
+
     def check_stop(self) -> bool:
-        """供主循环 should_stop 调用：一旦心跳发现已被接管，立刻抛 LeaseLost 退出。"""
-        if self.lost.is_set():
-            raise LeaseLost
-        return False
+        """主循环、流读取与信号量共用的停止检查：超 20 分钟抛超限异常，其余停止抛 LeaseLost。"""
+        reason = self.stop_reason
+        if reason is None:
+            return False
+        if reason == "deadline_exceeded":
+            raise AttemptDeadlineExceeded
+        raise LeaseLost
+
+    def _trigger_stop(self, reason: str, *, expected_seq: int | None = None) -> bool:
+        notify = False
+        with self._lock:
+            if self.stop_reason is None:
+                if expected_seq is not None and (
+                    self._phase_name is None or self._phase_seq != expected_seq
+                ):
+                    return False  # 主线程刚刚已经离开那个超时阶段，不拿旧快照误判新阶段
+                self.stop_reason = reason
+                self._flagged_at = time.monotonic()
+                self._flagged_phase_seq = self._phase_seq if self._phase_name is not None else None
+                self.stopped_renewing.set()
+                self.lost.set()
+                notify = True
+        if notify:
+            if self._on_lost is not None:
+                self._on_lost()
+            log.warning(
+                "attempt %s 监督者触发停止（原因=%s），停止续租", self.lease.attempt_id, reason
+            )
+        return notify
 
     def _run(self) -> None:
-        # Event.wait(15) 等价于“睡 15 秒”，但 stop 被设置时会立刻醒来
-        while not self._stop.wait(RENEW_EVERY_SECONDS):
-            try:
-                if not renew(self.engine, self.lease):
-                    self.lost.set()
-                    if self._on_lost is not None:
-                        self._on_lost()
-                    log.warning("attempt %s 的租约已失效，停止续租", self.lease.attempt_id)
+        next_renew = time.monotonic() + self._renew_interval
+        while not self._stop.wait(self._supervisor_interval):
+            now = time.monotonic()
+            if self.stop_reason is None:
+                if now >= self._attempt_deadline:
+                    self._trigger_stop("deadline_exceeded")
+                    continue
+                timed_out_phase: tuple[str, int] | None = None
+                with self._lock:
+                    if (
+                        self._phase_name is not None
+                        and self._phase_deadline is not None
+                        and now >= self._phase_deadline
+                    ):
+                        timed_out_phase = (self._phase_name, self._phase_seq)
+                if timed_out_phase is not None:
+                    phase_name, phase_seq = timed_out_phase
+                    if self._trigger_stop("phase_timeout", expected_seq=phase_seq):
+                        log.error(
+                            "attempt %s 主线程阶段 %s 超过操作预算，停止续租等待接管",
+                            self.lease.attempt_id,
+                            phase_name,
+                        )
+                    continue
+                if now >= next_renew:
+                    next_renew = now + self._renew_interval
+                    try:
+                        if not renew(self.engine, self.lease):
+                            self._trigger_stop("lease_lost")
+                    except OperationalError:
+                        # 数据库短暂抖动（例如重启）：下一轮再试，90 秒租约内有多次机会
+                        log.exception("attempt %s 续租失败，稍后重试", self.lease.attempt_id)
+            else:
+                should_kill = False
+                stuck_phase: str | None = None
+                with self._lock:
+                    if (
+                        not self._stop.is_set()
+                        and self._flagged_at is not None
+                        and self._flagged_phase_seq is not None
+                        and self._phase_name is not None
+                        and self._phase_seq == self._flagged_phase_seq
+                        and now - self._flagged_at >= self._stuck_grace
+                    ):
+                        stuck_phase = self._phase_name
+                        should_kill = True
+                if should_kill and stuck_phase is not None:
+                    log.critical(
+                        "attempt %s 主线程卡在阶段 %s 超 %.1fs 未响应停止信号，强制终结当前子进程",
+                        self.lease.attempt_id,
+                        stuck_phase,
+                        self._stuck_grace,
+                    )
+                    self._on_stuck_kill()
                     return
-            except OperationalError:
-                # 数据库暂时连不上（例如重启）：下一轮再试，90 秒的租约够等几次
-                log.exception("attempt %s 续租失败，稍后重试", self.lease.attempt_id)
 
     def __enter__(self) -> LeaseKeeper:
         self._thread.start()

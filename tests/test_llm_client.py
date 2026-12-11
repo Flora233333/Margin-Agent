@@ -14,7 +14,7 @@ import pytest
 
 from margin import worker
 from margin.assembly import build_llm
-from margin.llm import LLMTimeout, OpenAICompatibleClient
+from margin.llm import LLMCallAborted, LLMTimeout, OpenAICompatibleClient, call_abort
 from margin.llm import client as llm_client
 from margin.settings import Settings
 
@@ -343,3 +343,55 @@ def test_proxy_mounts_also_receive_deadline_backend(monkeypatch):
                    for t in transports)
     finally:
         client.close()
+
+
+@pytest.mark.parametrize("send_headers", [False, True], ids=["静默等响应头", "200后静默等首字"])
+def test_call_abort_interrupts_silent_gateway_within_half_second(monkeypatch, send_headers):
+    """网关一字不吐（无论卡在等响应头还是 200 后静默深度思考）：
+    外部中止标志置位后，_DeadlineStream 在 0.5 秒时间片内由本线程跳出并关连接，不等 60 秒读超时。"""
+    _clear_proxies(monkeypatch)
+    stop_server = threading.Event()
+    abort_flag = threading.Event()
+    entered = threading.Event()
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    port = listener.getsockname()[1]
+
+    def serve() -> None:
+        try:
+            conn, _ = listener.accept()
+            with conn:
+                _drain_http_headers(conn)
+                if send_headers:
+                    conn.sendall(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n"
+                    )
+                entered.set()
+                stop_server.wait(3.0)
+        finally:
+            listener.close()
+
+    srv = threading.Thread(target=serve, daemon=True)
+    srv.start()
+    client = OpenAICompatibleClient(
+        f"http://127.0.0.1:{port}/v1", "DeepSeek", total_timeout=30.0
+    )
+
+    def trigger_abort() -> None:
+        assert entered.wait(2.0)
+        time.sleep(0.08)
+        abort_flag.set()
+
+    aborter = threading.Thread(target=trigger_abort, daemon=True)
+    aborter.start()
+    t0 = time.monotonic()
+    try:
+        with call_abort(abort_flag.is_set), pytest.raises(LLMCallAborted):
+            client.chat(MESSAGES, TOOLS, 128, "auto", on_delta=lambda *_: None)
+        assert time.monotonic() - t0 < 1.2
+    finally:
+        stop_server.set()
+        client.close()
+        aborter.join(timeout=2.0)
+        srv.join(timeout=2.0)
