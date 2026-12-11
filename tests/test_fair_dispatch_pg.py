@@ -220,3 +220,97 @@ def test_slow_task_user_rotates_fairly_and_publish_does_not_lock_users_row(db):
     release_second.set()
     disp2.join(timeout=3.0)
     assert not disp2.is_alive()
+
+
+def test_expired_running_slot_frees_immediately_without_deadlock_or_fourth_run_leapfrog(db):
+    """满槽崩溃接管不死锁 + 单人第 4 道不越位（M4-2）：
+    1. 全局仅 1 个槽位（capacity=1）：worker 崩溃导致租约过期后，已过期的 running 不再占槽，
+       巡检补投后 dispatch_once 立刻能把接管消息发出去，绝不卡死在 free_slots=0；
+    2. 单用户交 4 道题、全局 4 个槽位：前 3 道里第 3 道过期等接管期间，第 4 道仍排第 4 名不越位；
+       若巡检刚置回 pending、原 worker 按规则 3a 恢复续租，dispatch_once 不多发且安静休眠。"""
+    (alice,) = create_users(db, "alice")
+    submit(db, alice, "solo_1")
+
+    published: list[int] = []
+    assert dispatch_once(db, published.append, capacity=1) == 1
+    held_1 = lease.claim(db, 1, "worker-1")
+    assert held_1 is not None
+    assert seconds_until_due(db, capacity=1) == TICK_SECONDS
+
+    # 唯一槽位上的 worker 崩溃、租约过期：空位立即恢复为 1，接管唤醒顺利派出
+    with db.begin() as conn:
+        conn.execute(
+            text("UPDATE attempts SET lease_until = now() - interval '10 seconds' WHERE id = 1")
+        )
+    assert lease.requeue_expired_leases(db) == ([1], [])
+    assert dispatch_once(db, published.append, capacity=1) == 1
+    assert published == [1, 1]
+    # 接管消息已在途（outbox=sent），在新 worker 认领前占住这 1 个空位，不会超发第 2 条
+    assert dispatch_once(db, published.append, capacity=1) == 0
+
+    held_1_b = lease.claim(db, 1, "worker-2")
+    assert held_1_b is not None and held_1_b.epoch == 2
+    lease.finish(db, held_1_b, {"name": "finalize", "submitted": ["120.50"]}, None)
+
+    # 接着交 4 道（attempt 2..5），全局 capacity=4：先派 2, 3, 4
+    for i in range(2, 6):
+        submit(db, alice, f"batch_{i}")
+    published.clear()
+    assert dispatch_once(db, published.append, capacity=4) == 3
+    assert published == [2, 3, 4]
+    assert lease.claim(db, 2, "w1") is not None
+    assert lease.claim(db, 3, "w2") is not None
+    held_4 = lease.claim(db, 4, "w3")
+    assert held_4 is not None
+
+    # attempt 4 过期并被置回 pending（全局 2 个空位：第 4 个空位 + attempt 4 腾出的死槽）：
+    # dispatch_once 只能发出 attempt 4 的接管唤醒，第 4 道（attempt 5）绝不趁机越位发出！
+    with db.begin() as conn:
+        conn.execute(
+            text("UPDATE attempts SET lease_until = now() - interval '10 seconds' WHERE id = 4")
+        )
+    assert lease.requeue_expired_leases(db) == ([4], [])
+    assert dispatch_once(db, published.append, capacity=4) == 1
+    assert published == [2, 3, 4, 4]
+
+    # 再测规则 3a：attempt 3 过期置回 pending，但在派发前原 worker 恢复续租 -> 不多发
+    with db.begin() as conn:
+        conn.execute(
+            text("UPDATE attempts SET lease_until = now() - interval '10 seconds' WHERE id = 3")
+        )
+    assert lease.requeue_expired_leases(db) == ([3], [])
+    with db.begin() as conn:
+        conn.execute(
+            text("UPDATE attempts SET lease_until = now() + interval '90 seconds' WHERE id = 3")
+        )
+    assert dispatch_once(db, published.append, capacity=4) == 0
+    assert seconds_until_due(db, capacity=4) == TICK_SECONDS
+
+
+def test_slow_broker_confirm_on_second_message_does_not_block_worker_claiming_first(db):
+    """同批派发多条消息时，第 1 条确认后立刻提交释放 Outbox 行锁：
+    即使第 2 条卡在 RabbitMQ 慢确认上，收到第 1 条的 worker 调 lease.claim 也能毫秒级成功。"""
+    alice, bob = create_users(db, "alice", "bob")
+    submit(db, alice, "a_fast")  # attempt 1
+    submit(db, bob, "b_stalled")  # attempt 2
+
+    second_entered = threading.Event()
+    release_second = threading.Event()
+
+    def stall_on_second(attempt_id: int) -> None:
+        if attempt_id == 2:
+            second_entered.set()
+            assert release_second.wait(timeout=3.0)
+
+    disp = threading.Thread(target=dispatch_once, args=(db, stall_on_second, 2), daemon=True)
+    disp.start()
+    assert second_entered.wait(timeout=2.0)
+
+    t0 = time.monotonic()
+    claimed_first = lease.claim(db, 1, "worker-fast")
+    assert claimed_first is not None and claimed_first.epoch == 1
+    assert time.monotonic() - t0 < 0.5
+
+    release_second.set()
+    disp.join(timeout=2.0)
+    assert not disp.is_alive()

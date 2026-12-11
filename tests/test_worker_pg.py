@@ -11,11 +11,11 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
-from fakes import FakeLLM, call
+from fakes import FakeLLM, call, say
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from margin import lease, live, runs
+from margin import compose, lease, live, runs
 from margin import semaphore as semaphore_mod
 from margin.dispatcher import (
     TICK_SECONDS,
@@ -581,16 +581,17 @@ def test_lost_lease_while_waiting_for_slot_aborts_before_calling_llm(
             time.sleep(0.02)
         time.sleep(0.06)
 
-        # 模拟失联超时：把租约拨到过去并由巡检判过期（epoch + 1）
+        # 模拟失联超时并被 worker-b 抢先接管（epoch 升至 2）
         with Session(db) as session, session.begin():
             session.execute(
                 update(Attempt)
                 .where(Attempt.id == 1)
                 .values(lease_until=datetime.now(UTC) - timedelta(seconds=5))
             )
-        assert lease.expire_leases(db) == [1]
+        replaced = lease.claim(db, 1, "worker-b")
+        assert replaced is not None and replaced.epoch == 2
 
-        # 释放名额：worker 抢到名额后 verify_lease 发现租约已丢，立刻归还名额且一次模型都不调
+        # 释放名额：旧 worker-a 抢到名额后 verify_lease 发现租约已丢，立刻归还名额且一次模型都不调
         sem.release("DeepSeek", blocker)
         t.join(timeout=3.0)
         assert not t.is_alive()
@@ -599,7 +600,7 @@ def test_lost_lease_while_waiting_for_slot_aborts_before_calling_llm(
         assert llm.completions == []
         assert live_redis.zcard(f"{prefix}DeepSeek") == 0
         detail = runs.get_run(db, OWNER, run_id)
-        assert (detail["status"], detail["attempts"][0]["error"]) == ("failed", "lease_expired")
+        assert detail["status"] == "running"
     finally:
         live_redis.delete(f"{prefix}DeepSeek")
 
@@ -616,3 +617,178 @@ def test_semaphore_redis_down_fails_attempt_without_calling_llm(db, load, live_r
     assert llm.completions == []
     detail = runs.get_run(db, OWNER, run_id)
     assert detail["status"] == "failed"
+
+
+# ---- M4-2：崩溃断点接管、compose 阶段接管与规则 3a 恢复 ----
+
+
+def test_worker_killed_after_step_3_is_taken_over_with_continuous_steps_and_citations(
+    db, load, live_redis
+):
+    """故障注入 #1：worker A 跑完前 3 步（含第 1 处 cite）后崩溃失联 ->
+    巡检补投 + dispatcher 派发 -> worker B 以 epoch=2 从 PG checkpoint 接管第 4 步续跑：
+    step_no 连续不重跑、重复引用不重编号、新引用编为 [2]、compose 拿到接管前后全部证据，
+    完成后 attempts.checkpoint 清空为 SQL NULL。"""
+    run_id = submit(db, require_citation=True)
+    published: list[int] = []
+    assert dispatch_once(db, published.append, CAPACITY) == 1
+
+    class SimulatedKill(BaseException):
+        """继承 BaseException 模拟 SIGKILL 强杀子进程（不走普通 Exception -> fail 分支）。"""
+
+    llm_a = FakeLLM([
+        call("search_docs", reasoning="找甲公司年报", query="甲公司 2023 营业收入"),  # step 0
+        call("read_section", doc_id="jia_2023", block_id="jia_2023_b0001"),  # step 1
+        call(
+            "cite",
+            doc_id="jia_2023",
+            block_id="jia_2023_b0001",
+            quote="甲公司实现营业收入120.5亿元",
+        ),  # step 2：citation_no = 1
+        lambda _on_delta: (_ for _ in ()).throw(SimulatedKill()),  # 第 3 步调模型时进程被杀
+    ])
+    with pytest.raises(SimulatedKill):
+        execute(db, load, lambda _m: llm_a, live_redis, 1, "worker-a")
+
+    # 模拟 90 秒租约到期，巡检把 outbox 置回 pending，dispatcher 重新派单给 worker-b
+    with Session(db) as session, session.begin():
+        session.execute(
+            update(Attempt)
+            .where(Attempt.id == 1)
+            .values(lease_until=datetime.now(UTC) - timedelta(seconds=5))
+        )
+    assert lease.requeue_expired_leases(db) == ([1], [])
+    assert dispatch_once(db, published.append, CAPACITY) == 1
+    assert published == [1, 1]
+
+    llm_b = FakeLLM(
+        [
+            call("write_note", note="营业收入120.5亿，继续核对增速"),  # step 3（压缩上下文）
+            call(
+                "cite",
+                doc_id="jia_2023",
+                block_id="jia_2023_b0001",
+                quote="甲公司实现营业收入120.5亿元",
+            ),  # step 4：与接管前同一处原文，citation_no 应为 None
+            call(
+                "cite",
+                doc_id="jia_2023",
+                block_id="jia_2023_b0001",
+                quote="同比增长12.4%",
+            ),  # step 5：新引用，citation_no 应顺延为 2
+            call("finalize", answers=["120.5"]),  # step 6
+        ],
+        compose="甲公司2023年营业收入为120.50亿元[1]，同比增长12.4%[2]。",
+    )
+    execute(db, load, lambda _m: llm_b, live_redis, 1, "worker-b")
+
+    detail = runs.get_run(db, OWNER, run_id)
+    attempt = detail["attempts"][0]
+    assert (detail["status"], attempt["status"]) == ("completed", "completed")
+    assert [s["step_no"] for s in attempt["steps"]] == [0, 1, 2, 3, 4, 5, 6]
+    assert attempt["final"]["written"]["citations"] == [1, 2]
+    assert "[1]" in llm_b.last_input and "[2]" in llm_b.last_input
+
+    events, _ = runs.events_after(db, OWNER, run_id, 0)
+    started_epochs = [e.payload["epoch"] for e in events if e.type == "attempt_started"]
+    step_cites = [
+        (e.payload["step_no"], e.payload["citation_no"]) for e in events if e.type == "step"
+    ]
+    assert started_epochs == [1, 2]
+    assert step_cites == [(0, None), (1, None), (2, 1), (3, None), (4, None), (5, 2), (6, None)]
+
+    with Session(db) as session:
+        row = session.get(Attempt, 1)
+        assert row is not None and row.checkpoint is None
+
+
+def test_worker_killed_during_compose_resumes_directly_into_compose_with_gap_safe_turn(
+    db, load, live_redis
+):
+    """含协议修复空洞（step_no 为 1、2）且在 finalize 落库后、compose 写回答中途被强杀：
+    接管 worker B 零次调用主循环 chat()，直接写回答，且回答片段 turn 取 last_step_no + 1 = 3。"""
+    run_id = submit(db, answer_format=None)
+
+    class KillInCompose(BaseException):
+        pass
+
+    class CrashOnComposeLLM(FakeLLM):
+        def complete(self, messages, max_tokens, on_delta=None):
+            if messages[0]["content"] == compose.PROMPT:
+                raise KillInCompose
+            return super().complete(messages, max_tokens, on_delta=on_delta)
+
+    llm_a = CrashOnComposeLLM(
+        [
+            say("先空想一轮触发协议修复"),  # turn 0 不落 step
+            call("search_docs", query="甲公司"),  # step_no = 1
+            call("finalize", answers=["120.5"]),  # step_no = 2
+        ],
+        understand=UNDERSTOOD,
+    )
+    with pytest.raises(KillInCompose):
+        execute(db, load, lambda _m: llm_a, live_redis, 1, "worker-a")
+
+    with Session(db) as session, session.begin():
+        session.execute(
+            update(Attempt)
+            .where(Attempt.id == 1)
+            .values(lease_until=datetime.now(UTC) - timedelta(seconds=5))
+        )
+    assert lease.requeue_expired_leases(db) == ([1], [])
+
+    pubsub = live_redis.pubsub()
+    pubsub.subscribe(live.channel(run_id))
+    pubsub.get_message(timeout=1)
+
+    llm_b = FakeLLM([], compose="营业收入为120.50亿元。")
+    execute(db, load, lambda _m: llm_b, live_redis, 1, "worker-b")
+
+    deltas = []
+    while msg := pubsub.get_message(timeout=0.5):
+        deltas.append(json.loads(msg["data"]))
+    pubsub.close()
+
+    assert llm_b.requests == []  # 主循环零次调模型
+    assert llm_b.completions == ["compose"]
+    assert [(d["epoch"], d["turn"], d["kind"]) for d in deltas] == [(2, 3, "answer")]
+    assert runs.get_run(db, OWNER, run_id)["status"] == "completed"
+
+
+def test_expired_worker_recovers_before_takeover_and_late_wakeup_is_skipped(
+    db, load, live_redis
+):
+    """故障注入 #5（规则 3a）：worker A 卡顿超 90 秒致租约过期，巡检已补投且 dispatcher 已发消息；
+    但在 worker B 真正领取前 A 恢复并完成任务，随后收到迟到消息的 worker B 直接跳过、零模型调用。"""
+    run_id = submit(db)
+    published: list[int] = []
+    assert dispatch_once(db, published.append, CAPACITY) == 1
+
+    def pause_past_lease(_on_delta):
+        # 模拟这一轮模型思考期间租约过期，且后台巡检与 dispatcher 已把接管消息发进队列
+        with Session(db) as session, session.begin():
+            session.execute(
+                update(Attempt)
+                .where(Attempt.id == 1)
+                .values(lease_until=datetime.now(UTC) - timedelta(seconds=10))
+            )
+        assert lease.requeue_expired_leases(db) == ([1], [])
+        assert dispatch_once(db, published.append, CAPACITY) == 1
+        return call("finalize", answers=["120.5"])
+
+    llm_a = FakeLLM(
+        [call("search_docs", query="甲公司"), pause_past_lease],
+        compose="营业收入为120.50亿元。",
+    )
+    execute(db, load, lambda _m: llm_a, live_redis, 1, "worker-a")
+    assert published == [1, 1]
+
+    # 迟到的接管消息到达 worker-b：此时 attempt 已由 worker-a 以 epoch=1 完成，worker-b 直接跳过
+    llm_b = FakeLLM([call("search_docs", query="绝不该执行")])
+    execute(db, load, lambda _m: llm_b, live_redis, 1, "worker-b")
+    assert llm_b.requests == []
+
+    detail = runs.get_run(db, OWNER, run_id)
+    assert detail["status"] == "completed"
+    events, _ = runs.events_after(db, OWNER, run_id, 0)
+    assert [e.payload["epoch"] for e in events if e.type == "attempt_started"] == [1]

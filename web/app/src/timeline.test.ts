@@ -61,11 +61,32 @@ describe('实时片段', () => {
     expect(t.attempts.every((a) => a.live === null)).toBe(true)
   })
 
-  test('同一次执行被接管（epoch 变了），旧 worker 的片段不显示', () => {
-    // M4：租约过期后别的 worker 接管同一个 attempt，epoch 从 1 变成 2
-    const t = play([queued(1, 7), started(2, 7, 1), started(3, 7, 2), delta(7, 1, 0, '旧 worker')])
+  test('同一次执行被接管（epoch 变了），保留已完成步骤并清掉旧 worker 的半截思考、排队状态与半截回答', () => {
+    // M4-2：租约过期后别的 worker 接管同一个 attempt，epoch 从 1 变成 2；
+    // 包括旧 worker 崩溃在 compose 回答写到一半的场景，接管后新回答不和旧半截拼接
+    const halfAnswer: StreamEvent = {
+      type: 'delta',
+      data: { attempt_id: 7, epoch: 1, turn: 1, kind: 'answer', text: '旧半截回答' },
+    }
+    const waiting: StreamEvent = {
+      type: 'delta',
+      data: { attempt_id: 7, epoch: 1, turn: 1, kind: 'waiting', text: '1' },
+    }
+    const t = play([
+      queued(1, 7),
+      started(2, 7, 1),
+      step(3, 7, 0, '第 0 步完整思考'),
+      delta(7, 1, 1, '旧半截思考'),
+      halfAnswer,
+      waiting,
+      started(4, 7, 2),
+      delta(7, 1, 1, '旧 worker 迟到片段'),
+    ])
+    expect(t.attempts[0].steps.map((s) => s.step_no)).toEqual([0])
     expect(t.attempts[0].live).toBeNull()
-    expect(play([delta(7, 2, 0, '新 worker')], t).attempts[0].live?.reasoning).toBe('新 worker')
+    expect(t.attempts[0].waiting).toBe(false)
+    expect(t.attempts[0].answer).toBe('')
+    expect(play([delta(7, 2, 1, '新 worker 续跑')], t).attempts[0].live?.reasoning).toBe('新 worker 续跑')
   })
 
   test('单轮超时原地重做（retry 0 -> 1）时丢弃旧半截思考，断线重连或迟到旧片段也不拼接', () => {

@@ -3,13 +3,18 @@
 默认不跑；运行：conda run -n margin pytest -m integration
 """
 
+import threading
+import time
+
 import pytest
 from sqlalchemy import func, select, text, update
+from sqlalchemy.orm import Session
 
 from margin import lease, runs
 from margin.harness import Step
 from margin.models import Attempt, Event, Outbox, Run
 from margin.models import Step as StepRow
+from margin.understand import Understanding
 
 pytestmark = pytest.mark.integration
 
@@ -26,8 +31,16 @@ def count(db, model) -> int:
 
 
 def make_step(turn=0) -> Step:
-    return Step(turn, "先检索", "search_docs", '{"query": "甲公司"}', {"ok": True, "data": {}},
-                1.5, {"prompt_tokens": 900, "completion_tokens": 40})
+    return Step(
+        turn,
+        "先检索",
+        "search_docs",
+        '{"query": "甲公司"}',
+        {"ok": True, "data": {}},
+        1.5,
+        {"prompt_tokens": 900, "completion_tokens": 40},
+        {"messages": [], "episode_state": {}, "loop_counters": {"next_turn": turn + 1}},
+    )
 
 
 def test_same_idempotency_key_creates_only_one_run(db):
@@ -73,25 +86,125 @@ def test_step_from_replaced_worker_is_rejected_and_not_written(db):
     assert count(db, Event) == events_before
 
 
-def test_expired_lease_fails_attempt_and_fences_the_old_worker(db):
-    """worker 死了或卡住、不再续租：巡检把它判为失败；它就算醒来，写步骤、写结果都被拒绝。
-    租约没过期的执行不受影响。"""
+def test_fenced_old_worker_cannot_commit_step_understanding_finish_or_fail(db):
+    """故障注入 #2：worker A 租约过期并被 worker B 接管（epoch 1 -> 2）后，
+    旧 worker A 无论调 commit_step、save_understanding、finish 还是 fail 全部抛 LeaseLost 回滚，
+    库里零脏步骤、零脏事件，且不篡改 B 正在运行的任务状态；租约未过期的同伴不受影响。"""
     submit(db, key="dead")
     submit(db, key="alive")
-    dead = lease.claim(db, 1, "worker-a")
-    alive = lease.claim(db, 2, "worker-b")
-    with db.begin() as conn:  # 模拟 worker-a 已经 2 分钟没续租
-        conn.execute(text("UPDATE attempts SET lease_until = now() - interval '2 minutes'"
-                          " WHERE id = 1"))
+    old_a = lease.claim(db, 1, "worker-a")
+    alive = lease.claim(db, 2, "worker-c")
+    assert old_a is not None and alive is not None
 
-    assert lease.expire_leases(db) == [1]
+    with db.begin() as conn:
+        conn.execute(
+            text("UPDATE attempts SET lease_until = now() - interval '2 minutes' WHERE id = 1")
+        )
+    # 第 1 次过期：巡检只把 outbox 置回 pending 等接管，还不把任务判死
+    assert lease.requeue_expired_leases(db) == ([1], [])
+
+    new_b = lease.claim(db, 1, "worker-b")
+    assert new_b is not None and new_b.epoch == 2
+    events_before = count(db, Event)
+
     with pytest.raises(lease.LeaseLost):
-        lease.commit_step(db, dead, make_step())
+        lease.commit_step(db, old_a, make_step())
     with pytest.raises(lease.LeaseLost):
-        lease.finish(db, dead, {"name": "finalize"}, None)
+        lease.save_understanding(
+            db, old_a, Understanding(title="脏标题", label=None, answer_format="num")
+        )
+    with pytest.raises(lease.LeaseLost):
+        lease.finish(db, old_a, {"name": "finalize", "submitted": ["0"]}, None)
+    with pytest.raises(lease.LeaseLost):
+        lease.fail(db, old_a, "ReadTimeout")
+
+    assert count(db, StepRow) == 0
+    assert count(db, Event) == events_before
     assert lease.renew(db, alive)
+    assert lease.renew(db, new_b)
     detail = runs.get_run(db, OWNER, 1)
-    assert (detail["status"], detail["attempts"][0]["error"]) == ("failed", "lease_expired")
+    assert (detail["status"], detail["title"]) == ("running", None)
+
+
+def test_poison_attempt_stops_at_three_takeovers_with_worker_lost_and_respects_deadline(db):
+    """故障注入 #7 + 20 分钟总上限：
+    1. 一跑就崩的毒任务最多允许接管 3 次（epoch 1 -> 2 -> 3 -> 4），且 started_at 保持首次时间不变；
+       第 4 代再过期后，即使巡检未跑，迟到消息调 claim() 也会被拒，巡检随后落定 worker_lost；
+    2. 总耗时已满 20 分钟的过期任务拒绝接管并由巡检判 deadline_exceeded。"""
+    submit(db, key="poison")
+    first_started = None
+    for expected_epoch in (1, 2, 3, 4):
+        held = lease.claim(db, 1, f"worker-{expected_epoch}")
+        assert held is not None and held.epoch == expected_epoch
+        with db.connect() as conn:
+            started_at = conn.scalar(select(Attempt.started_at).where(Attempt.id == 1))
+        if first_started is None:
+            first_started = started_at
+        else:
+            assert started_at == first_started  # 接管绝不重置 20 分钟总计时起点
+
+        with db.begin() as conn:
+            conn.execute(
+                text("UPDATE attempts SET lease_until = now() - interval '10 seconds' WHERE id = 1")
+            )
+        if expected_epoch < 4:
+            assert lease.requeue_expired_leases(db) == ([1], [])
+
+    # epoch=4 已过期：巡检前若有迟到重复消息到达 worker，claim() 直接拒绝，绝不领出第 5 代
+    assert lease.claim(db, 1, "late-worker") is None
+    assert lease.requeue_expired_leases(db) == ([], [1])
+    detail = runs.get_run(db, OWNER, 1)
+    assert (detail["status"], detail["attempts"][0]["error"]) == ("failed", "worker_lost")
+
+    # 另一道在 epoch=1 就已经跑超 20 分钟总时限后失联的题：禁止接管，巡检直接判 deadline_exceeded
+    submit(db, key="overtime")
+    overtime = lease.claim(db, 2, "worker-slow")
+    assert overtime is not None and overtime.epoch == 1
+    with db.begin() as conn:
+        conn.execute(
+            text(
+                "UPDATE attempts SET started_at = now() - interval '21 minutes', "
+                "lease_until = now() - interval '10 seconds' WHERE id = 2"
+            )
+        )
+    assert lease.claim(db, 2, "worker-rescue") is None
+    assert lease.requeue_expired_leases(db) == ([], [2])
+    detail2 = runs.get_run(db, OWNER, 2)
+    assert (detail2["status"], detail2["attempts"][0]["error"]) == ("failed", "deadline_exceeded")
+
+    # 临近 20 分钟上限（剩 0.15s）接管，但等行锁跨过截止点：拿到锁后重取时钟必须当场拒领
+    submit(db, key="lock-cross-deadline")
+    assert lease.claim(db, 3, "worker-init") is not None
+    with db.begin() as conn:
+        conn.execute(
+            text(
+                "UPDATE attempts SET started_at = clock_timestamp() - interval '1199.85 seconds', "
+                "lease_until = clock_timestamp() - interval '5 seconds' WHERE id = 3"
+            )
+        )
+    lock_ready = threading.Event()
+    release_lock = threading.Event()
+
+    def hold_row_past_deadline() -> None:
+        with Session(db) as s, s.begin():
+            s.execute(select(Attempt).where(Attempt.id == 3).with_for_update()).scalar_one()
+            lock_ready.set()
+            release_lock.wait(timeout=2.0)
+
+    holder = threading.Thread(target=hold_row_past_deadline, daemon=True)
+    holder.start()
+    assert lock_ready.wait(timeout=1.0)
+
+    claimed_result: list[object] = []
+    claimer = threading.Thread(
+        target=lambda: claimed_result.append(lease.claim(db, 3, "worker-late")), daemon=True
+    )
+    claimer.start()
+    time.sleep(0.25)  # 让 claim() 在等锁期间跨过 1200 秒整题截止时刻
+    release_lock.set()
+    holder.join(timeout=2.0)
+    claimer.join(timeout=2.0)
+    assert claimed_result == [None]
 
 
 def test_events_are_numbered_continuously_in_commit_order(db):

@@ -9,6 +9,12 @@
 import { Icon } from './Icons'
 
 function failureMessage(error: string | null): string {
+  if (error === 'worker_lost') {
+    return '执行连续中断：多次尝试从断点接管恢复后仍未能完成，这次执行已停止。'
+  }
+  if (error === 'deadline_exceeded') {
+    return '执行超时：单次作答总耗时超过 20 分钟上限，这次执行已终止。'
+  }
   if (error === 'lease_expired') {
     return '执行中断：负责这道题的 worker 没有按时报告进度（可能已崩溃），这次执行判为失败。'
   }

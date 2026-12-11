@@ -105,17 +105,27 @@ def test_gives_up_eight_minutes_after_third_resend_and_allows_regenerate(db):
 
 
 def test_lease_expired_before_unavailable_broker_is_probed(db, monkeypatch):
-    """探测 RabbitMQ 开始时，PG 里的过期租约已经回收。"""
-    submit(db)
+    """探测 RabbitMQ 开始前，PG 里的过期租约已先一步处理（可接管的置回 pending，超限的判失败）。"""
+    submit(db, "requeue_one")
+    submit(db, "exhausted_one")
     assert lease.claim(db, 1, "worker-a") is not None
+    assert lease.claim(db, 2, "worker-b") is not None
     with db.begin() as conn:
-        conn.execute(text("UPDATE attempts SET lease_until = now() - interval '10 seconds'"
-                          " WHERE id = 1"))
+        conn.execute(
+            text("UPDATE attempts SET lease_until = now() - interval '10 seconds' WHERE id = 1")
+        )
+        conn.execute(
+            text(
+                "UPDATE attempts SET lease_epoch = 4, lease_until = now() - interval '10 seconds' "
+                "WHERE id = 2"
+            )
+        )
 
     def unavailable_broker(_broker_url):
+        assert outbox_of(db, 1).status == "pending"
         with db.connect() as conn:
-            attempt = conn.execute(select(Attempt).where(Attempt.id == 1)).one()
-        assert (attempt.status, attempt.error) == ("failed", "lease_expired")
+            exhausted = conn.execute(select(Attempt).where(Attempt.id == 2)).one()
+        assert (exhausted.status, exhausted.error) == ("failed", "worker_lost")
         return None
 
     probe = Mock(side_effect=unavailable_broker)
@@ -123,3 +133,35 @@ def test_lease_expired_before_unavailable_broker_is_probed(db, monkeypatch):
 
     assert dispatcher.inspect_once(db, "amqp://unused") is None
     probe.assert_called_once()
+
+
+def test_takeover_wakeup_lost_in_broker_is_resent_or_skipped_on_recovery(db):
+    """过期 running 的接管消息在 MQ 丢失时同样受 resend_lost 保护（重发 3 次后判 delivery_lost）；
+    若原 worker 在重发前按规则 3a 恢复续租，则吸收补投状态，不再误重发或误判失败。"""
+    submit(db, "lost_takeover")
+    submit(db, "recovered_a")
+    assert lease.claim(db, 1, "worker-a1") is not None
+    held_2 = lease.claim(db, 2, "worker-a2")
+    assert held_2 is not None
+
+    with db.begin() as conn:
+        conn.execute(
+            text(
+                "UPDATE attempts SET lease_until = now() - interval '2 minutes' WHERE id IN (1, 2)"
+            )
+        )
+    assert lease.requeue_expired_leases(db) == ([1, 2], [])
+    # 模拟接管消息已发出（sent），其中 attempt 2 的原 worker 随后恢复续租，attempt 1 一直无人认领
+    mark_sent(db, 1, minutes_ago=1.2, redeliveries=0)
+    mark_sent(db, 2, minutes_ago=1.2, redeliveries=0)
+    assert lease.renew(db, held_2) is True
+
+    assert resend_lost(db, IDLE) == ([1], [])
+    assert (outbox_of(db, 1).status, outbox_of(db, 1).redeliveries) == ("pending", 1)
+    assert outbox_of(db, 2).status == "claimed"
+
+    # attempt 1 的接管消息重发满 3 次后再过 8.5 分钟仍无人认领 -> 正常落定 delivery_lost，不永久悬空
+    mark_sent(db, 1, minutes_ago=8.5, redeliveries=3)
+    assert resend_lost(db, IDLE) == ([], [1])
+    detail1 = runs.get_run(db, OWNER, 1)
+    assert (detail1["status"], detail1["attempts"][0]["error"]) == ("failed", "delivery_lost")

@@ -17,8 +17,8 @@
 状态取值（用普通文本列，取值写在注释里）：
     runs.status      queued / running / completed / failed（跟随最新一个 attempt）
     attempts.status  pending（等 worker 领取）/ running / completed（Harness 正常结束，
-                     不一定答出了题，见 violation）/ failed（出错或租约过期）
-    outbox.status    pending / sent
+                     不一定答出了题，见 violation）/ failed（出错、接管超限或总时长超限）
+    outbox.status    pending（待投递）/ sent（已发等认领）/ claimed（已认领）/ cancelled（已作废）
 """
 
 from __future__ import annotations

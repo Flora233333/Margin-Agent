@@ -169,10 +169,11 @@ export function applyEvent(timeline: Timeline, event: StreamEvent): Timeline {
     }
     case 'attempt_started': {
       const { attempt_id, epoch } = event.data
+      // 新 worker 从断点接管同一 attempt 时，保留已落库的 steps 与标题，只清掉旧 worker 未落库的半截思考与半截回答
       return updateAttempt(
         { ...next, current: { attemptId: attempt_id, epoch } },
         attempt_id,
-        (a) => ({ ...a, status: 'running', live: null, waiting: false }),
+        (a) => ({ ...a, status: 'running', live: null, waiting: false, answer: '' }),
       )
     }
     case 'run_understood': {

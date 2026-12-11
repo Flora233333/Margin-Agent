@@ -25,14 +25,15 @@ import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
+from typing import Any
 
 import psycopg
 from amqp.exceptions import NotFound, RecoverableConnectionError
 from celery import Celery
 from kombu import Connection
 from kombu.exceptions import OperationalError
-from sqlalchemy import Engine, Subquery, func, select, update
+from sqlalchemy import Engine, Subquery, and_, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -61,31 +62,48 @@ TASK_QUEUE = "celery"  # Celery 默认的任务队列名；worker 和 dispatcher
 DEFAULT_USER_MAX_ACTIVE = 3  # 每个用户最多同时有几道题在途（配置项 user_max_active_runs）
 
 
+def _awaiting_claim_condition() -> Any:
+    """一个 attempt 正在等待 worker 领取：要么是首次 pending，要么是 running 但租约已过期等接管。"""
+    return or_(
+        Attempt.status == "pending",
+        and_(Attempt.status == "running", Attempt.lease_until < func.now()),
+    )
+
+
 def free_slots(session: Session, capacity: int) -> int:
-    """worker 还有几个空位 = 总位子数 − 在途数（可能为负：worker 刚少了一个时）。
+    """worker 还有几个空位 = 总位子数 − 在途占槽数（可能为负：worker 刚少了一个时）。
 
     capacity 是总位子数：消费者数 × 每个 worker 的子进程数（main 里按最近一次巡检算）。
-    在途 = 已经交给 worker、还没结束的：attempt 是 running 的，加上已发出（outbox sent）
-    但还没被 claim（attempt 仍是 pending）的。两个数在一条 SQL 里算，看到的是同一时刻的数据。
-    running 那一半走部分索引 ix_attempts_running_lease（只收录 running 的行）。
+    在途占槽只算两类：
+        1. 正在运行且租约尚未过期的 attempt（租约已过期的死 worker 不再占槽，否则全挂满槽时会死锁、
+           永远派不出接管消息）；
+        2. 已经发往 RabbitMQ（outbox.status='sent'）、还在等 worker 认领的消息（含首次和接管派发；
+           worker 一旦 claim 成功会把 outbox 标为 'claimed'，不会和第 1 类重复计数）。
     """
-    running = (select(func.count()).select_from(Attempt)
-               .where(Attempt.status == "running").scalar_subquery())
-    unclaimed = (select(func.count()).select_from(Outbox)
-                 .join(Attempt, Attempt.id == Outbox.attempt_id)
-                 .where(Outbox.status == "sent", Attempt.status == "pending").scalar_subquery())
+    running = (
+        select(func.count())
+        .select_from(Attempt)
+        .where(Attempt.status == "running", Attempt.lease_until >= func.now())
+        .scalar_subquery()
+    )
+    unclaimed = (
+        select(func.count())
+        .select_from(Outbox)
+        .join(Attempt, Attempt.id == Outbox.attempt_id)
+        .where(Outbox.status == "sent", _awaiting_claim_condition())
+        .scalar_subquery()
+    )
     return capacity - session.scalar(select(running + unclaimed))
 
 
 def _eligible_pending_outbox(user_max_active: int) -> Subquery:
-    """找出每个用户排进前 user_max_active 名、目前还在 outbox 待投递的记录。
+    """找出每个用户排进前 user_max_active 名、目前还在 outbox 待投递（含过期补投待接管）的记录。
 
     为什么按“该用户全部未结束的 attempt（running + pending）”统一排号 user_pos：
-        1. 前 3 道只要还没结束（不管是正在 worker 跑、已发 MQ 等领取、还是退避 / 待重发），
-           第 4 道就一直是第 4 名，绝不会越过第 3 道提前发出——否则第 3 道恢复或旧消息被领取时，
-           该用户就会冲上 4 道；
-        2. 前 3 道里任意一道结束（completed / failed），自动离开列表，第 4 道升为第 3 名。
-    dispatch_once 和 seconds_until_due 共用这一个子查询，保证“发不发”和“睡多久”口径完全一致。
+        1. 前 3 道只要还没结束（不管是正在跑、租约刚过期等接管、已发 MQ 等认领、还是退避重发），
+           第 4 道就一直是第 4 名，绝不会趁第 3 道崩溃等接管的空档越位发出；
+        2. 外层校验 _awaiting_claim_condition()：如果巡检刚把 outbox 置回 pending，原 worker 紧接着
+           按规则 3a 恢复续租了，这里自动跳过，既不多发废消息，也不让 seconds_until_due 空转。
     """
     unfinished = (
         select(
@@ -106,7 +124,12 @@ def _eligible_pending_outbox(user_max_active: int) -> Subquery:
             unfinished.c.owner_id.label("owner_id"),
         )
         .join(unfinished, unfinished.c.attempt_id == Outbox.attempt_id)
-        .where(unfinished.c.user_pos <= user_max_active, Outbox.status == "pending")
+        .join(Attempt, Attempt.id == Outbox.attempt_id)
+        .where(
+            unfinished.c.user_pos <= user_max_active,
+            Outbox.status == "pending",
+            _awaiting_claim_condition(),
+        )
         .subquery("eligible")
     )
 
@@ -125,14 +148,13 @@ def dispatch_once(
         2. 对每个用户当前到期的可发记录按先后编轮次号 pending_rn = 1, 2, 3……
            先取各人的第 1 道，再取第 2 道；同一轮次号内按 user_dispatch.last_sent_at 升序
            （NULLS FIRST：新用户最优先，最久没派过的排前面），避免慢任务用户被快任务饿死。
-    窗口函数写在子查询里、外层显式 FOR UPDATE OF outbox SKIP LOCKED：
-        PG 不允许同一层查询既有窗口函数又有 FOR UPDATE；且显式写 OF outbox 只锁 outbox 行，
-        绝不顺带锁住联查的其它表。派发时间记在独立的 user_dispatch 表，不碰 users 表行锁。
-
-    时间用 clock_timestamp() 而不是 now()：这一轮事务中间要等 RabbitMQ 发送确认，
-    clock_timestamp() 才是每条消息真正发出 / 算退避的那一刻。
+    先查出本轮按公平轮转排好序的候选名单，再对每条消息用独立的小事务发送并立刻提交：
+        1. 一条消息一旦经 RabbitMQ 确认收到，它的 Outbox 行锁立刻随事务提交释放——
+           worker 毫秒级收到消息调 lease.claim 更新 Outbox='claimed' 时，绝不会被同批下一条消息的
+           RabbitMQ 慢确认（告警时最长 27 秒）卡住；
+        2. 前面已成功发进 RabbitMQ 的消息立刻落定为 sent，不会因为同批后一条异常而回滚成 pending。
     """
-    with Session(engine) as session, session.begin():
+    with Session(engine) as session:
         free = free_slots(session, capacity)
         if free <= 0:
             return 0
@@ -148,8 +170,8 @@ def dispatch_once(
             .where(eligible.c.next_attempt_at <= func.now())
             .subquery("ranked")
         )
-        candidates = session.execute(
-            select(Outbox, ranked.c.owner_id)
+        plan = session.execute(
+            select(Outbox.id, ranked.c.owner_id)
             .join(ranked, ranked.c.outbox_id == Outbox.id)
             .outerjoin(UserDispatch, UserDispatch.owner_id == ranked.c.owner_id)
             .where(Outbox.status == "pending", Outbox.next_attempt_at <= func.now())
@@ -159,17 +181,31 @@ def dispatch_once(
                 Outbox.id.asc(),
             )
             .limit(min(free, BATCH))
-            .with_for_update(of=Outbox, skip_locked=True)
         ).all()
-        sent = 0
-        for row, owner_id in candidates:
+
+    sent = 0
+    for outbox_id, owner_id in plan:
+        with Session(engine) as session, session.begin():
+            row = session.execute(
+                select(Outbox)
+                .join(Attempt, Attempt.id == Outbox.attempt_id)
+                .where(
+                    Outbox.id == outbox_id,
+                    Outbox.status == "pending",
+                    Outbox.next_attempt_at <= func.clock_timestamp(),
+                    _awaiting_claim_condition(),
+                )
+                .with_for_update(of=Outbox, skip_locked=True)
+            ).scalar_one_or_none()
+            if row is None:
+                continue
             try:
                 publish(row.attempt_id)
             except OperationalError:
                 # 发送失败（连不上、拒收、等确认超时，实测都是这一个异常，见 make_publisher）：
                 # 这条推迟 2、4、8……最多 60 秒再试，本轮剩下的也先不发了
                 row.tries += 1
-                delay = timedelta(seconds=min(2 ** row.tries, MAX_BACKOFF_SECONDS))
+                delay = timedelta(seconds=min(2**row.tries, MAX_BACKOFF_SECONDS))
                 row.next_attempt_at = func.clock_timestamp() + delay
                 log.exception("投递 attempt %s 失败（第 %s 次）", row.attempt_id, row.tries)
                 break
@@ -185,7 +221,7 @@ def dispatch_once(
             row.status = "sent"
             row.sent_at = sent_at
             sent += 1
-        return sent
+    return sent
 
 
 def make_publisher(broker_url: str) -> Callable[[int], None]:
@@ -306,56 +342,62 @@ def resend_lost(engine: Engine, queue: QueueState | None) -> tuple[list[int], li
     if queue is None or queue.consumers == 0 or queue.ready > 0:
         return [], []
     with Session(engine) as session, session.begin():
-        # 候选：发出去了还没被 claim 的（正常时只有刚发出的几条）。到没到时间在下面逐条算，好读
-        candidates = session.execute(
-            select(Outbox.id, Outbox.attempt_id, Outbox.sent_at, Outbox.redeliveries)
+        # 候选：发出去了（sent）但迟迟未被认领的（含首次 pending 与过期接管 running）。
+        # 按 attempt_id 升序并按 Attempt -> Run -> Outbox 锁序逐条复核，防与 worker 续租/认领冲突
+        candidate_pairs = session.execute(
+            select(Outbox.id, Outbox.attempt_id)
             .join(Attempt, Attempt.id == Outbox.attempt_id)
-            .where(Outbox.status == "sent", Attempt.status == "pending")
+            .where(Outbox.status == "sent", _awaiting_claim_condition())
+            .order_by(Outbox.attempt_id.asc())
         ).all()
-        now = session.scalar(select(func.now()))
         resent, failed = [], []
-        for outbox_id, attempt_id, sent_at, redeliveries in candidates:
-            if sent_at > now - RESEND_AFTER * 2 ** redeliveries:
-                continue  # 还没到时间（刚发出，或者上次重发后还在等）
-            if redeliveries >= MAX_REDELIVERIES:
-                if _fail_undelivered(session, attempt_id):
-                    failed.append(attempt_id)
+        for outbox_id, attempt_id in candidate_pairs:
+            attempt = session.execute(
+                select(Attempt).where(Attempt.id == attempt_id).with_for_update()
+            ).scalar_one_or_none()
+            now = session.scalar(select(func.clock_timestamp()))
+            assert now is not None
+            if attempt is None:
                 continue
-            # 复用同一行 outbox：改回 pending，由 dispatch_once 去发（发送失败照样按 tries 退避，
-            # 不算进重发次数；RabbitMQ 告警时一条要约 27 秒才报错，也不会卡住巡检）。
-            # 不新插一行：“同一个 attempt 最多一条 pending”的部分唯一索引仍然成立。
-            # 带 status='sent' 条件：和 dispatcher 自己的投递不会互相覆盖。
-            # 不用 NOTIFY：改回的行立刻到期，main 接下来就会投递（seconds_until_due 返回 0）
-            session.execute(
-                update(Outbox).where(Outbox.id == outbox_id, Outbox.status == "sent")
-                .values(status="pending", next_attempt_at=func.now(),
-                        redeliveries=Outbox.redeliveries + 1)
+            still_awaiting = attempt.status == "pending" or (
+                attempt.status == "running"
+                and attempt.lease_until is not None
+                and attempt.lease_until < now
             )
+            if not still_awaiting:
+                continue  # 并发窗口内已被新 worker 认领，或原 worker 已按规则 3a 恢复续租
+            outbox = session.get(Outbox, outbox_id)
+            if outbox is None or outbox.status != "sent" or outbox.sent_at is None:
+                continue
+            if outbox.sent_at > now - RESEND_AFTER * (2**outbox.redeliveries):
+                continue  # 还没到退避重发时间
+            if outbox.redeliveries >= MAX_REDELIVERIES:
+                _fail_undelivered(session, attempt, outbox, now)
+                failed.append(attempt_id)
+                continue
+            outbox.status = "pending"
+            outbox.next_attempt_at = now
+            outbox.redeliveries = outbox.redeliveries + 1
             resent.append(attempt_id)
         return resent, failed
 
 
-def _fail_undelivered(session: Session, attempt_id: int) -> bool:
-    """补发次数用完：attempt 判为失败（delivery_lost），run 跟着失败，写 attempt_failed 事件。
-
-    WHERE status='pending'：巡检判定的同时 worker 可能刚好领取了它（已是 running），这时更新 0 行、
-    什么都不做，返回 False。epoch 加 1：和巡检判租约过期一样，状态每次被“收回”都让执行权换一代。
-    """
-    run_id = session.execute(
-        update(Attempt).where(Attempt.id == attempt_id, Attempt.status == "pending")
-        .values(status="failed", error="delivery_lost", lease_epoch=Attempt.lease_epoch + 1,
-                finished_at=func.now())
-        .returning(Attempt.run_id)
-    ).scalar_one_or_none()
-    if run_id is None:
-        return False
-    session.execute(update(Run).where(Run.id == run_id).values(status="failed"))
-    add_event(session, run_id, "attempt_failed",
-              {"attempt_id": attempt_id, "error": "delivery_lost"})
-    # 它原来算在“在途”里（已发出、没 claim），判失败后空出一个位子。和 lease.expire_leases 一样，
-    # 巡检完同一轮就投递，这次通知用不着，留着是让“空出位子就通知”不依赖调用方的顺序
+def _fail_undelivered(session: Session, attempt: Attempt, outbox: Outbox, now: datetime) -> None:
+    """补发次数用完（首次或接管重发 3 次仍无人认领）：按 Attempt -> Run -> Outbox 锁序判失败。"""
+    attempt.status = "failed"
+    attempt.error = "delivery_lost"
+    attempt.lease_epoch = attempt.lease_epoch + 1
+    attempt.checkpoint = None
+    attempt.finished_at = now
+    session.execute(update(Run).where(Run.id == attempt.run_id).values(status="failed"))
+    add_event(
+        session,
+        attempt.run_id,
+        "attempt_failed",
+        {"attempt_id": attempt.id, "error": "delivery_lost"},
+    )
+    outbox.status = "cancelled"
     notify_outbox(session)
-    return True
 
 
 def listen(database_url: str) -> psycopg.Connection:
@@ -410,14 +452,16 @@ def seconds_until_due(
 
 
 def inspect_once(engine: Engine, broker_url: str) -> QueueState | None:
-    """一轮巡检：先在 PG 里回收过期租约，再探测 RabbitMQ 队列状态并按条件重发丢失的消息。
+    """一轮巡检：先在 PG 处理过期租约（补投待接管或超限判失败），再探测 RabbitMQ 并重发丢失的消息。
 
-    把 expire_leases 放在队列探测前面：它只查 PG、不依赖队列状态，即使 RabbitMQ 没有回复，
-    过期租约也已经先一步回收完毕。
+    把 requeue_expired_leases 放在队列探测前面：它只查 PG、不依赖队列状态，即使 RabbitMQ 没有回复，
+    过期租约也已经先一步补投或收口完毕。
     """
-    expired = lease.expire_leases(engine)
-    if expired:
-        log.warning("租约过期，判为失败：attempt %s", expired)
+    requeued, expired_failed = lease.requeue_expired_leases(engine)
+    if requeued:
+        log.warning("租约过期，重新排队等待接管：attempt %s", requeued)
+    if expired_failed:
+        log.error("租约过期且已达接管或总时长上限，判为失败：attempt %s", expired_failed)
     queue = read_queue_state(broker_url)
     resent, failed = resend_lost(engine, queue)
     if resent:

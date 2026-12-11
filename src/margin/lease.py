@@ -1,16 +1,18 @@
-"""租约（lease）+ epoch：决定“现在谁有权执行这个 attempt”，并挡住被取代的旧 worker。
+"""租约（lease）+ epoch：决定“现在谁有权执行这个 attempt”，支持断点接管，并挡住被取代的旧 worker。
 
 为什么需要：同一个 attempt 可能被投递不止一次（outbox 重复投递、消息重发），
-也可能执行它的 worker 卡住、失联。数据库是唯一的裁判：
-    领取   一条条件 UPDATE：只有 pending 的 attempt 能被领取，领到的人拿到新的 epoch；
+也可能执行它的 worker 崩溃、卡住失联。数据库是唯一的裁判（PLAN §5.2，review/03）：
+    领取   一条条件 UPDATE：pending 或“running 但租约已过期（且接管未满 3 次、总耗时未满 20 分钟）”
+           的 attempt 才能领取，领到的人拿到新 epoch（首次为 1，最多到 4），并读出断点与已有步骤；
     续租   执行期间每 15 秒把 lease_until 往后推 90 秒；
-    提交   每一步写库时检查 epoch 仍是自己的（fencing token），不是就整个事务回滚、停止执行；
-    巡检   租约过期（worker 死了或卡住）的 attempt 标成失败并把 epoch 加 1，
-           旧 worker 就算之后醒来，写库也会被拒绝。
-判断“过期”只是 lease_until < now() 的比较，时间一律用数据库的 now()，不用各台机器自己的钟。
+    提交   每一步写库时检查 epoch 仍是自己的（fencing token），同事务写入步骤、事件与 checkpoint；
+           若更新到 0 行说明执行权已被取代，整个事务回滚并停止执行；
+    巡检   租约过期的 running attempt：未超限时保持 running 和原 epoch 不变（若原 worker 短暂卡顿、
+           在新 worker 领取前恢复，仍可按规则 3a 继续），只把 outbox 重置回 pending 唤醒新 worker；
+           若接管已满 3 次（epoch >= 4）再过期则判 worker_lost，超 20 分钟则判 deadline_exceeded。
+判断“过期”一律用 PostgreSQL 自己的时钟，不用各台机器本地时钟。
 
-M1 的范围：领取只接受 pending；租约过期直接判失败（用户可点“重新生成”）。
-M4 再加“接管”：过期的 attempt 由别的 worker 领取、从断点继续。
+全局写库加锁顺序约定：凡涉及多张表的写事务统一按 Attempt -> Run -> Outbox 顺序加锁，消除行锁死锁。
 """
 
 from __future__ import annotations
@@ -18,7 +20,7 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -27,7 +29,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from .harness import Step
-from .models import Attempt, Run
+from .models import Attempt, Outbox, Run
 from .models import Step as StepRow
 from .runs import add_event, notify_outbox
 
@@ -36,17 +38,20 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-LEASE = timedelta(seconds=90)  # 租约长度：超过 90 秒没续租就算失联
-RENEW_EVERY_SECONDS = 15  # 续租间隔：90 秒内有 6 次机会，偶尔一两次失败不会丢租约
+LEASE = timedelta(seconds=90)  # 租约长度：超过 90 秒没续租就算失联，允许别的 worker 接管
+RENEW_EVERY_SECONDS = 15  # 续租间隔：90 秒内有 6 次机会，偶尔一两次抖动不会丢租约
+MAX_TAKEOVERS = 3  # 同一 attempt 最多允许被接管 3 次（加上首次共 4 代：epoch 1..4）
+MAX_LEASE_EPOCH = 1 + MAX_TAKEOVERS
+ATTEMPT_DEADLINE = timedelta(minutes=20)  # 单次 attempt 从首次 started_at 起算的总墙钟上限
 
 
 class LeaseLost(Exception):
-    """执行权已经不是自己的了（被巡检判定过期）。收到它就停止，不再写任何东西。"""
+    """执行权已经不是自己的了（被新 worker 接管、巡检终止或取消）。收到它就停止，不再写任何东西。"""
 
 
 @dataclass
 class Lease:
-    """领取成功后拿到的执行权，以及执行需要的题目信息。"""
+    """领取成功后拿到的执行权，以及执行（或从断点接管续跑）需要的上下文。"""
 
     attempt_id: int
     run_id: int
@@ -54,37 +59,116 @@ class Lease:
     model: str
     # 交给 Harness 的题目：question / options / answer_format（可能为空）/ require_citation
     task: dict[str, Any]
+    owner_id: int = 1
+    trigger: str = "submit"
+    remaining_seconds: float = ATTEMPT_DEADLINE.total_seconds()
+    checkpoint: dict[str, Any] | None = None
+    prior_steps: list[Step] = field(default_factory=list)
     needs_understanding: bool = False  # 这道题还没“理解”过（runs.title 为空），见 understand.py
-    guessed_format: str | None = None  # 之前理解题目猜的格式（重新生成时用）
-    answer_label: str | None = None  # 之前理解题目给的结论说明（重新生成时用，取里面的单位）
+    guessed_format: str | None = None  # 之前理解题目猜的格式（重新生成或接管时复用）
+    answer_label: str | None = None  # 之前理解题目给的结论说明（取里面的单位）
 
 
 def claim(engine: Engine, attempt_id: int, worker: str) -> Lease | None:
-    """领取执行权。返回 None 表示不该由我执行（重复投递，或者已经结束）。
+    """领取（或接管）执行权。返回 None 表示不该由我执行（已被领走、已达接管/时长上限或已结束）。
 
-    “检查状态”和“改成我的”在同一条 UPDATE 里完成：PG 执行 UPDATE 时会锁住这一行再检查 WHERE，
-    两个 worker 同时领取，只有一个能把 pending 改成 running，另一个更新 0 行。
-    如果写成“先 SELECT 看看是不是 pending，再 UPDATE”，两个 worker 可能同时看到 pending。
+    先用 FOR UPDATE 锁住这一行 attempt，拿到行锁后再读数据库当前时刻 clock_timestamp() 核对条件：
+        1. 两个 worker 同时收到唤醒消息时排队进锁，只有第一个能领走；
+        2. 若等行锁期间恰好跨过 20 分钟总时限，拿到锁后读到的新时刻会准确拦下，不会超时误接管；
+        3. 接管上限（lease_epoch < 4）与 20 分钟时限在领取端同步把关，防巡检前迟到消息越限抢领。
     """
     with Session(engine) as session, session.begin():
-        row = session.execute(
-            update(Attempt).where(Attempt.id == attempt_id, Attempt.status == "pending")
-            .values(status="running", lease_owner=worker, lease_epoch=Attempt.lease_epoch + 1,
-                    lease_until=func.now() + LEASE, started_at=func.now())
-            .returning(Attempt.run_id, Attempt.lease_epoch, Attempt.model)
-        ).one_or_none()
-        if row is None:
+        attempt = session.execute(
+            select(Attempt).where(Attempt.id == attempt_id).with_for_update()
+        ).scalar_one_or_none()
+        if attempt is None:
             return None
-        session.execute(update(Run).where(Run.id == row.run_id).values(status="running"))
-        # epoch 也告诉前端：实时片段带着 (attempt_id, epoch)，前端只显示和当前执行一致的片段
-        add_event(session, row.run_id, "attempt_started",
-                  {"attempt_id": attempt_id, "epoch": row.lease_epoch})
-        run = session.execute(select(Run).where(Run.id == row.run_id)).scalar_one()
-        task = {"question": run.question, "options": run.options,
-                "answer_format": run.answer_format, "require_citation": run.require_citation}
-        return Lease(attempt_id, row.run_id, row.lease_epoch, row.model, task,
-                     needs_understanding=run.title is None, guessed_format=run.guessed_format,
-                     answer_label=run.answer_label)
+        now = session.scalar(select(func.clock_timestamp()))
+        assert now is not None
+
+        claimable = attempt.status == "pending" or (
+            attempt.status == "running"
+            and attempt.lease_until is not None
+            and attempt.lease_until < now
+        )
+        within_deadline = (
+            attempt.started_at is None or attempt.started_at >= now - ATTEMPT_DEADLINE
+        )
+        # 升级 0010 前已有步骤却无 checkpoint 的历史残余行不能接管（防撞唯一约束），留给巡检收口
+        resumable = attempt.last_step is None or attempt.checkpoint is not None
+        if not (
+            claimable
+            and attempt.lease_epoch < MAX_LEASE_EPOCH
+            and within_deadline
+            and resumable
+        ):
+            return None
+
+        attempt.status = "running"
+        attempt.lease_owner = worker
+        attempt.lease_epoch = attempt.lease_epoch + 1
+        attempt.lease_until = now + LEASE
+        # 首次领取记下开始时刻；后续接管沿用首次 started_at，保证 20 分钟上限不因接管而重置
+        if attempt.started_at is None:
+            attempt.started_at = now
+        session.flush()
+
+        session.execute(update(Run).where(Run.id == attempt.run_id).values(status="running"))
+        # epoch 同步推给前端：实时片段带着 (attempt_id, epoch)，旧 worker 残余片段会被自动丢弃
+        add_event(
+            session,
+            attempt.run_id,
+            "attempt_started",
+            {"attempt_id": attempt_id, "epoch": attempt.lease_epoch},
+        )
+        # 锁序 Attempt -> Run -> Outbox：标记这轮消息已认领，之后若再过期巡检才会重新置回 pending
+        session.execute(
+            update(Outbox).where(Outbox.attempt_id == attempt_id).values(status="claimed")
+        )
+
+        run = session.execute(select(Run).where(Run.id == attempt.run_id)).scalar_one()
+        step_rows = session.scalars(
+            select(StepRow)
+            .where(StepRow.attempt_id == attempt_id)
+            .order_by(StepRow.step_no.asc())
+        ).all()
+        prior_steps = [
+            Step(
+                turn=s.step_no,
+                reasoning=s.reasoning,
+                tool_name=s.tool_name,
+                arguments=s.arguments,
+                result=s.result,
+                llm_seconds=s.llm_ms / 1000.0,
+                usage={
+                    "prompt_tokens": s.prompt_tokens,
+                    "completion_tokens": s.completion_tokens,
+                },
+            )
+            for s in step_rows
+        ]
+        remaining = max(0.0, (attempt.started_at + ATTEMPT_DEADLINE - now).total_seconds())
+        task = {
+            "question": run.question,
+            "options": run.options,
+            "answer_format": run.answer_format,
+            "require_citation": run.require_citation,
+        }
+        return Lease(
+            attempt_id=attempt_id,
+            run_id=attempt.run_id,
+            epoch=attempt.lease_epoch,
+            model=attempt.model,
+            task=task,
+            owner_id=run.owner_id,
+            trigger=attempt.trigger,
+            remaining_seconds=remaining,
+            checkpoint=attempt.checkpoint,
+            prior_steps=prior_steps,
+            needs_understanding=run.title is None,
+            guessed_format=run.guessed_format,
+            answer_label=run.answer_label,
+        )
 
 
 def _fence(session: Session, lease: Lease, **values: Any) -> None:
@@ -94,34 +178,70 @@ def _fence(session: Session, lease: Lease, **values: Any) -> None:
     """
     result = session.execute(
         update(Attempt)
-        .where(Attempt.id == lease.attempt_id, Attempt.lease_epoch == lease.epoch,
-               Attempt.status == "running")
+        .where(
+            Attempt.id == lease.attempt_id,
+            Attempt.lease_epoch == lease.epoch,
+            Attempt.status == "running",
+        )
         .values(**values)
     )
     if result.rowcount == 0:
         raise LeaseLost
 
 
-def commit_step(engine: Engine, lease: Lease, step: Step, citation_no: int | None = None) -> None:
-    """把一步写进数据库：校验 epoch + 续租 + 写步骤 + 写事件，在同一个事务里。
+def _absorb_requeued_outbox(session: Session, attempt_id: int, target_status: str) -> None:
+    """原 worker 按规则 3a 恢复续租（置 claimed）或进终态（置 cancelled）时，收口未认领的补投。"""
+    session.execute(
+        update(Outbox)
+        .where(Outbox.attempt_id == attempt_id, Outbox.status.in_(["pending", "sent"]))
+        .values(status=target_status)
+    )
+
+
+def commit_step(
+    engine: Engine, lease: Lease, step: Step, citation_no: int | None = None
+) -> None:
+    """把一步写进数据库：校验 epoch + 续租 + 存断点 + 写步骤 + 写事件，在同一个事务里。
 
     citation_no：这一步是通过校验的引用时的编号（citations.py），随 step 事件下发给前端；
     其他步骤为 None。
     """
     with Session(engine) as session, session.begin():
-        _fence(session, lease, last_step=step.turn, lease_until=func.now() + LEASE)
-        session.add(StepRow(
-            attempt_id=lease.attempt_id, step_no=step.turn, tool_name=step.tool_name,
-            arguments=step.arguments, result=step.result, reasoning=step.reasoning,
-            llm_ms=round(step.llm_seconds * 1000),
-            prompt_tokens=step.usage.get("prompt_tokens", 0),
-            completion_tokens=step.usage.get("completion_tokens", 0),
-        ))
-        add_event(session, lease.run_id, "step", {
-            "attempt_id": lease.attempt_id, "step_no": step.turn, "tool_name": step.tool_name,
-            "arguments": step.arguments, "result": step.result, "reasoning": step.reasoning,
-            "citation_no": citation_no,
-        })
+        _fence(
+            session,
+            lease,
+            last_step=step.turn,
+            checkpoint=step.checkpoint,
+            lease_until=func.now() + LEASE,
+        )
+        session.add(
+            StepRow(
+                attempt_id=lease.attempt_id,
+                step_no=step.turn,
+                tool_name=step.tool_name,
+                arguments=step.arguments,
+                result=step.result,
+                reasoning=step.reasoning,
+                llm_ms=round(step.llm_seconds * 1000),
+                prompt_tokens=step.usage.get("prompt_tokens", 0),
+                completion_tokens=step.usage.get("completion_tokens", 0),
+            )
+        )
+        add_event(
+            session,
+            lease.run_id,
+            "step",
+            {
+                "attempt_id": lease.attempt_id,
+                "step_no": step.turn,
+                "tool_name": step.tool_name,
+                "arguments": step.arguments,
+                "result": step.result,
+                "reasoning": step.reasoning,
+                "citation_no": citation_no,
+            },
+        )
+        _absorb_requeued_outbox(session, lease.attempt_id, "claimed")
 
 
 def save_understanding(engine: Engine, lease: Lease, understood: Understanding) -> None:
@@ -132,17 +252,36 @@ def save_understanding(engine: Engine, lease: Lease, understood: Understanding) 
     """
     with Session(engine) as session, session.begin():
         _fence(session, lease, lease_until=func.now() + LEASE)
-        session.execute(update(Run).where(Run.id == lease.run_id).values(
-            title=understood.title, answer_label=understood.label,
-            guessed_format=understood.answer_format))
-        add_event(session, lease.run_id, "run_understood", {
-            "title": understood.title, "label": understood.label,
-            "answer_format": understood.answer_format})
+        session.execute(
+            update(Run)
+            .where(Run.id == lease.run_id)
+            .values(
+                title=understood.title,
+                answer_label=understood.label,
+                guessed_format=understood.answer_format,
+            )
+        )
+        add_event(
+            session,
+            lease.run_id,
+            "run_understood",
+            {
+                "title": understood.title,
+                "label": understood.label,
+                "answer_format": understood.answer_format,
+            },
+        )
+        _absorb_requeued_outbox(session, lease.attempt_id, "claimed")
 
 
-def finish(engine: Engine, lease: Lease, final: dict[str, Any] | None,
-           violation: str | None, written: dict[str, Any] | None = None) -> None:
-    """Harness 正常结束（提交了答案，或触发了停止条件）。
+def finish(
+    engine: Engine,
+    lease: Lease,
+    final: dict[str, Any] | None,
+    violation: str | None,
+    written: dict[str, Any] | None = None,
+) -> None:
+    """Harness 正常结束（提交了答案，或触发了停止条件），同时清空中间断点。
 
     written：撰写的回答（compose.py），存进 final.written，并写 answer_written 事件：
     前端用它替换逐字显示的片段（片段里可能有被校验删掉的 [n]）。
@@ -150,26 +289,53 @@ def finish(engine: Engine, lease: Lease, final: dict[str, Any] | None,
     if written is not None:
         final = {**final, "written": written}
     with Session(engine) as session, session.begin():
-        _fence(session, lease, status="completed", final=final, violation=violation,
-               finished_at=func.now())
+        _fence(
+            session,
+            lease,
+            status="completed",
+            final=final,
+            violation=violation,
+            checkpoint=None,
+            finished_at=func.now(),
+        )
         session.execute(update(Run).where(Run.id == lease.run_id).values(status="completed"))
         if written is not None:
-            add_event(session, lease.run_id, "answer_written",
-                      {"attempt_id": lease.attempt_id, **written})
-        add_event(session, lease.run_id, "attempt_finished",
-                  {"attempt_id": lease.attempt_id, "final": final, "violation": violation})
-        # 空出一个位子：叫醒 dispatcher 去发排队的下一道（M1.6，有空位才发）。
-        # 不叫的话，积压的题要等 dispatcher 最多 10 秒一次的兜底扫描
+            add_event(
+                session,
+                lease.run_id,
+                "answer_written",
+                {"attempt_id": lease.attempt_id, **written},
+            )
+        add_event(
+            session,
+            lease.run_id,
+            "attempt_finished",
+            {"attempt_id": lease.attempt_id, "final": final, "violation": violation},
+        )
+        _absorb_requeued_outbox(session, lease.attempt_id, "cancelled")
+        # 空出一个位子：叫醒 dispatcher 去发排队的下一道（M1.6，有空位才发）
         notify_outbox(session)
 
 
 def fail(engine: Engine, lease: Lease, error: str) -> None:
-    """执行出错（网关报错、超时……）。"""
+    """执行出错（网关报错、超时……），清空中间断点。"""
     with Session(engine) as session, session.begin():
-        _fence(session, lease, status="failed", error=error, finished_at=func.now())
+        _fence(
+            session,
+            lease,
+            status="failed",
+            error=error,
+            checkpoint=None,
+            finished_at=func.now(),
+        )
         session.execute(update(Run).where(Run.id == lease.run_id).values(status="failed"))
-        add_event(session, lease.run_id, "attempt_failed",
-                  {"attempt_id": lease.attempt_id, "error": error})
+        add_event(
+            session,
+            lease.run_id,
+            "attempt_failed",
+            {"attempt_id": lease.attempt_id, "error": error},
+        )
+        _absorb_requeued_outbox(session, lease.attempt_id, "cancelled")
         notify_outbox(session)  # 同 finish：空出位子
 
 
@@ -178,36 +344,101 @@ def renew(engine: Engine, lease: Lease) -> bool:
     with Session(engine) as session, session.begin():
         result = session.execute(
             update(Attempt)
-            .where(Attempt.id == lease.attempt_id, Attempt.lease_epoch == lease.epoch,
-                   Attempt.status == "running")
+            .where(
+                Attempt.id == lease.attempt_id,
+                Attempt.lease_epoch == lease.epoch,
+                Attempt.status == "running",
+            )
             .values(lease_until=func.now() + LEASE)
         )
-        return result.rowcount == 1
+        if result.rowcount != 1:
+            return False
+        _absorb_requeued_outbox(session, lease.attempt_id, "claimed")
+        return True
 
 
-def expire_leases(engine: Engine) -> list[int]:
-    """巡检：把租约已过期的 running attempt 判为失败，返回这些 attempt 的 id。
+def requeue_expired_leases(engine: Engine) -> tuple[list[int], list[int]]:
+    """巡检过期租约：未超限的补投 outbox 等待接管，已超限的直接判终态失败。
 
-    epoch 同时加 1：原来的 worker 如果只是卡住、之后又醒来，它手里的 epoch 已经过时，
-    提交步骤、续租、写结果都会被拒绝。
+    返回 (已重置 outbox 待接管的 attempt id, 已达上限直接判失败的 attempt id)。
+
+    为什么可接管时不立刻把 Attempt.lease_epoch 加 1（规则 3a，review/03 §5.1）：
+        如果原 worker A 只是短暂抖动没能按时续租，在真正有新 worker B 领取之前 A 又活过来了，
+        只要 epoch 没变，A 还能正常续租并把题做完；一旦 B 真的执行了 claim()，epoch 才会 +1 挡住 A。
     """
     with Session(engine) as session, session.begin():
-        rows = session.execute(
-            update(Attempt).where(Attempt.status == "running", Attempt.lease_until < func.now())
-            .values(status="failed", error="lease_expired", lease_epoch=Attempt.lease_epoch + 1,
-                    finished_at=func.now())
-            .returning(Attempt.id, Attempt.run_id)
+        candidate_ids = session.scalars(
+            select(Attempt.id)
+            .where(Attempt.status == "running", Attempt.lease_until < func.now())
+            .order_by(Attempt.id.asc())
         ).all()
-        for attempt_id, run_id in rows:
-            session.execute(update(Run).where(Run.id == run_id).values(status="failed"))
-            add_event(session, run_id, "attempt_failed",
-                      {"attempt_id": attempt_id, "error": "lease_expired"})
-        if rows:
-            # 空出了位子。现在只有 dispatcher 的巡检调用这里，判完同一轮接着就投递
-            # （dispatcher.main），用不着这次通知，只是让 dispatcher 多醒一次、发现没东西可发；
-            # 留着是让“空出位子就通知”不依赖调用方的顺序（和 finish、fail 一致，PLAN §5.9）
+        requeued: list[int] = []
+        failed: list[int] = []
+        need_notify = False
+
+        for attempt_id in candidate_ids:
+            attempt = session.execute(
+                select(Attempt).where(Attempt.id == attempt_id).with_for_update()
+            ).scalar_one_or_none()
+            now = session.scalar(select(func.clock_timestamp()))
+            assert now is not None
+            if (
+                attempt is None
+                or attempt.status != "running"
+                or attempt.lease_until is None
+                or attempt.lease_until >= now
+            ):
+                continue  # 等锁期间原 worker 已续租，或已被新 worker 抢先认领
+
+            error: str | None = None
+            if attempt.started_at is not None and attempt.started_at < now - ATTEMPT_DEADLINE:
+                error = "deadline_exceeded"
+            elif attempt.last_step is not None and attempt.checkpoint is None:
+                error = "lease_expired"
+            elif attempt.lease_epoch >= MAX_LEASE_EPOCH:
+                error = "worker_lost"
+
+            if error is not None:
+                attempt.status = "failed"
+                attempt.error = error
+                attempt.lease_epoch = attempt.lease_epoch + 1
+                attempt.checkpoint = None
+                attempt.finished_at = now
+                session.execute(update(Run).where(Run.id == attempt.run_id).values(status="failed"))
+                add_event(
+                    session,
+                    attempt.run_id,
+                    "attempt_failed",
+                    {"attempt_id": attempt.id, "error": error},
+                )
+                _absorb_requeued_outbox(session, attempt.id, "cancelled")
+                failed.append(attempt.id)
+                need_notify = True
+                continue
+
+            outbox = session.execute(
+                select(Outbox)
+                .where(Outbox.attempt_id == attempt.id)
+                .order_by(Outbox.id.desc())
+                .limit(1)
+                .with_for_update()
+            ).scalar_one_or_none()
+            if outbox is None:
+                session.add(Outbox(attempt_id=attempt.id, next_attempt_at=now))
+                requeued.append(attempt.id)
+                need_notify = True
+            elif outbox.status in ("claimed", "cancelled"):
+                # 这一轮租约过期尚未补投过：复用同一行 outbox 改回 pending，重发计数归零
+                outbox.status = "pending"
+                outbox.tries = 0
+                outbox.redeliveries = 0
+                outbox.next_attempt_at = now
+                requeued.append(attempt.id)
+                need_notify = True
+
+        if need_notify:
             notify_outbox(session)
-        return [attempt_id for attempt_id, _ in rows]
+        return requeued, failed
 
 
 class LeaseKeeper:
@@ -215,7 +446,7 @@ class LeaseKeeper:
 
     为什么要单独的线程：主线程一次模型调用可能要两三分钟（实测单轮最长 120 秒），
     只靠“每提交一步顺带续租”，慢的那一轮里 90 秒的租约就过期了。
-    M4 在这里加上超时检查和卡死判定（监督者）。
+    M4-3 在这里继续加上阶段操作预算、整题 20 分钟检查和 60 秒卡死自杀（监督者）。
     """
 
     def __init__(
@@ -227,11 +458,17 @@ class LeaseKeeper:
     ) -> None:
         self.engine = engine
         self.lease = lease
-        self.lost = threading.Event()  # 一旦发现租约已被取代就置位，排队抢模型名额的线程可立即撤退
+        self.lost = threading.Event()  # 一旦发现租约已被取代就置位，主线程与排队线程立即撤退
         self._on_lost = on_lost
         self._stop = threading.Event()
         # daemon：主线程退出时不用等它
         self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def check_stop(self) -> bool:
+        """供主循环 should_stop 调用：一旦心跳发现已被接管，立刻抛 LeaseLost 退出。"""
+        if self.lost.is_set():
+            raise LeaseLost
+        return False
 
     def _run(self) -> None:
         # Event.wait(15) 等价于“睡 15 秒”，但 stop 被设置时会立刻醒来
