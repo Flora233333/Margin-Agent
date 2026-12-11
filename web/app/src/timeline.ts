@@ -52,7 +52,11 @@ export interface Written {
 }
 
 export type StreamEvent =
-  | { type: 'attempt_queued'; seq: number; data: { attempt_id: number; attempt_no: number; trigger: string } }
+  | {
+      type: 'attempt_queued'
+      seq: number
+      data: { attempt_id: number; attempt_no: number; trigger: string; model?: string }
+    }
   | { type: 'attempt_started'; seq: number; data: { attempt_id: number; epoch: number } }
   | { type: 'run_understood'; seq: number; data: Understood }
   | { type: 'step'; seq: number; data: StepEvent }
@@ -62,7 +66,11 @@ export type StreamEvent =
       seq: number
       data: { attempt_id: number; final: Record<string, unknown> | null; violation: string | null }
     }
-  | { type: 'attempt_failed'; seq: number; data: { attempt_id: number; error: string } }
+  | {
+      type: 'attempt_failed'
+      seq: number
+      data: { attempt_id: number; error: string; will_retry?: boolean }
+    }
   | { type: 'delta'; data: Delta }
   | { type: 'caught_up' }
 
@@ -78,7 +86,9 @@ export interface Attempt {
   id: number
   no: number
   trigger: string
+  model?: string
   status: AttemptStatus
+  willRetry: boolean // 本次失败是否已在同事务排入第 2 层自动重试（为 true 时即使中间断网也不提前关 SSE）
   steps: StepEvent[]
   live: LiveTurn | null
   waiting: boolean // 正在排队等模型名额（超过 2 秒置 true；收到实际输出或重连 caught_up 时清零）
@@ -160,10 +170,23 @@ export function applyEvent(timeline: Timeline, event: StreamEvent): Timeline {
   const next = { ...timeline, lastSeq: event.seq }
   switch (event.type) {
     case 'attempt_queued': {
-      const { attempt_id, attempt_no, trigger } = event.data
+      const { attempt_id, attempt_no, trigger, model } = event.data
       const attempt: Attempt = {
-        id: attempt_id, no: attempt_no, trigger, status: 'queued', steps: [], live: null, waiting: false,
-        understood: null, answer: '', written: null, final: null, violation: null, error: null,
+        id: attempt_id,
+        no: attempt_no,
+        trigger,
+        model,
+        status: 'queued',
+        willRetry: false,
+        steps: [],
+        live: null,
+        waiting: false,
+        understood: null,
+        answer: '',
+        written: null,
+        final: null,
+        violation: null,
+        error: null,
       }
       return { ...next, attempts: [...timeline.attempts, attempt] }
     }
@@ -201,9 +224,14 @@ export function applyEvent(timeline: Timeline, event: StreamEvent): Timeline {
       }))
     }
     case 'attempt_failed': {
-      const { attempt_id, error } = event.data
+      const { attempt_id, error, will_retry } = event.data
       return updateAttempt(next, attempt_id, (a) => ({
-        ...a, status: 'failed', error, live: null, waiting: false,
+        ...a,
+        status: 'failed',
+        error,
+        willRetry: Boolean(will_retry),
+        live: null,
+        waiting: false,
       }))
     }
   }
@@ -214,10 +242,13 @@ export function understoodOf(timeline: Timeline): Understood | null {
   return timeline.attempts.find((a) => a.understood)?.understood ?? null
 }
 
-/** 最近一次执行已经结束（服务端会随即关闭 SSE），不需要再重连 */
+/** 最近一次执行已经彻底落定（若失败但标了 willRetry，说明紧接着还有自动重试事件，保持连接继续收） */
 export function isSettled(timeline: Timeline): boolean {
   const latest = timeline.attempts.at(-1)
-  return latest !== undefined && (latest.status === 'completed' || latest.status === 'failed')
+  if (!latest) return false
+  if (latest.status === 'completed') return true
+  if (latest.status === 'failed') return !latest.willRetry
+  return false
 }
 
 /** Harness 已经交了答案或放弃作答：之后就是撰写回答 */

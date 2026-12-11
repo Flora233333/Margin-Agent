@@ -12,6 +12,7 @@ from .client import (
     call_deadline,
     describe_error,
     is_retryable_before_output,
+    is_retryable_for_attempt,
 )
 
 __all__ = [
@@ -26,4 +27,5 @@ __all__ = [
     "call_deadline",
     "describe_error",
     "is_retryable_before_output",
+    "is_retryable_for_attempt",
 ]

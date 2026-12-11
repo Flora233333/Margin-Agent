@@ -40,6 +40,7 @@ export interface StepOut {
 export interface AttemptOut {
   attempt_no: number
   trigger: string
+  model?: string
   status: string
   final: Record<string, unknown> | null
   violation: string | null

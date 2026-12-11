@@ -80,6 +80,29 @@ class LLMIncompleteStream(Exception):
 
 
 RETRYABLE_STATUS = {429, 502, 503}
+ATTEMPT_RETRYABLE_STATUS = {408, 429, 500, 502, 503, 504}
+
+
+def is_retryable_for_attempt(exc: Exception) -> bool:
+    """判断主循环最终抛出的异常是否属于“上游模型临时故障”，可触发第 2 层整次自动重试（M4-4）。
+
+    只放行临时性的模型调用故障，绝不把 401/403/404 配置错误、600s 排队等牌超时（SlotWaitTimeout）、
+    语料缺失或未确认归还并发名额（_slot_not_released）的异常拿去重跑。
+    """
+    if getattr(exc, "_slot_not_released", False):
+        return False
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code in ATTEMPT_RETRYABLE_STATUS
+    return isinstance(
+        exc,
+        (
+            LLMTimeout,
+            LLMIncompleteStream,
+            httpx.TimeoutException,
+            httpx.NetworkError,
+            httpx.RemoteProtocolError,
+        ),
+    )
 
 
 def is_retryable_before_output(exc: Exception) -> bool:

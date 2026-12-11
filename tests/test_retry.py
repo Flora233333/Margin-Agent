@@ -12,8 +12,13 @@ import pytest
 
 from margin import semaphore as semaphore_mod
 from margin.compose import compose
-from margin.llm import LLMIncompleteStream, OpenAICompatibleClient
-from margin.semaphore import GovernedChatModel
+from margin.llm import (
+    LLMIncompleteStream,
+    LLMTimeout,
+    OpenAICompatibleClient,
+    is_retryable_for_attempt,
+)
+from margin.semaphore import GovernedChatModel, SlotWaitTimeout
 
 TOOLS = [{"type": "function", "function": {"name": "search_docs", "parameters": {}}}]
 MESSAGES = [{"role": "user", "content": "宁德时代2025年营业收入？"}]
@@ -218,3 +223,43 @@ def test_retry_stops_at_three_retries_and_fails_fast_on_long_retry_after(monkeyp
     with pytest.raises(httpx.HTTPStatusError):
         llm_long.complete(MESSAGES, 128)
     assert long_calls == 1
+
+
+def test_is_retryable_for_attempt_accepts_only_transient_upstream_failures():
+    """M4-4 整题自动重试判定：只放行上游模型临时故障，拦住鉴权/配置错、等牌超时与未确认退牌异常。"""
+    req = httpx.Request("POST", "http://gateway/v1/chat/completions")
+
+    def http_err(code: int) -> httpx.HTTPStatusError:
+        return httpx.HTTPStatusError(
+            str(code), request=req, response=httpx.Response(code, request=req)
+        )
+
+    for transient in (
+        LLMTimeout("180s cap"),
+        LLMIncompleteStream("missing [DONE]"),
+        httpx.ReadTimeout("60s silent", request=req),
+        httpx.ConnectError("refused", request=req),
+        httpx.RemoteProtocolError("eof", request=req),
+        http_err(408),
+        http_err(429),
+        http_err(500),
+        http_err(502),
+        http_err(503),
+        http_err(504),
+    ):
+        assert is_retryable_for_attempt(transient) is True
+
+    unreleased = LLMTimeout("redis down while releasing")
+    unreleased._slot_not_released = True  # type: ignore[attr-defined]
+    for permanent in (
+        SlotWaitTimeout("queued 600s"),
+        unreleased,
+        http_err(400),
+        http_err(401),
+        http_err(403),
+        http_err(404),
+        http_err(422),
+        FileNotFoundError("/data/blocks.jsonl"),
+        ValueError("bad config"),
+    ):
+        assert is_retryable_for_attempt(permanent) is False

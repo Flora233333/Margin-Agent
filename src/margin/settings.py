@@ -29,6 +29,8 @@ class Settings(BaseSettings):
     # ---- 模型（OpenAI 兼容接口）----
     llm_base_url: str
     llm_model: str = "DeepSeek"  # 默认模型（学校网关主用）；脚本可用 --model 临时换
+    # 第 2 层整题自动重试用的备用模型（M4-4，如学校网关配 GLM）；留空则用当前模型自动重跑 1 次
+    llm_fallback_model: str = ""
     llm_api_key: SecretStr = SecretStr("")
     # 自训模型（实验室服务器上的 vLLM）：模型名 -> 地址列表，一张卡一个副本一个地址。
     # 不在表里的模型走上面的网关。

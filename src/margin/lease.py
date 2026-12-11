@@ -34,7 +34,14 @@ from sqlalchemy.orm import Session
 from .harness import Step
 from .models import Attempt, Outbox, Run
 from .models import Step as StepRow
-from .runs import add_event, notify_outbox
+from .runs import (
+    DEFAULT_HOURLY_LIMIT,
+    _enqueue_attempt,
+    _lock_user,
+    add_event,
+    has_quota_in_window,
+    notify_outbox,
+)
 
 if TYPE_CHECKING:
     from .understand import Understanding
@@ -336,26 +343,82 @@ def finish(
         notify_outbox(session)
 
 
-def fail(engine: Engine, lease: Lease, error: str) -> None:
-    """执行出错（网关报错、超时……），清空中间断点。"""
+def fail(
+    engine: Engine,
+    lease: Lease,
+    error: str,
+    *,
+    retry_model: str | None = None,
+    hourly_limit: int = DEFAULT_HOURLY_LIMIT,
+) -> bool:
+    """执行出错（网关报错、超时……），清空中间断点；满足条件且配额未满时同事务发起 1 次自动重试。
+
+    返回 True 表示已在同一事务内新建了 trigger='retry' 的下一次执行（占用 1 次每小时配额）；
+    返回 False 表示不重试（非临时模型故障、已是自动重试、已超 20 分钟、或本小时 20 次配额已用满）。
+    全局无死锁加锁顺序：User (FOR NO KEY UPDATE) -> Attempt -> Run -> Outbox。
+    """
     with Session(engine) as session, session.begin():
-        _fence(
-            session,
-            lease,
-            status="failed",
-            error=error,
-            checkpoint=None,
-            finished_at=func.now(),
+        if retry_model is not None:
+            _lock_user(session, lease.owner_id)
+        attempt = session.execute(
+            select(Attempt)
+            .where(
+                Attempt.id == lease.attempt_id,
+                Attempt.lease_epoch == lease.epoch,
+                Attempt.status == "running",
+            )
+            .with_for_update()
+        ).scalar_one_or_none()
+        if attempt is None:
+            raise LeaseLost
+
+        now = session.scalar(select(func.clock_timestamp()))
+        assert now is not None
+        within_deadline = (
+            attempt.started_at is None or attempt.started_at >= now - ATTEMPT_DEADLINE
         )
-        session.execute(update(Run).where(Run.id == lease.run_id).values(status="failed"))
+        if not within_deadline:
+            error = "deadline_exceeded"
+        will_retry = (
+            retry_model is not None
+            and within_deadline
+            and has_quota_in_window(session, lease.owner_id, hourly_limit, now)
+        )
+
+        attempt.status = "failed"
+        attempt.error = error
+        attempt.checkpoint = None
+        attempt.finished_at = now
+
         add_event(
             session,
             lease.run_id,
             "attempt_failed",
-            {"attempt_id": lease.attempt_id, "error": error},
+            {"attempt_id": lease.attempt_id, "error": error, "will_retry": will_retry},
         )
+        if not will_retry:
+            session.execute(update(Run).where(Run.id == lease.run_id).values(status="failed"))
+            _absorb_requeued_outbox(session, lease.attempt_id, "cancelled")
+            notify_outbox(session)
+            return False
+
+        assert retry_model is not None
         _absorb_requeued_outbox(session, lease.attempt_id, "cancelled")
-        notify_outbox(session)  # 同 finish：空出位子
+        next_no = (
+            session.scalar(
+                select(func.max(Attempt.attempt_no)).where(Attempt.run_id == lease.run_id)
+            )
+            or 0
+        ) + 1
+        _enqueue_attempt(
+            session,
+            lease.run_id,
+            next_no,
+            trigger="retry",
+            model=retry_model,
+            created_at=now,
+        )
+        return True
 
 
 def renew(engine: Engine, lease: Lease) -> bool:

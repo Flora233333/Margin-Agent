@@ -201,3 +201,44 @@ describe('排队等模型提示（M3b-2）', () => {
     expect(workLabel(t.attempts[0], true)).toBe('排队中 · 已达同时 3 题上限，完成后自动开始')
   })
 })
+
+describe('第 2 层整次自动重试（M4-4）', () => {
+  test('收到 attempt_failed(will_retry=true) 后即使 SSE 恰好断线，isSettled 仍保持未结束以继续重连补齐重试事件', () => {
+    const firstFailedWillRetry: StreamEvent = {
+      type: 'attempt_failed',
+      seq: 3,
+      data: { attempt_id: 7, error: 'LLMTimeout', will_retry: true },
+    }
+    const midDisconnect = play([
+      { type: 'attempt_queued', seq: 1, data: { attempt_id: 7, attempt_no: 1, trigger: 'submit', model: 'DeepSeek' } },
+      started(2, 7, 1),
+      firstFailedWillRetry,
+    ])
+    expect(midDisconnect.attempts[0].willRetry).toBe(true)
+    // 关键：此时紧跟在同事务里的 attempt_queued(seq=4) 还没发到浏览器就断了网，绝不能误判已结束而关流
+    expect(isSettled(midDisconnect)).toBe(false)
+
+    // 重连后补齐第 2 次自动重试（切备用模型 GLM）并完成
+    const afterRetry = play(
+      [
+        { type: 'attempt_queued', seq: 4, data: { attempt_id: 8, attempt_no: 2, trigger: 'retry', model: 'GLM' } },
+        started(5, 8, 1),
+        finished(6, 8),
+      ],
+      midDisconnect,
+    )
+    expect(afterRetry.attempts.map((a) => [a.no, a.trigger, a.model, a.status])).toEqual([
+      [1, 'submit', 'DeepSeek', 'failed'],
+      [2, 'retry', 'GLM', 'completed'],
+    ])
+    expect(isSettled(afterRetry)).toBe(true)
+
+    // 对照：will_retry=false（配额已满、配置错或已是第 2 次重试）时，收到失败事件立即落定关流
+    const terminalFail = play([
+      queued(1, 9),
+      started(2, 9, 1),
+      { type: 'attempt_failed', seq: 3, data: { attempt_id: 9, error: 'llm_http_401', will_retry: false } },
+    ])
+    expect(isSettled(terminalFail)).toBe(true)
+  })
+})

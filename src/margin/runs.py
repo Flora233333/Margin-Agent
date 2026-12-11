@@ -98,8 +98,12 @@ def _enqueue_attempt(
     session.add(Outbox(attempt_id=attempt.id))
     notify_outbox(session)
     session.execute(update(Run).where(Run.id == run_id).values(status="queued"))
-    add_event(session, run_id, "attempt_queued",
-              {"attempt_id": attempt.id, "attempt_no": attempt_no, "trigger": trigger})
+    add_event(
+        session,
+        run_id,
+        "attempt_queued",
+        {"attempt_id": attempt.id, "attempt_no": attempt_no, "trigger": trigger, "model": model},
+    )
 
 
 def _lock_user(session: Session, owner_id: int) -> None:
@@ -142,6 +146,23 @@ def _check_quota(session: Session, owner_id: int, hourly_limit: int) -> datetime
         wait = max(1, math.ceil((unlock_at - now).total_seconds()))
         raise QuotaExceeded(wait)
     return now
+
+
+def has_quota_in_window(
+    session: Session, owner_id: int, hourly_limit: int, now: datetime
+) -> bool:
+    """在已锁住用户行的事务内，判断近 1 小时新建的 attempt 数是否仍有余量（M4-4 自动重试查验）。"""
+    utc_now = now.astimezone(UTC)
+    used = (
+        session.scalar(
+            select(func.count())
+            .select_from(Attempt)
+            .join(Run, Run.id == Attempt.run_id)
+            .where(Run.owner_id == owner_id, Attempt.created_at > utc_now - QUOTA_WINDOW)
+        )
+        or 0
+    )
+    return used < hourly_limit
 
 
 def count_recent_attempts(engine: Engine, owner_id: int) -> int:
@@ -281,8 +302,8 @@ def get_run(engine: Engine, owner_id: int, run_id: int) -> dict[str, Any]:
             "model": run.model, "status": run.status,
             "created_at": run.created_at,
             "attempts": [
-                {"attempt_no": a.attempt_no, "trigger": a.trigger, "status": a.status,
-                 "final": a.final, "violation": a.violation, "error": a.error,
+                {"attempt_no": a.attempt_no, "trigger": a.trigger, "model": a.model,
+                 "status": a.status, "final": a.final, "violation": a.violation, "error": a.error,
                  "started_at": a.started_at, "finished_at": a.finished_at,
                  "steps": [
                      {"step_no": s.step_no, "tool_name": s.tool_name, "arguments": s.arguments,
@@ -298,12 +319,12 @@ def events_after(engine: Engine, owner_id: int, run_id: int,
                  after_seq: int) -> tuple[list[Event], str]:
     """取 seq 大于 after_seq 的事件（按 seq 排序），以及 run 当前的状态。
 
-    先读状态、后读事件，顺序不能反：PG 默认的隔离级别下，每条语句看到的是它开始时已提交的数据。
-    如果先读事件、后读状态，两条语句之间恰好有“执行结束”的事务提交，就会读到“已结束”
-    却漏掉“结束”事件，SSE 随即关闭，前端永远收不到结果。先读状态则没有这个问题：
-    状态已是结束，说明同一事务写的结束事件也已提交，后面读事件一定能读到。
+    使用 REPEATABLE READ 事务快照：让读取 Run.status 与读取 Event 列表看到严格同一时刻的已提交快照，
+    彻底避免第 2 层自动重试（同事务写 attempt_failed + attempt_queued、状态回 queued）或紧随其后的
+    终态提交在两条 SELECT 之间穿插导致“状态已结束却漏发事件”或“状态回排队却提前关流”。
     """
     with Session(engine) as session:
+        session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
         status = session.scalar(
             select(Run.status).where(Run.id == run_id, Run.owner_id == owner_id))
         if status is None:

@@ -197,6 +197,7 @@ class StepOut(BaseModel):
 class AttemptOut(BaseModel):
     attempt_no: int
     trigger: str
+    model: str
     status: str
     final: dict[str, Any] | None
     violation: str | None

@@ -191,12 +191,14 @@ function RunView({ run, runs, openedAt, onCreated, onRunsChanged, onQuotaChanged
     setFlash({ no: 0, count: 0 })
   }
   // 排在当前这次执行前面的“本人未结束提问”数：
-  // 已在 running 的其他题一定占着名额；同为 queued 时，重新生成排在队尾，新提交按 run.id 先来后到
+  // 已在 running 的其他题一定占着名额；同为 queued 时，手动重新生成排在队尾，
+  // 新提交按 run.id 先来后到，自动重试无法单凭 run.id 断定与新 queued 题的先后则不贸然算在前面
   const aheadActive = runs.filter(
     (r) =>
       r.id !== run.id &&
       (r.status === 'running' ||
-        (r.status === 'queued' && (latest?.trigger === 'regenerate' || r.id < run.id))),
+        (r.status === 'queued' &&
+          (latest?.trigger === 'regenerate' || (latest?.trigger !== 'retry' && r.id < run.id)))),
   ).length
   const atUserLimit = aheadActive >= USER_ACTIVE_LIMIT
   const citations = useMemo(() => citationsOf(latest?.steps ?? []), [latest?.steps])
@@ -218,13 +220,31 @@ function RunView({ run, runs, openedAt, onCreated, onRunsChanged, onQuotaChanged
     }
   }, [understood, onRunsChanged])
 
+  // 后台第 2 层整次自动重试（trigger='retry'）同样扣减 1 次每小时配额：
+  // 从 0 起算（防首次提交后极快触发自动重试、GET /runs/{id} 已含 retry 导致漏刷侧栏配额）
+  const seenRetries = useRef(0)
+  const liveRetries = timeline.attempts.filter((a) => a.trigger === 'retry').length
+  useEffect(() => {
+    if (liveRetries > seenRetries.current) {
+      seenRetries.current = liveRetries
+      onQuotaChanged()
+    }
+  }, [liveRetries, onQuotaChanged])
+
+  const currentModel =
+    (timeline.attempts.length >= run.attempts.length
+      ? timeline.attempts.at(-1)?.model
+      : undefined) ??
+    run.attempts.at(-1)?.model ??
+    run.model
+
   return (
     <>
       <main className="main">
         <header className="main-head">
           <span className="main-title">{title}</span>
           {connection === 'retrying' && <span className="main-meta is-warn">连接中断，正在重连…</span>}
-          <span className="main-meta">{run.model}</span>
+          <span className="main-meta">{currentModel}</span>
           <button className="icon-btn" type="button" onClick={() => void onRegenerate()}>
             <Icon name="redo" />
             重新生成
@@ -237,11 +257,21 @@ function RunView({ run, runs, openedAt, onCreated, onRunsChanged, onQuotaChanged
           </div>
           {attempts.map((attempt) => {
             const isLatest = attempt === latest
+            const meta = times.find((t) => t.attempt_no === attempt.no)
+            const attemptModel = attempt.model ?? meta?.model ?? run.model
+            const retryTag =
+              attempt.trigger === 'regenerate'
+                ? '（重新生成）'
+                : attempt.trigger === 'retry'
+                  ? attemptModel !== run.model
+                    ? `（自动重试 · ${attemptModel}）`
+                    : '（自动重试）'
+                  : ''
             return (
               <div className="attempt" key={attempt.id}>
                 {attempts.length > 1 && (
                   <div className="attempt-head">
-                    第 {attempt.no} 次执行{attempt.trigger === 'regenerate' && '（重新生成）'}
+                    第 {attempt.no} 次执行{retryTag}
                   </div>
                 )}
                 <Work
@@ -251,7 +281,13 @@ function RunView({ run, runs, openedAt, onCreated, onRunsChanged, onQuotaChanged
                   understanding={isLatest && attempt.status === 'running' && !understood && run.title === null}
                   atUserLimit={isLatest && atUserLimit}
                 />
-                {attempt.status === 'failed' && <Failure error={attempt.error} steps={attempt.steps.length} />}
+                {attempt.status === 'failed' && (
+                  <Failure
+                    error={attempt.error}
+                    steps={attempt.steps.length}
+                    retrying={attempt.willRetry}
+                  />
+                )}
                 {/* 撰写完（执行结束）才显示回答：先结论、再逐字出现的正文（Answer.tsx） */}
                 {attempt.status === 'completed' && (
                   <Answer
@@ -261,8 +297,8 @@ function RunView({ run, runs, openedAt, onCreated, onRunsChanged, onQuotaChanged
                     format={attempt.final?.answer_format_fallback ? 'text' : format}
                     label={label}
                     options={run.options}
-                    model={run.model}
-                    seconds={secondsOf(times.find((t) => t.attempt_no === attempt.no))}
+                    model={attemptModel}
+                    seconds={secondsOf(meta)}
                     citations={isLatest ? citations : null}
                     linked={linked}
                     onCiteHover={setLinked}

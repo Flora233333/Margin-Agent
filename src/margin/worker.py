@@ -25,7 +25,7 @@ import redis
 from celery import Celery
 from sqlalchemy import Engine
 
-from . import lease
+from . import lease, runs
 from .assembly import build_llm, build_retriever
 from .citations import CitationNumbers
 from .compose import compose
@@ -33,7 +33,15 @@ from .db import get_engine
 from .harness import TOOLS, build_registry, run_episode
 from .harness.tools.base import ToolError, ToolRegistry
 from .live import DeltaPublisher, make_redis
-from .llm import ChatModel, LLMCallAborted, LLMResponse, OnDelta, call_abort, describe_error
+from .llm import (
+    ChatModel,
+    LLMCallAborted,
+    LLMResponse,
+    OnDelta,
+    call_abort,
+    describe_error,
+    is_retryable_for_attempt,
+)
 from .retrieval import Corpus, HybridRetriever
 from .semaphore import GovernedChatModel, ModelSemaphore, SlotWaitCancelled
 from .settings import get_settings
@@ -263,6 +271,8 @@ def execute(
     *,
     semaphore: ModelSemaphore | None = None,
     on_stuck_kill: Callable[[], None] | None = None,
+    fallback_model: str = "",
+    hourly_limit: int = runs.DEFAULT_HOURLY_LIMIT,
 ) -> None:
     """执行一个 attempt。拆成普通函数（而不是直接写在 Celery 任务里），测试可以直接调用。
 
@@ -385,10 +395,30 @@ def execute(
                 if keeper.stop_reason == "deadline_exceeded"
                 else describe_error(exc)
             )
+            retry_model: str | None = None
+            if (
+                keeper.stop_reason is None
+                and held.trigger in ("submit", "regenerate")
+                and is_retryable_for_attempt(exc)
+            ):
+                retry_model = fallback_model.strip() or held.model
             log.exception("attempt %s 执行失败", attempt_id)
             try:
                 with keeper.phase("db", lease.FINISH_BUDGET_SECONDS, allow_after_stop=True):
-                    lease.fail(engine, held, error)
+                    retried = lease.fail(
+                        engine,
+                        held,
+                        error,
+                        retry_model=retry_model,
+                        hourly_limit=hourly_limit,
+                    )
+                if retried:
+                    log.warning(
+                        "attempt %s 遇上游模型临时故障（%s），已自动新建重试执行（模型=%s）",
+                        attempt_id,
+                        error,
+                        retry_model,
+                    )
             except lease.LeaseLost:
                 log.warning("attempt %s 写失败结果时执行权已被取代", attempt_id)
             return
@@ -400,5 +430,15 @@ def execute(
 
 @celery_app.task(name="margin.execute_attempt")
 def execute_attempt(attempt_id: int) -> None:
-    execute(get_engine(), _components, lambda model: _llm_for(model, attempt_id),
-            _live_redis(), attempt_id, worker_id(), semaphore=_semaphore())
+    settings = get_settings()
+    execute(
+        get_engine(),
+        _components,
+        lambda model: _llm_for(model, attempt_id),
+        _live_redis(),
+        attempt_id,
+        worker_id(),
+        semaphore=_semaphore(),
+        fallback_model=settings.llm_fallback_model,
+        hourly_limit=settings.hourly_submission_limit,
+    )
