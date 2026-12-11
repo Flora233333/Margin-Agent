@@ -68,7 +68,7 @@ class LLMTimeout(Exception):
 
 
 class LLMIncompleteStream(Exception):
-    """流式响应还没收到结尾标志 `data: [DONE]` 连接就断开了（半截输出不能当成功返回）。"""
+    """模型在流中报错，或流在 `data: [DONE]` 前断开（半截输出不能当成功返回）。"""
 
 
 RETRYABLE_STATUS = {429, 502, 503}
@@ -587,6 +587,9 @@ class OpenAICompatibleClient:
                         saw_done = True
                         break
                     chunk = json.loads(data)
+                    # vLLM 生成报错后仍可能发送 [DONE]，先检查错误帧再跳过没有 choices 的块。
+                    if chunk.get("error") is not None:
+                        raise LLMIncompleteStream("模型在流式输出中返回错误")
                     usage = chunk.get("usage") or usage
                     if not chunk.get("choices"):
                         continue

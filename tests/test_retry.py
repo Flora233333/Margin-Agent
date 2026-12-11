@@ -11,6 +11,7 @@ import httpx
 import pytest
 
 from margin import semaphore as semaphore_mod
+from margin.compose import compose
 from margin.llm import LLMIncompleteStream, OpenAICompatibleClient
 from margin.semaphore import GovernedChatModel
 
@@ -72,6 +73,33 @@ def test_stream_without_done_raises_incomplete_stream_and_is_not_retried(monkeyp
     with pytest.raises(LLMIncompleteStream):
         llm.chat(MESSAGES, TOOLS, 512, "auto", on_delta=lambda *_: None)
     assert calls == 1
+
+
+def test_stream_error_before_done_falls_back_to_short_answer_without_retry():
+    """网关先吐半截正文，再发错误和 [DONE]，撰写回答应回退到短答案。"""
+    calls = 0
+    sem = MemorySemaphore()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        body = (
+            sse_chunk({"content": "营业收入为"})
+            + b'data: {"error":{"message":"Internal server error","code":500}}\n\n'
+            + b"data: [DONE]\n\n"
+        )
+        return httpx.Response(200, content=body, headers={"content-type": "text/event-stream"})
+
+    llm = make_governed(handler, sem=sem)
+    forwarded: list[str] = []
+    result = compose(
+        llm, "营业收入是多少？", {"name": "finalize", "submitted": ["120.50"]}, [],
+        on_text=forwarded.append,
+    )
+    assert forwarded == ["营业收入为"]
+    assert result == {"error": "LLMIncompleteStream"}
+    assert calls == 1
+    assert not sem.held
 
 
 def test_pre_output_transient_errors_retry_and_release_slot_while_sleeping(monkeypatch):
