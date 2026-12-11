@@ -571,8 +571,8 @@ class LeaseKeeper:
         self._phase_name: str | None = None
         self._phase_deadline: float | None = None
         self._phase_seq = 0
+        # 触发停止后，主线程最后一次阶段切换（或触发当时）的时刻：满 stuck_grace 未退出即强退
         self._flagged_at: float | None = None
-        self._flagged_phase_seq: int | None = None
         self._stop = threading.Event()
         self._wake = threading.Event()  # 被退出信号或 Redis 取消广播立即拍醒
         self._stop_requested = threading.Event()  # Redis 收到停止广播，唤醒监督者立刻去 PG 复核租约
@@ -598,6 +598,8 @@ class LeaseKeeper:
             seq = self._phase_seq
             self._phase_name = name
             self._phase_deadline = time.monotonic() + budget_seconds
+            if self.stop_reason is not None:
+                self._flagged_at = time.monotonic()
         try:
             yield
         finally:
@@ -605,8 +607,9 @@ class LeaseKeeper:
                 if self._phase_seq == seq:
                     self._phase_name = None
                     self._phase_deadline = None
-                    # 主线程已走完/跳出被举旗的那一阶段，不再算作“冻死在原调用里”，避免收尾时被误杀
-                    self._flagged_phase_seq = None
+                if self.stop_reason is not None:
+                    # 主线程已响应停止离开原阶段去收尾：重置强退计时，兼顾正常收尾与收尾卡死兜底
+                    self._flagged_at = time.monotonic()
 
     @contextmanager
     def suspend_phase(self) -> Iterator[None]:
@@ -626,11 +629,13 @@ class LeaseKeeper:
         try:
             yield
         finally:
-            if saved_name is not None and saved_remaining is not None:
-                with self._lock:
+            with self._lock:
+                if saved_name is not None and saved_remaining is not None:
                     self._phase_seq += 1
                     self._phase_name = saved_name
                     self._phase_deadline = time.monotonic() + saved_remaining
+                if self.stop_reason is not None:
+                    self._flagged_at = time.monotonic()
 
     def verify_lease(self) -> bool:
         """供 GovernedChatModel 借到名额后复核租约：监督者一旦停租就返回 False，禁后台旁路续命。"""
@@ -660,7 +665,6 @@ class LeaseKeeper:
                     return False  # 主线程刚刚已经离开那个超时阶段，不拿旧快照误判新阶段
                 self.stop_reason = reason
                 self._flagged_at = time.monotonic()
-                self._flagged_phase_seq = self._phase_seq if self._phase_name is not None else None
                 self.stopped_renewing.set()
                 self.lost.set()
                 notify = True
@@ -740,23 +744,21 @@ class LeaseKeeper:
                         log.exception("attempt %s 续租失败，稍后重试", self.lease.attempt_id)
             else:
                 should_kill = False
-                stuck_phase: str | None = None
+                stuck_where = "cleanup"
                 with self._lock:
                     if (
                         not self._stop.is_set()
                         and self._flagged_at is not None
-                        and self._flagged_phase_seq is not None
-                        and self._phase_name is not None
-                        and self._phase_seq == self._flagged_phase_seq
                         and now - self._flagged_at >= self._stuck_grace
                     ):
-                        stuck_phase = self._phase_name
+                        stuck_where = self._phase_name or "cleanup/suspend"
                         should_kill = True
-                if should_kill and stuck_phase is not None:
+                if should_kill:
                     log.critical(
-                        "attempt %s 主线程卡在阶段 %s 超 %.1fs 未响应停止信号，强制终结当前子进程",
+                        "attempt %s 停止（%s）后在 %s 停留超 %.1fs 未退出，强制终结当前子进程",
                         self.lease.attempt_id,
-                        stuck_phase,
+                        self.stop_reason,
+                        stuck_where,
                         self._stuck_grace,
                     )
                     self._on_stuck_kill()

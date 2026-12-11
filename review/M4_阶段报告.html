@@ -126,7 +126,7 @@ figcaption { font-size: 13px; color: var(--muted); margin-top: 4px; }
   <div class="stat"><b>8</b><span>个提交（断点 1 + 接管 1 + 监督/断流 1 + 自动重试 1 + 取消 1 + 7 故障总检 + 实验 + 收尾）</span></div>
   <div class="stat"><b>5 / 5</b><span>个真容器 + 真实网关演练一次通过（C1～C5，无业务代码修复提交）</span></div>
   <div class="stat"><b>7 / 7</b><span>类架构级故障注入场景全绿（对齐 <code>review/03 §6</code>）</span></div>
-  <div class="stat"><b>+41</b><span>个新增自动化测试（后端单元 +11、集成 +26、前端 +4，全仓共 <b>299</b> 个）</span></div>
+  <div class="stat"><b>+42</b><span>个新增自动化测试（后端单元 +11、集成 +27、前端 +4，全仓共 <b>300</b> 个）</span></div>
   <div class="stat"><b>1 + 8</b><span>轮 Codex 6.2-Sol XHigh 只读审查（开工方案 + M4-1～M4-8 逐阶段）</span></div>
   <div class="stat"><b>11</b><span>条执行中的取舍等你确认（54～64）</span></div>
 </div>
@@ -507,6 +507,15 @@ t = +374.32s  宿主机轮询观测到终态（PG 于到期 47.5ms 后的 12:15:
   </td>
   <td>（终审意见均为精准的文档与代码字面对账，全部吸收）</td>
 </tr>
+<tr>
+  <td><b>M4 全量复审</b><br><code>01a26344</code></td>
+  <td>
+    <b>P1（采纳修复）</b>：主线程在 <code>suspend_phase()</code> 等待后台理解结果时若遇取消且后台线程僵死在不可中断调用里，阶段名被清空会使 60s 强退兜底失效。已加 <code>_wait_understood</code> 可中断等待，并让监督者在触发停止后无论有无阶段名、只要停留满 <code>STUCK_GRACE_SECONDS</code> 未退出即触发 <code>os._exit(1)</code> 回收槽位（附双分支回归测试）。
+  </td>
+  <td>
+    <b>过滤 2 条 P2</b>：① 19m58s 已算完答案仅因 <code>finish</code> 等行锁跨过 20m 时保留成功结果，不强行作废已算好的答案；② 真实学校网关在 C1/C3/C4 已跑通 &gt;16KB 请求，保留 <code>HTTP 500</code> 切备用模型以覆盖单渠道故障。
+  </td>
+</tr>
 </table>
 </div>
 
@@ -668,11 +677,11 @@ t = +374.32s  宿主机轮询观测到终态（PG 于到期 47.5ms 后的 12:15:
 <tr><td><b>故障 #5</b>：租约过期无人接管时原 worker 按规则 3a 自愈完成，迟到接管消息跳过；接管唤醒在 MQ 丢失可重发</td><td><code>test_worker_pg.py::test_expired_worker_recovers_before_takeover_and_late_wakeup_is_skipped</code>、<code>test_reconcile_pg.py::test_takeover_wakeup_lost_in_broker_is_resent_or_skipped_on_recovery</code></td></tr>
 <tr><td><b>故障 #6</b>：被取代或被取消的 worker 正在流式/静默接收 → <code>&lt; 0.9s</code> 内关闭底层 TCP 流并立即归还模型名额（含 8 种取消时机）</td><td><code>test_worker_pg.py::test_replaced_worker_aborts_live_stream_and_releases_redis_slot_immediately</code>、<code>test_cancel_run_across_all_eight_timings_stops_cleanly_and_releases_slot</code></td></tr>
 <tr><td><b>故障 #7</b>：一跑就崩的毒任务 → 连续 4 代（接管 3 次）后判 <code>worker_lost</code> 且不触发自动重试</td><td><code>test_runs_pg.py::test_poison_attempt_stops_at_three_takeovers_with_worker_lost_and_respects_deadline</code>、<code>test_worker_pg.py::test_poison_worker_crashing_across_four_epochs_settles_as_worker_lost_without_auto_retry</code></td></tr>
-<tr><td><b>并发与边界补强</b>：双题并发争抢最后一格配额不超发、取消等锁穿插自动重试循环重锁、满槽崩溃不死锁且慢确认不锁前一条认领、检索 30s 超时转 <code>tool_timeout</code></td><td><code>test_worker_pg.py</code>（3 个）、<code>test_fair_dispatch_pg.py</code>（2 个）、<code>test_dense_pg.py</code>（1 个）、<code>test_api_pg.py</code>（1 个）、<code>test_loop.py</code>（7 个）、前端 <code>timeline.test.ts</code>（3 个）+ <code>e2e/stream.spec.ts</code>（1 个）</td></tr>
+<tr><td><b>并发与边界补强</b>：双题并发争抢最后一格配额不超发、取消等锁穿插自动重试循环重锁、等待后台理解时取消快退与死锁强退兜底、满槽崩溃不死锁且慢确认不锁前一条认领、检索 30s 超时转 <code>tool_timeout</code></td><td><code>test_worker_pg.py</code>（4 个）、<code>test_fair_dispatch_pg.py</code>（2 个）、<code>test_dense_pg.py</code>（1 个）、<code>test_api_pg.py</code>（1 个）、<code>test_loop.py</code>（7 个）、前端 <code>timeline.test.ts</code>（3 个）+ <code>e2e/stream.spec.ts</code>（1 个）</td></tr>
 </table>
 </div>
 
-<p>全部通过：后端单元 <b>95</b>、集成 <b>133</b>（M4 前 84、107），ruff 与依赖检查无报错；前端单元 <b>30</b>、端到端 <b>41</b>（M4 前 27、40），oxlint 与生产构建无报错（全仓合计 <b>299</b> 个自动化测试）。</p>
+<p>全部通过：后端单元 <b>95</b>、集成 <b>134</b>（M4 前 84、107），ruff 与依赖检查无报错；前端单元 <b>30</b>、端到端 <b>41</b>（M4 前 27、40），oxlint 与生产构建无报错（全仓合计 <b>300</b> 个自动化测试）。</p>
 
 <p><b>文档</b>：PLAN §7 M4 打勾；DECISIONS 新增 D34（实现时的取舍，待确认）；STATUS 补了“M4 记录”、取舍 54～64 并关闭未决问题 6；README、<a href="M1.6_监督与超时总表.md">监督与超时总表</a>、<a href="01_运行链路.md">运行链路</a> 全部同步至 M4 现状；<a href="02_代码导读/M4_可靠性.md">代码导读 M4</a> 补齐开头总览与 M4-1～M4-7 完整记录。</p>
 

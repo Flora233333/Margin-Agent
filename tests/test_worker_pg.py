@@ -3,6 +3,7 @@
 默认不跑；运行：conda run -n margin pytest -m integration
 """
 
+import contextlib
 import json
 import secrets
 import socket
@@ -18,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from margin import compose, lease, live, runs
 from margin import semaphore as semaphore_mod
+from margin import worker as worker_mod
 from margin.dispatcher import (
     TICK_SECONDS,
     dispatch_once,
@@ -1698,3 +1700,134 @@ def test_cancel_waiting_on_attempt_lock_during_auto_retry_loops_and_cancels_new_
         (1, "submit", "failed"),
         (2, "retry", "cancelled"),
     ]
+
+
+def test_cancel_while_waiting_on_understanding_exits_fast_or_fires_stuck_kill_when_wedged(
+    db, load, live_redis, monkeypatch
+):
+    """M4 审查 P1 回归：主线程在 finalize -> suspend_phase() 等待后台理解题目期间用户点击取消：
+    1. 常规排队：后台理解在等 Redis 模型名额时，取消后主线程与后台线程 <1s 内退出，不触发强退；
+    2. 极端死锁：后台理解僵死在不可中断的 save_understanding 里（此时主线程已清掉 _phase_name），
+       取消后主线程立即放弃撰写，且监督者在满 STUCK_GRACE_SECONDS 后触发 on_stuck_kill 回收槽位。"""
+    monkeypatch.setattr(lease, "SUPERVISOR_EVERY_SECONDS", 0.025)
+    monkeypatch.setattr(lease, "RENEW_EVERY_SECONDS", 0.075)
+    monkeypatch.setattr(lease, "STUCK_GRACE_SECONDS", 0.15)
+    monkeypatch.setattr(semaphore_mod, "POLL_MIN_SECONDS", 0.02)
+    monkeypatch.setattr(semaphore_mod, "POLL_MAX_SECONDS", 0.04)
+
+    # 1) 常规排队：后台理解等唯一模型名额，主线程进 suspend_phase 等结果 -> 取消后快退且零强杀
+    prefix = f"test:cancel_und:{secrets.token_hex(4)}:"
+    sem = ModelSemaphore(live_redis, default_limit=1, prefix=prefix)
+    run_normal = submit(db, "k-cancel-und-queued", answer_format=None)
+    normal_kills: list[bool] = []
+    blocker_held: list[str] = []
+    und_gate = threading.Event()
+    orig_suspend = lease.LeaseKeeper.suspend_phase
+    orig_understand_fn = worker_mod.understand
+
+    def delayed_understand(llm_arg, question_arg):
+        # 等主循环跑完两步借还名额并把外部名额锁住后，后台理解再去抢这张唯一名额
+        und_gate.wait(timeout=3.0)
+        return orig_understand_fn(llm_arg, question_arg)
+
+    try:
+        entered_wait_1 = threading.Event()
+
+        @contextlib.contextmanager
+        def observe_suspend_1(self):
+            with orig_suspend(self):
+                # 主线程已跨过两次 chat() 借牌，此时占住唯一名额并放行后台理解去排队等名额
+                tok = sem.try_acquire("DeepSeek")
+                assert tok is not None
+                blocker_held.append(tok)
+                und_gate.set()
+                entered_wait_1.set()
+                yield
+
+        monkeypatch.setattr(lease.LeaseKeeper, "suspend_phase", observe_suspend_1)
+        monkeypatch.setattr(worker_mod, "understand", delayed_understand)
+
+        llm_1 = FakeLLM(
+            [call("search_docs", query="甲公司"), call("finalize", answers=["120.5"])],
+            understand=UNDERSTOOD,
+            compose="绝不该执行撰写",
+        )
+        t1 = threading.Thread(
+            target=execute,
+            args=(db, load, lambda _m: llm_1, live_redis, 1, "worker-normal"),
+            kwargs={"semaphore": sem, "on_stuck_kill": lambda: normal_kills.append(True)},
+            daemon=True,
+        )
+        t1.start()
+        assert entered_wait_1.wait(timeout=2.0)
+        time.sleep(0.05)  # 让后台理解进入信号量排队等待
+        t0 = time.monotonic()
+        assert runs.cancel_run(db, OWNER, run_normal, attempt_no=1, live_redis=live_redis) == (
+            "cancelled",
+            True,
+        )
+        t1.join(timeout=1.5)
+        assert not t1.is_alive()
+        assert time.monotonic() - t0 < 0.5
+        assert normal_kills == []
+        assert llm_1.completions == []  # 既未调理解模型，也未进 compose
+    finally:
+        for tok in blocker_held:
+            sem.release("DeepSeek", tok)
+        live_redis.delete(f"{prefix}DeepSeek")
+
+    # 2) 极端死锁：后台理解调完模型后卡死在 save_understanding 里；主线程处于 suspend_phase
+    monkeypatch.setattr(worker_mod, "understand", orig_understand_fn)
+    run_wedged = submit(db, "k-cancel-und-wedged", answer_format=None)
+    save_blocked = threading.Event()
+    entered_wait_2 = threading.Event()
+    release_save = threading.Event()
+    stuck_killed = threading.Event()
+    orig_save = lease.save_understanding
+
+    @contextlib.contextmanager
+    def observe_suspend_2(self):
+        with orig_suspend(self):
+            entered_wait_2.set()
+            yield
+
+    def wedged_save(*args, **kwargs):
+        save_blocked.set()
+        release_save.wait(timeout=4.0)
+        return orig_save(*args, **kwargs)
+
+    def fake_kill_wedged() -> None:
+        stuck_killed.set()
+        release_save.set()  # 测试进程不真调 os._exit，记录强杀触发后放行阻塞线程收尾
+
+    monkeypatch.setattr(lease.LeaseKeeper, "suspend_phase", observe_suspend_2)
+    monkeypatch.setattr(lease, "save_understanding", wedged_save)
+
+    llm_2 = FakeLLM(
+        [call("search_docs", query="甲公司"), call("finalize", answers=["120.5"])],
+        understand=UNDERSTOOD,
+        compose="绝不该执行撰写",
+    )
+    t2 = threading.Thread(
+        target=execute,
+        args=(db, load, lambda _m: llm_2, live_redis, 2, "worker-wedged"),
+        kwargs={"on_stuck_kill": fake_kill_wedged},
+        daemon=True,
+    )
+    try:
+        t2.start()
+        assert save_blocked.wait(timeout=2.0)
+        assert entered_wait_2.wait(timeout=2.0)
+        assert runs.cancel_run(db, OWNER, run_wedged, attempt_no=1, live_redis=live_redis) == (
+            "cancelled",
+            True,
+        )
+        # 在缩短后的 0.15s 强退宽限期内准时触发 on_stuck_kill（不再因 suspend 清空阶段而漏杀）
+        assert stuck_killed.wait(timeout=0.8)
+        t2.join(timeout=2.0)
+        assert not t2.is_alive()
+        assert llm_2.completions == ["understand"]  # 主线程在 finalize 即中断，未进入 compose
+        assert runs.get_run(db, OWNER, run_wedged)["status"] == "cancelled"
+    finally:
+        release_save.set()
+        t2.join(timeout=2.0)

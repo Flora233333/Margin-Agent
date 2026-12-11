@@ -17,7 +17,7 @@ import re
 import socket
 import threading
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from functools import cache
 from typing import Any
 
@@ -153,6 +153,16 @@ def _understand(
     except lease.LeaseLost:
         pass  # 执行权已被取代：标题不写了；主线程下一次提交步骤时也会发现并停止
     return understood.answer_format, understood.label
+
+
+def _wait_understood(understood: Future[Guess], keeper: lease.LeaseKeeper) -> Guess:
+    """等待后台理解题目的结果；一旦监督者发出停止信号（取消/失权/满 20 分钟），立即中断等待。"""
+    while True:
+        keeper.check_stop()
+        try:
+            return understood.result(timeout=0.05)
+        except TimeoutError:
+            continue
 
 
 class _SupervisedLLM:
@@ -354,7 +364,7 @@ def execute(
                         return stored
                     # 等待后台理解（可能排队等名额）期间暂停工具 60s 计时，防正常排队被误判卡死
                     with keeper.suspend_phase():
-                        return understood.result()
+                        return _wait_understood(understood, keeper)
 
                 tools = _tools_with_guessed_format(wait_guess)
             with keeper.phase("load", lease.LOAD_BUDGET_SECONDS):
@@ -394,7 +404,8 @@ def execute(
                     on_text=lambda text: publish(turn, "answer", text),
                 )
             if understood is not None:
-                understood.result()  # 让 run_understood 事件排在 attempt_finished 前面
+                # 让 run_understood 事件排在 attempt_finished 前面；取消/失权时不再死等
+                _wait_understood(understood, keeper)
             with keeper.phase("finish", lease.FINISH_BUDGET_SECONDS):
                 lease.finish(engine, held, trace.final, trace.violation, written)
         except lease.LeaseLost:
