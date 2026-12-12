@@ -2,6 +2,7 @@
 
 几张表的关系：
     users ─< runs ─< attempts ─< steps
+      │         │          ├──< llm_calls（每次模型 HTTP 调用账本，M5）
       │         │          └──< outbox
       │         └──< events
       ├──< sessions（登录状态，M3a）
@@ -11,6 +12,7 @@
     run      = 用户提交的一道题
     attempt  = 这道题的一次执行；用户点“重新生成”就新建一条，旧的保留
     step     = 一次执行里的一轮（模型调了哪个工具、参数、结果）
+    llm_call = 一次真实发出的模型 HTTP 请求（含理解题目、撰写回答、失败重试与接管前调用）
     event    = 给前端看的事件流，按 seq 编号，断线后按 seq 补发
     outbox   = “要把这个 attempt 投递给 Celery”的待办记录，见 dispatcher.py
 
@@ -154,6 +156,38 @@ class Step(Base):
     llm_ms: Mapped[int]  # 这一轮模型调用耗时
     prompt_tokens: Mapped[int]
     completion_tokens: Mapped[int]
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class LLMCall(Base):
+    """一次真实发出的模型 HTTP 调用记录（迁移 0011，M5 调用账本与开发者视图）。
+
+    为什么单独建表，而不是复用 steps：
+        steps 只记“成功调了工具的一步”，而理解题目（understand）、撰写回答（compose）、
+        没调工具的协议修复轮、429 网关重试、流式断流重做、旧 worker 失权前调用都不在 steps 里。
+        只追加不回改地记在这里，才能完整观测成本、排队等牌时间与首字延迟（TTFT）。
+    """
+
+    __tablename__ = "llm_calls"
+    __table_args__ = (Index("ix_llm_calls_attempt_id", "attempt_id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    attempt_id: Mapped[int] = mapped_column(ForeignKey("attempts.id"))
+    lease_epoch: Mapped[int]  # 发起调用时 worker 持有的租约代次（区分原 worker 与接管 worker）
+    purpose: Mapped[str] = mapped_column(Text)  # understand / harness / compose
+    step_no: Mapped[int | None]  # 主循环轮次 turn；understand 与 compose 为空
+    turn_retry: Mapped[int] = mapped_column(server_default="0")  # 单轮超时/断流重做序号（0/1）
+    http_retry: Mapped[int] = mapped_column(server_default="0")  # 网关退避重试序号（0..3）
+    model: Mapped[str] = mapped_column(Text)
+    started_at: Mapped[datetime]  # 拿到并发名额、真正发起 HTTP 调用的时刻（并行线程按它排序）
+    wait_ms: Mapped[int]  # 在 Redis 信号量排队等名额的毫秒数
+    # 流式首字延迟 TTFT（首个非空思考/正文/工具块；断流也保留已测得的值；非流式或首包前失败为空）
+    first_token_ms: Mapped[int | None]
+    duration_ms: Mapped[int]  # 本次 HTTP 请求自身耗时（毫秒，不含 wait_ms）
+    # 未拿到 usage 时存 NULL，绝不填 0 污染均值
+    prompt_tokens: Mapped[int | None]
+    completion_tokens: Mapped[int | None]
+    status: Mapped[str] = mapped_column(Text)  # "ok" 或脱敏错误码（describe_error）
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
 

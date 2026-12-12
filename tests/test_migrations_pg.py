@@ -13,7 +13,7 @@ from sqlalchemy import text, update
 from sqlalchemy.orm import Session
 
 from margin import runs
-from margin.models import Attempt
+from margin.models import Attempt, LLMCall
 
 pytestmark = pytest.mark.integration
 
@@ -130,3 +130,56 @@ def test_upgrade_0010_adds_nullable_checkpoint_column_preserving_existing_attemp
             text("SELECT checkpoint IS NULL FROM attempts WHERE id = :id"), {"id": attempt_id}
         ).scalar_one()
     assert is_sql_null is True
+
+
+def test_upgrade_0011_creates_llm_calls_table_and_passes_alembic_check(db):
+    """迁移 0011：新建 llm_calls 调用账本表，ORM 定义与数据库结构通过 alembic check，
+    且半截失败调用的 NULL Token 与 0ms 首字延迟都能原样落库。"""
+    from datetime import UTC, datetime
+
+    config = alembic_config(db)
+    command.downgrade(config, "0010")
+    with db.begin() as conn:
+        run_id = conn.execute(
+            text(
+                "INSERT INTO runs (owner_id, idempotency_key, question, model) "
+                "VALUES (1, 'pre-0011', '甲公司营业收入？', 'DeepSeek') RETURNING id"
+            )
+        ).scalar_one()
+        attempt_id = conn.execute(
+            text(
+                "INSERT INTO attempts (run_id, attempt_no, trigger, model) "
+                "VALUES (:run_id, 1, 'submit', 'DeepSeek') RETURNING id"
+            ),
+            {"run_id": run_id},
+        ).scalar_one()
+
+    command.upgrade(config, "head")
+    command.check(config)
+
+    t0 = datetime(2026, 12, 12, 13, 0, tzinfo=UTC)
+    with Session(db) as session, session.begin():
+        failed_call = LLMCall(
+            attempt_id=attempt_id,
+            lease_epoch=1,
+            purpose="harness",
+            step_no=0,
+            model="DeepSeek",
+            started_at=t0,
+            wait_ms=12,
+            first_token_ms=0,
+            duration_ms=450,
+            prompt_tokens=None,
+            completion_tokens=None,
+            status="LLMIncompleteStream",
+        )
+        session.add(failed_call)
+
+    with Session(db) as session:
+        saved = session.query(LLMCall).filter_by(attempt_id=attempt_id).one()
+        assert saved.turn_retry == 0
+        assert saved.http_retry == 0
+        assert saved.first_token_ms == 0
+        assert saved.prompt_tokens is None
+        assert saved.completion_tokens is None
+        assert saved.created_at is not None

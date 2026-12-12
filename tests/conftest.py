@@ -123,8 +123,10 @@ def hub(database_url):
 def db(engine):
     """每个测试开始前清空业务表（保留迁移预置的开发用户，并把它恢复成没有密码），测试之间互不影响。"""
     with engine.begin() as conn:
-        conn.execute(text("TRUNCATE runs, attempts, steps, events, outbox, block_vectors, sessions"
-                          " RESTART IDENTITY"))
+        conn.execute(text(
+            "TRUNCATE runs, attempts, steps, llm_calls, events, outbox, block_vectors, sessions"
+            " RESTART IDENTITY"
+        ))
         conn.execute(text("DELETE FROM users WHERE id <> 1"))
         conn.execute(text("UPDATE users SET password_hash = NULL"))
     return engine

@@ -14,7 +14,14 @@ import pytest
 
 from margin import worker
 from margin.assembly import build_llm
-from margin.llm import LLMCallAborted, LLMTimeout, OpenAICompatibleClient, call_abort
+from margin.llm import (
+    LLMCallAborted,
+    LLMIncompleteStream,
+    LLMTimeout,
+    OpenAICompatibleClient,
+    call_abort,
+    observe_llm_call,
+)
 from margin.llm import client as llm_client
 from margin.settings import Settings
 
@@ -395,3 +402,102 @@ def test_call_abort_interrupts_silent_gateway_within_half_second(monkeypatch, se
         client.close()
         aborter.join(timeout=2.0)
         srv.join(timeout=2.0)
+
+
+class _DelayedSSEStream(httpx.SyncByteStream):
+    """按给定延迟依次吐出 SSE 帧，用于测试首字延迟（TTFT）和中途断流。"""
+
+    def __init__(self, frames: list[tuple[float, bytes]]) -> None:
+        self._frames = frames
+
+    def __iter__(self):
+        for delay, data in self._frames:
+            if delay > 0:
+                time.sleep(delay)
+            yield data
+
+
+def _sse_frame(obj: dict) -> bytes:
+    return f"data: {json.dumps(obj, ensure_ascii=False)}\n\n".encode()
+
+
+def test_ttft_ignores_empty_role_frame_and_supports_tool_only_stream_and_non_stream():
+    """流式 TTFT 从真正吐出首个思考/正文/工具块起算（忽略空 role 帧）；非流式 TTFT 为 None。"""
+    tool_piece = {
+        "index": 0,
+        "id": "c1",
+        "type": "function",
+        "function": {"name": "search_docs", "arguments": "{}"},
+    }
+
+    def stream_handler(request: httpx.Request) -> httpx.Response:
+        usage_chunk = {"choices": [], "usage": {"prompt_tokens": 88, "completion_tokens": 12}}
+        tail_piece = {"index": 0, "function": {"arguments": ""}}
+        frames = [
+            (0.0, _sse_frame(delta(role="assistant", content=""))),
+            (0.06, _sse_frame(delta(tool_calls=[tool_piece]))),
+            # 后续块明显更晚到达：验证 TTFT 锁定在首块输出，不会被后续块覆盖成总耗时
+            (0.15, _sse_frame(delta(tool_calls=[tail_piece]))),
+            (0.0, _sse_frame(usage_chunk)),
+            (0.0, b"data: [DONE]\n\n"),
+        ]
+        return httpx.Response(
+            200,
+            stream=_DelayedSSEStream(frames),
+            headers={"content-type": "text/event-stream"},
+        )
+
+    with observe_llm_call() as obs:
+        resp = make_client(stream_handler).chat(
+            MESSAGES, TOOLS, 256, "auto", on_delta=lambda *_: None
+        )
+    assert resp.first_token_ms is not None and 45 <= resp.first_token_ms < 160
+    assert obs.first_token_ms == resp.first_token_ms
+    assert (obs.prompt_tokens, obs.completion_tokens) == (88, 12)
+
+    def once_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={
+            "choices": [{"message": {"content": "标题"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 30, "completion_tokens": 5},
+        })
+
+    with observe_llm_call() as once_obs:
+        once_resp = make_client(once_handler).complete(MESSAGES, 128)
+    assert once_resp.first_token_ms is None
+    assert once_obs.first_token_ms is None
+    assert (once_obs.prompt_tokens, once_obs.completion_tokens) == (30, 5)
+
+
+def test_observe_llm_call_preserves_ttft_and_usage_on_midstream_drop_and_none_before_output():
+    """首字前报错时 TTFT 与 Token 保持 None；已出首字（甚至收到 usage）后缺 [DONE] 断流时，
+    虽抛 LLMIncompleteStream，但观测容器仍完整保留已测得的 TTFT 和 Token。"""
+    def pre_token_drop(request: httpx.Request) -> httpx.Response:
+        frames = [(0.0, _sse_frame(delta(role="assistant", content="")))]
+        return httpx.Response(
+            200,
+            stream=_DelayedSSEStream(frames),
+            headers={"content-type": "text/event-stream"},
+        )
+
+    with observe_llm_call() as empty_obs, pytest.raises(LLMIncompleteStream):
+        make_client(pre_token_drop).chat(MESSAGES, TOOLS, 256, "auto", on_delta=lambda *_: None)
+    assert empty_obs.first_token_ms is None
+    assert empty_obs.prompt_tokens is None
+    assert empty_obs.completion_tokens is None
+
+    def midstream_drop(request: httpx.Request) -> httpx.Response:
+        usage_chunk = {"choices": [], "usage": {"prompt_tokens": 150, "completion_tokens": 19}}
+        frames = [
+            (0.05, _sse_frame(delta(reasoning="先查年报"))),
+            (0.0, _sse_frame(usage_chunk)),
+        ]
+        return httpx.Response(
+            200,
+            stream=_DelayedSSEStream(frames),
+            headers={"content-type": "text/event-stream"},
+        )
+
+    with observe_llm_call() as partial_obs, pytest.raises(LLMIncompleteStream):
+        make_client(midstream_drop).chat(MESSAGES, TOOLS, 256, "auto", on_delta=lambda *_: None)
+    assert partial_obs.first_token_ms is not None and partial_obs.first_token_ms >= 35
+    assert (partial_obs.prompt_tokens, partial_obs.completion_tokens) == (150, 19)

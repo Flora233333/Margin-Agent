@@ -3,6 +3,7 @@
 from .client import (
     ChatModel,
     LLMCallAborted,
+    LLMCallObservation,
     LLMIncompleteStream,
     LLMResponse,
     LLMTimeout,
@@ -13,11 +14,13 @@ from .client import (
     describe_error,
     is_retryable_before_output,
     is_retryable_for_attempt,
+    observe_llm_call,
 )
 
 __all__ = [
     "ChatModel",
     "LLMCallAborted",
+    "LLMCallObservation",
     "LLMIncompleteStream",
     "LLMResponse",
     "LLMTimeout",
@@ -28,4 +31,5 @@ __all__ = [
     "describe_error",
     "is_retryable_before_output",
     "is_retryable_for_attempt",
+    "observe_llm_call",
 ]

@@ -65,6 +65,10 @@ T = TypeVar("T")
 _call_deadline: ContextVar[tuple[float, float] | None] = ContextVar("_call_deadline", default=None)
 # 当前线程这次调用的中断检查回调（返回真值或直接抛 LeaseLost / AttemptDeadlineExceeded 即断开连接）
 _call_abort: ContextVar[Callable[[], Any] | None] = ContextVar("_call_abort", default=None)
+# 当前线程单次 HTTP 模型调用的观测容器（即使流在中途断流抛错，外层也能读到已测得的 TTFT 和 usage）
+_call_observation: ContextVar[LLMCallObservation | None] = ContextVar(
+    "_call_observation", default=None
+)
 
 
 class LLMTimeout(Exception):
@@ -151,6 +155,43 @@ def call_abort(check: Callable[[], Any]) -> Iterator[None]:
 
 
 @dataclass
+class LLMCallObservation:
+    """单次 HTTP 模型调用的实时观测数据（M5-1）。
+
+    为什么不直接只靠 LLMResponse 返回：
+        流式请求可能在吐出首字甚至收到 usage 块后、见到 `data: [DONE]` 前突然断流或被取消，
+        此时客户端会抛异常而不返回 LLMResponse。把观测容器挂在本次调用的 ContextVar 上，
+        外层记账器即使在异常分支里也能读到这次失败调用已经测得的首字延迟（TTFT）与 Token 数。
+    """
+
+    first_token_ms: int | None = None
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+
+    def record_usage(self, usage: dict[str, Any] | None) -> None:
+        """从网关 usage 字段提取整数 Token 数；未返回或缺失的字段保持 None。"""
+        if not isinstance(usage, dict):
+            return
+        prompt = usage.get("prompt_tokens")
+        completion = usage.get("completion_tokens")
+        if isinstance(prompt, int) and not isinstance(prompt, bool):
+            self.prompt_tokens = prompt
+        if isinstance(completion, int) and not isinstance(completion, bool):
+            self.completion_tokens = completion
+
+
+@contextmanager
+def observe_llm_call() -> Iterator[LLMCallObservation]:
+    """为单次 HTTP 模型调用创建独立的线程内观测容器（每次重试都应新建一个，互不串写）。"""
+    obs = LLMCallObservation()
+    token = _call_observation.set(obs)
+    try:
+        yield obs
+    finally:
+        _call_observation.reset(token)
+
+
+@dataclass
 class LLMResponse:
     content: str | None  # 模型的可见回复（调用工具时通常为空）
     reasoning: str | None  # 思考过程，没有就是 None
@@ -158,6 +199,7 @@ class LLMResponse:
     tool_calls: list[dict[str, Any]]
     usage: dict[str, Any] = field(default_factory=dict)  # prompt_tokens / completion_tokens
     finish_reason: str | None = None
+    first_token_ms: int | None = None  # 流式首字延迟（毫秒）；非流式调用为 None
 
 
 class ChatModel(Protocol):
@@ -571,6 +613,17 @@ def _iter_sse_lines(
         yield bytes(buf).decode("utf-8")
 
 
+def _delta_has_output(delta: dict[str, Any]) -> bool:
+    """判断流式 delta 是否已经包含模型生成的首个有效片段（忽略开头的空 role 帧）。"""
+    if delta.get("reasoning_content") or delta.get("reasoning") or delta.get("content"):
+        return True
+    for piece in delta.get("tool_calls") or []:
+        fn = piece.get("function") or {}
+        if piece.get("id") or fn.get("name") or fn.get("arguments"):
+            return True
+    return False
+
+
 class OpenAICompatibleClient:
     def __init__(self, base_url: str, model: str, api_key: str = "", *,
                  total_timeout: float = TOTAL_TIMEOUT,
@@ -646,13 +699,17 @@ class OpenAICompatibleClient:
                 raise
         _check_deadline(deadline, budget)
         data = json.loads(b"".join(chunks))
+        usage = data.get("usage") or {}
+        obs = _call_observation.get()
+        if obs is not None:
+            obs.record_usage(usage)
         choice = data["choices"][0]
         message = choice["message"]
         return LLMResponse(
             content=message.get("content"),
             reasoning=message.get("reasoning_content") or message.get("reasoning"),
             tool_calls=message.get("tool_calls") or [],
-            usage=data.get("usage") or {},
+            usage=usage,
             finish_reason=choice.get("finish_reason"),
         )
 
@@ -671,8 +728,11 @@ class OpenAICompatibleClient:
         calls: dict[int, dict[str, Any]] = {}
         usage: dict[str, Any] = {}
         finish_reason = None
+        first_token_ms: int | None = None
+        obs = _call_observation.get()
 
-        remaining = max(0.001, deadline - time.monotonic())
+        started = time.monotonic()
+        remaining = max(0.001, deadline - started)
         connect = min(CONNECT_TIMEOUT, remaining)
         step = min(READ_TIMEOUT, remaining)
         timeout = httpx.Timeout(step, connect=connect, pool=connect)
@@ -691,12 +751,21 @@ class OpenAICompatibleClient:
                     # vLLM 生成报错后仍可能发送 [DONE]，先检查错误帧再跳过没有 choices 的块。
                     if chunk.get("error") is not None:
                         raise LLMIncompleteStream("模型在流式输出中返回错误")
-                    usage = chunk.get("usage") or usage
+                    if chunk.get("usage"):
+                        usage = chunk["usage"]
+                        if obs is not None:
+                            obs.record_usage(usage)
                     if not chunk.get("choices"):
                         continue
                     choice = chunk["choices"][0]
                     finish_reason = choice.get("finish_reason") or finish_reason
                     delta = choice.get("delta") or {}
+
+                    # 用 is None 判断，避免 0ms 被误判成“尚未记录”而在后续块被覆盖
+                    if first_token_ms is None and _delta_has_output(delta):
+                        first_token_ms = max(0, int((time.monotonic() - started) * 1000))
+                        if obs is not None and obs.first_token_ms is None:
+                            obs.first_token_ms = first_token_ms
 
                     think = delta.get("reasoning_content") or delta.get("reasoning")
                     if think:
@@ -726,6 +795,7 @@ class OpenAICompatibleClient:
             tool_calls=[calls[i] for i in sorted(calls)],
             usage=usage,
             finish_reason=finish_reason,
+            first_token_ms=first_token_ms,
         )
 
     def close(self) -> None:
