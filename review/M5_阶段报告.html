@@ -1,0 +1,1075 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>M5 阶段报告：评测回放、调用账本、开发者视图与五组 A/B 消融实验</title>
+<style>
+:root {
+  --bg: #fbfaf7; --fg: #1f2328; --muted: #656d76; --card: #ffffff; --border: #d8dee4;
+  --code-bg: #f3f2ee; --hl: #fff1b8;
+  --disp: #2563eb; --disp-bg: #e8effd;
+  --worker: #15803d; --worker-bg: #e6f4ea;
+  --mq: #c2410c; --mq-bg: #fdeee5;
+  --pg: #7c3aed; --pg-bg: #f1eafd;
+  --web: #0e7490; --web-bg: #e0f4f8;
+  --warn: #b91c1c; --warn-bg: #fdecec;
+  --old: #8a8f98; --old-bg: #f0f1f3;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #16181c; --fg: #e6e6e6; --muted: #9aa3ad; --card: #1e2126; --border: #343a42;
+    --code-bg: #23272e; --hl: #4a4020;
+    --disp: #7aa7ff; --disp-bg: #1d2a44; --worker: #5fd08a; --worker-bg: #183224;
+    --mq: #ff9a63; --mq-bg: #3a2418; --pg: #b79cff; --pg-bg: #2a2140;
+    --web: #5cc8dc; --web-bg: #173238; --warn: #ff7b7b; --warn-bg: #3d1e1e;
+    --old: #9aa3ad; --old-bg: #262a30;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #16181c; --fg: #e6e6e6; --muted: #9aa3ad; --card: #1e2126; --border: #343a42;
+  --code-bg: #23272e; --hl: #4a4020;
+  --disp: #7aa7ff; --disp-bg: #1d2a44; --worker: #5fd08a; --worker-bg: #183224;
+  --mq: #ff9a63; --mq-bg: #3a2418; --pg: #b79cff; --pg-bg: #2a2140;
+  --web: #5cc8dc; --web-bg: #173238; --warn: #ff7b7b; --warn-bg: #3d1e1e;
+  --old: #9aa3ad; --old-bg: #262a30;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg);
+  font: 15px/1.75 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+main { max-width: 1080px; margin: 0 auto; padding: 32px 16px 80px; }
+h1 { font-size: 26px; margin: 0 0 4px; }
+h2 { font-size: 21px; margin: 52px 0 12px; padding-top: 14px; border-top: 1px solid var(--border); }
+h3 { font-size: 17px; margin: 28px 0 8px; }
+h4 { font-size: 15px; margin: 14px 0 6px; }
+p { margin: 8px 0; }
+.sub { color: var(--muted); margin: 0 0 16px; }
+a { color: var(--disp); }
+code { font-family: "Cascadia Code", Consolas, monospace; font-size: 13px;
+  background: var(--code-bg); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+pre { background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px;
+  padding: 12px 14px; overflow-x: auto; font: 13px/1.6 "Cascadia Code", Consolas, monospace; margin: 8px 0; }
+pre .c { color: var(--muted); }
+table { border-collapse: collapse; width: 100%; margin: 10px 0; font-size: 13.8px; }
+th, td { border: 1px solid var(--border); padding: 6px 9px; text-align: left; vertical-align: top; }
+th { background: var(--code-bg); font-weight: 600; }
+.wrap { overflow-x: auto; }
+.card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px 18px; margin: 14px 0; }
+.lead { border-left: 4px solid var(--disp); font-size: 15.5px; }
+.note { background: var(--warn-bg); border-left: 4px solid var(--warn); padding: 10px 14px; border-radius: 6px; margin: 12px 0; }
+.good { background: var(--worker-bg); border-left: 4px solid var(--worker); padding: 10px 14px; border-radius: 6px; margin: 12px 0; }
+.info { background: var(--disp-bg); border-left: 4px solid var(--disp); padding: 10px 14px; border-radius: 6px; margin: 12px 0; }
+.tag { display: inline-block; font-size: 12px; padding: 0 7px; border-radius: 10px; font-weight: 600; white-space: nowrap; line-height: 20px; }
+.t-disp { color: var(--disp); background: var(--disp-bg); }
+.t-worker { color: var(--worker); background: var(--worker-bg); }
+.t-mq { color: var(--mq); background: var(--mq-bg); }
+.t-pg { color: var(--pg); background: var(--pg-bg); }
+.t-web { color: var(--web); background: var(--web-bg); }
+.t-pass { color: var(--worker); background: var(--worker-bg); }
+.t-fix { color: var(--warn); background: var(--warn-bg); }
+.t-old { color: var(--old); background: var(--old-bg); }
+.toc { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 3px 18px; font-size: 14px; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; margin: 14px 0; }
+.stat { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; }
+.stat b { display: block; font-size: 23px; line-height: 1.3; }
+.stat span { color: var(--muted); font-size: 13px; }
+.cols { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+@media (max-width: 760px) { .cols { grid-template-columns: 1fr; } }
+.cols .card { margin: 0; }
+.flow { display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
+.flow .s { border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; background: var(--card); }
+.flow .s.bad { border-color: var(--warn); background: var(--warn-bg); }
+.flow .s.ok { border-color: var(--worker); background: var(--worker-bg); }
+.flow .arrow { color: var(--muted); text-align: center; line-height: 1; }
+.commit { display: grid; grid-template-columns: 92px 1fr; gap: 5px 14px; }
+.commit .id { font-family: "Cascadia Code", Consolas, monospace; font-size: 13px; color: var(--muted); }
+details { border: 1px solid var(--border); border-radius: 10px; background: var(--card); margin: 10px 0; }
+details > summary { cursor: pointer; padding: 10px 16px; font-weight: 600; list-style: none; }
+details > summary::-webkit-details-marker { display: none; }
+details > summary::before { content: "▸"; display: inline-block; width: 16px; color: var(--muted); transition: transform .15s; }
+details[open] > summary::before { transform: rotate(90deg); }
+details .body { padding: 0 18px 14px; }
+figure { margin: 10px 0; }
+figure img { max-width: 100%; border: 1px solid var(--border); border-radius: 8px; display: block; }
+figcaption { font-size: 13px; color: var(--muted); margin-top: 4px; }
+.kv { display: grid; grid-template-columns: 64px 1fr; gap: 2px 12px; font-size: 14px; }
+.kv dt { color: var(--muted); font-weight: 600; }
+.kv dd { margin: 0; }
+.check { display: flex; gap: 10px; align-items: flex-start; }
+.check input { margin-top: 6px; flex: none; width: 16px; height: 16px; }
+.check label { flex: 1; }
+.tcard { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 12px 16px; margin: 12px 0; }
+.tcard .check label { font-size: 15px; }
+.tcard .kv { grid-template-columns: 104px 1fr; margin: 8px 0 0 26px; gap: 4px 12px; }
+.tcard .kv dt:last-of-type, .tcard .kv dd:last-of-type { color: var(--worker); }
+@media (max-width: 640px) { .tcard .kv { grid-template-columns: 1fr; margin-left: 0; } .tcard .kv dd { margin-bottom: 6px; } }
+.small { font-size: 13px; color: var(--muted); }
+.theme { position: fixed; top: 12px; right: 12px; font-size: 13px; border: 1px solid var(--border);
+  background: var(--card); color: var(--fg); border-radius: 8px; padding: 4px 10px; cursor: pointer; z-index: 20; }
+.svg-box { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 12px; margin: 12px 0; overflow-x: auto; }
+.qa-card { background: var(--card); border: 1px solid var(--border); border-left: 4px solid var(--pg); border-radius: 10px; padding: 14px 18px; margin: 12px 0; }
+.qa-card h4 { margin: 0 0 6px; font-size: 15.5px; color: var(--fg); }
+
+/* 交互式链路动图舞台 */
+.anim-box { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin: 16px 0 24px; box-shadow: 0 2px 10px rgba(0,0,0,.03); }
+.anim-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.anim-tab { border: 1px solid var(--border); background: var(--code-bg); color: var(--fg); border-radius: 8px;
+  padding: 6px 12px; font-size: 13.5px; font-weight: 600; cursor: pointer; transition: all .15s; }
+.anim-tab:hover { border-color: var(--disp); }
+.anim-tab.active { background: var(--disp-bg); color: var(--disp); border-color: var(--disp); }
+.anim-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 8px 10px; background: var(--code-bg); border-radius: 8px; margin-bottom: 12px; }
+.anim-btns { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.anim-btn { border: 1px solid var(--border); background: var(--card); color: var(--fg); border-radius: 6px;
+  padding: 4px 10px; font-size: 13px; cursor: pointer; font-weight: 600; }
+.anim-btn:hover { border-color: var(--disp); color: var(--disp); }
+.anim-btn.primary { background: var(--disp); color: #fff; border-color: var(--disp); }
+.anim-dots { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.anim-dot { width: 26px; height: 26px; border-radius: 50%; border: 1px solid var(--border); background: var(--card);
+  color: var(--muted); font-size: 12px; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+.anim-dot.active { background: var(--disp); color: #fff; border-color: var(--disp); transform: scale(1.08); }
+.anim-dot.done { border-color: var(--disp); color: var(--disp); }
+.anim-stage-wrap { width: 100%; overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); }
+.anim-svg { display: block; width: 100%; min-width: 780px; height: auto; user-select: none; }
+.anim-svg .node-rect { fill: var(--card); stroke: var(--border); stroke-width: 1.5; transition: stroke .2s, stroke-width .2s; }
+.anim-svg .node-active { stroke-width: 2.6; }
+.anim-svg .node-ok { stroke: var(--worker) !important; stroke-width: 2.5; }
+.anim-svg .node-pg { stroke: var(--pg) !important; stroke-width: 2.5; }
+.anim-svg .node-mq { stroke: var(--mq) !important; stroke-width: 2.5; }
+.anim-svg .node-disp { stroke: var(--disp) !important; stroke-width: 2.5; }
+.anim-svg .node-web { stroke: var(--web) !important; stroke-width: 2.5; }
+.anim-svg .ntitle { font-size: 13px; font-weight: 700; fill: var(--fg); }
+.anim-svg .nsub { font-size: 11.5px; font-family: "Cascadia Code", Consolas, monospace; fill: var(--muted); }
+.anim-svg .nsub.hi { fill: var(--fg); font-weight: 600; }
+.anim-svg .nsub.good { fill: var(--worker); font-weight: 700; }
+.anim-svg .nsub.bad { fill: var(--warn); font-weight: 700; }
+.anim-svg .beam-track { fill: none; stroke-width: 2.4; stroke-dasharray: 6 5; animation: beamDash .7s linear infinite; opacity: .88; }
+@keyframes beamDash { to { stroke-dashoffset: -22; } }
+.anim-caption { margin-top: 12px; padding: 12px 15px; border-radius: 8px; background: var(--code-bg); border-left: 4px solid var(--disp); }
+.anim-caption .step-head { font-weight: 700; font-size: 15px; margin-bottom: 4px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.anim-caption .step-desc { font-size: 14px; margin: 0; line-height: 1.7; }
+</style>
+</head>
+<body>
+<button class="theme" id="theme" type="button">深色 / 浅色</button>
+<main>
+
+<h1>M5 阶段报告：评测回放、调用账本、开发者视图与五组 A/B 消融</h1>
+<p class="sub">2026-12-13 完成，提交 <code>3cf56d9</code>（M5-1）… M5-7。方案见 PLAN §7 M5；实现时的取舍见 D35 和第九节。
+逐个提交的代码说明、数据流、测试地图和实验完整记录在 <a href="02_代码导读/M5_评测回放与开发者视图.md">代码导读 M5</a>。
+实验原始产物归档在 <code>outputs/m5_eval/</code>，实机截图保存在本地 <code>.cache/m5-experiments/</code>（均不进仓库）。</p>
+
+<div class="card lead">
+<b>一句话：</b>M1～M4 解决了生产链路的投递、治理与崩溃自愈，M5 把<b>全链路可观测性</b>与<b>同链路科学评测体系</b>一次建齐——新增只追加的 <code>llm_calls</code> 调用账本表（严格先退还 Redis 名额后写库、免 <code>_fence</code> 记录取消与失权开销、流式锁定首字 TTFT、未返回 <code>usage</code> 存 <code>NULL</code> 不填假 <code>0</code>），前端账目行新增默认折叠的轻量“调用明细”抽屉并通过 <code>?include_steps=false</code> <b>实测削减 93.25% 详情载荷</b>；在生产同一条队列上完成 <code>DeepSeek</code> 与自训 <code>Qwen3.5-4B C3</code> 的 E80 全量 80 题 A/B 对决（<b>同获 61/80 = 76.2%，自训 4B 步数降 26.8%、Token 省 42.5%、协议违规 12→5、P95 耗时降 31.2%</b>），配套完成四路检索与多轮搜索跃迁（<b>全找齐率 +70.0pp / +47.5pp</b>）、<code>write_note</code> 压缩双刃剑全历史对照与 38 条错题记录（28 道不同题目）7 类根因 + 20 题 5 维语义证据支持度审计（<code>AB-2 / AB-3</code> 附本地 G4 离线基准参考）。
+</div>
+
+<div class="stats">
+  <div class="stat"><b>7</b><span>个提交（M5-1 账本表与 TTFT ～ M5-7 报告与文档收尾）</span></div>
+  <div class="stat"><b>93.25%</b><span>详情接口瘦身降幅（<code>131,336 B → 8,865 B</code>，零功能损失）</span></div>
+  <div class="stat"><b>76.2% vs 76.2%</b><span>自训 4B <code>C3</code> 追平商用 <code>DeepSeek</code>（Token 省 <b>42.5%</b>，步数省 <b>26.8%</b>）</span></div>
+  <div class="stat"><b>25% → 95%</b><span>多轮改写搜索将 40 道多文档题全找齐率拉升 <b>+70.0pp</b></span></div>
+  <div class="stat"><b>+26 / 332</b><span>新增自动化测试 26 项（全仓 <b>332</b> 项全绿）</span></div>
+  <div class="stat"><b>1 + 7</b><span>轮 <code>gpt-6.3-astra (high)</code> 只读审查（计划 + M5-1～M5-7 逐阶段）</span></div>
+</div>
+
+<div class="card toc">
+  <div><a href="#why">一、为什么做</a></div>
+  <div><a href="#what">二、改了什么（按提交）</a></div>
+  <div><a href="#anim"><b>★ 三、交互式链路动图</b></a></div>
+  <div><a href="#d1">四、D1 开发者视图与 93.25% 瘦身</a></div>
+  <div><a href="#ab"><b>★ 五、五组核心 A/B 消融实验</b></a></div>
+  <div><a href="#d6">六、D6 错题归因与 20 题证据审计</a></div>
+  <div><a href="#resume"><b>★ 七、简历 STAR 弹药与面试问答</b></a></div>
+  <div><a href="#astra">八、分阶段 Astra 审查汇报</a></div>
+  <div><a href="#trade">九、等你确认的取舍（65～73）</a></div>
+  <div><a href="#next">十、测试地图与下一步</a></div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="why">一、为什么做</h2>
+
+<div class="cols">
+<div class="card">
+<h4><span class="tag t-old">M5 之前</span></h4>
+<div class="flow">
+  <div class="s bad"><code>steps</code> 表只记“成功调了工具的一步”——并行 <code>understand</code>、收尾 <code>compose</code>、协议修复空轮、429 重试、断流重做与取消/被接管前的调用全都没账，算不清真实成本与 TTFT</div>
+  <div class="arrow">↓</div>
+  <div class="s bad">打开 <code>/r/{id}</code> 时 <code>GET /runs/{id}</code> 和 SSE <code>/events</code> 把几十 KB 的推理与文档块原文重复拉两遍（26 步长题单详情就 <code>131 KB</code>）</div>
+  <div class="arrow">↓</div>
+  <div class="s bad">M2.5 临时评测用简单字符串比对，多分量文本题与小数精度题会被冤枉判错；且脱离生产队列直接跑函数，测不到多用户调度与信号量排队</div>
+  <div class="arrow">↓</div>
+  <div class="s bad">面试被问“为什么用三路 RRF + 多轮搜索而不是单次 RAG”“为什么用自训 4B”“写笔记压缩真的省 Token 吗”，缺少同一套系统上的控制变量实测证据</div>
+</div>
+</div>
+<div class="card">
+<h4><span class="tag t-pass">M5 之后</span></h4>
+<div class="flow">
+  <div class="s ok">独立只追加 <code>llm_calls</code> 账本表：<code>ContextVar</code> 无侵入采流式首字 TTFT，<b>先退 Redis 名额后写库</b>，免 <code>_fence</code> 如实记录取消/失权前开销，缺 <code>usage</code> 存 <code>NULL</code> 绝不填假 <code>0</code></div>
+  <div class="arrow">↓</div>
+  <div class="s ok"><code>?include_steps=false</code> + <code>REPEATABLE READ</code> + <code>defer(checkpoint)</code> 削减 <b>93.25%</b> 重复载荷；页面底部新增默认收起的轻量“调用明细”抽屉</div>
+  <div class="arrow">↓</div>
+  <div class="s ok">移植 <code>answer-contract-v3</code> 8 类判分器（240 份历史样本 100% 对齐），<code>eval_replay.py</code> 走真实登录 + Outbox + RabbitMQ + Celery 同链路幂等断点回放</div>
+  <div class="arrow">↓</div>
+  <div class="s ok">在线跑完 D1 / AB-1 / AB-4 / AB-5 / D6（AB-2·3 附本地 G4 离线基准对照），把“自训 4B 性价比、多轮搜索 +70pp 跃迁、笔记压缩双刃剑权衡、EM 与证据质量解耦”全部沉淀为可复核图表</div>
+</div>
+</div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="what">二、改了什么（按提交）</h2>
+
+<div class="card commit">
+  <div class="id"><code>3cf56d9</code><br>M5-1</div>
+  <div><b>迁移 0011 <code>llm_calls</code> 调用账本表与流式首字延迟（TTFT）采集</b>：新增 16 列 <code>llm_calls</code> 表；流式 SSE 跳过空壳 <code>role</code> 帧、在首个有效思考/正文/工具块锁定 <code>first_token_ms</code>，通过 <code>LLMCallObservation</code> 在中途断流异常时同样保留已测 TTFT 与 <code>usage</code>。</div>
+  <div class="id"><code>75a58de</code><br>M5-2</div>
+  <div><b>全链路模型调用记账（先退牌后写库 + 失权追加落库）</b>：<code>llm_call_scope</code> 无侵入标记 <code>understand / harness / compose</code>；<code>GovernedChatModel._call_once</code> 严格先执行 <code>semaphore.release()</code> 退还 Redis 名额再写 PG，未发包前拦截（<code>dispatched=False</code>）不记假账单，<code>lease.record_llm_call</code> 免 <code>_fence</code> 记录取消与接管前真实开销。</div>
+  <div class="id"><code>3c1f4e1</code><br>M5-3</div>
+  <div><b><code>POST /runs</code> 白名单选模型 + <code>GET /runs/{id}</code> 调用账本与按需瘦身</b>：<code>Settings.allowed_models()</code> 白名单校验与幂等键防串模型；详情接口开 <code>REPEATABLE READ</code> 只读快照、<code>defer(Attempt.checkpoint)</code>、支持 <code>?include_steps=false</code> 跳过步骤查询并返回 <code>llm_calls</code> 与精确 <code>takeover_count</code>。</div>
+  <div class="id"><code>ef5eb82</code><br>M5-4</div>
+  <div><b>v3 答案评分器、三层准确率统计与同链路批量回放脚本</b>：<code>src/margin/eval.py</code> 对齐 240 份历史 E80 样本零误差，分离 <code>first_attempt</code> / <code>standard_auto</code> / <code>after_manual_regenerate</code> 三套口径与排队 vs 执行耗时；<code>scripts/eval_replay.py</code> 支持幂等断点续跑、<code>429</code> 配额自动等待与双模型对比表。</div>
+  <div class="id"><code>30df6f4</code><br>M5-5</div>
+  <div><b>前端轻量开发者视图与按需瘦身拉取</b>：<code>RunPage</code> 全程传 <code>includeSteps: false</code>，<code>appliedMetaSeq</code> + <code>650ms</code> 补刷防并发乱序；回答账目行与失败卡下方新增默认折叠的 <code>CallLedger</code> 抽屉，严格区分 <code>null</code> Token 与 <code>0</code>。</div>
+  <div class="id"><code>76c5fa1</code><br>M5-6a</div>
+  <div><b>无侵入 <code>rc6c_v2</code> 协议开关 + 四路检索消融与笔记压缩对照脚本</b>：<code>MARGIN_HARNESS_VERSION=rc6c|rc6c_v2</code>（默认 <code>rc6c</code> 零改动，<code>checkpoint</code> 持久化协议版本防接管漂移）；新增 <code>eval_retrieval_ablation.py</code> 与 <code>eval_compaction_ablation.py</code>。</div>
+  <div class="id"><code>HEAD</code><br>M5-7</div>
+  <div><b>在线评测 D1 / D2 / D3-1 / D4～D6（D3-2·3 附离线基准）收尾、代码导读、阶段报告与文档同步</b>：完成评测与环境还原，新增 <a href="02_代码导读/M5_评测回放与开发者视图.md">代码导读 M5</a> 与本报告，同步 PLAN / STATUS / DECISIONS（D35）。</div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="anim">三、交互式链路动图：先退牌后记账 · 93% 详情瘦身 · 同链路回放</h2>
+
+<div class="anim-box">
+  <div class="anim-tabs" id="anim-tabs">
+    <button type="button" class="anim-tab active" data-sc="ledger">① 单次调用观测 → 先退 Redis 牌 → 后免 _fence 入账</button>
+    <button type="button" class="anim-tab" data-sc="slim">② ?include_steps=false 瘦身 93.25% + 650ms 补刷</button>
+    <button type="button" class="anim-tab" data-sc="replay">③ E80 同链路幂等回放与三层准确率隔离</button>
+  </div>
+  <div class="anim-bar">
+    <div class="anim-btns">
+      <button type="button" class="anim-btn primary" id="anim-play">⏸ 暂停自动播放</button>
+      <button type="button" class="anim-btn" id="anim-prev">◀ 上一步</button>
+      <button type="button" class="anim-btn" id="anim-next">下一步 ▶</button>
+    </div>
+    <div class="anim-dots" id="anim-dots"></div>
+  </div>
+  <div class="anim-stage-wrap">
+    <svg class="anim-svg" viewBox="0 0 920 260" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#2563eb"/>
+        </marker>
+      </defs>
+      <rect id="nd-client" class="node-rect" x="18" y="24" width="195" height="92" rx="10"/>
+      <text x="30" y="46" class="ntitle">🌐 浏览器 / eval_replay.py</text>
+      <text id="tx-client-1" x="30" y="68" class="nsub">GET /runs/213?include_steps=false</text>
+      <text id="tx-client-2" x="30" y="88" class="nsub">账目行: 394,819 输入 · 28 笔</text>
+
+      <rect id="nd-api" class="node-rect" x="255" y="24" width="185" height="92" rx="10"/>
+      <text x="267" y="46" class="ntitle">⚡ FastAPI + Outbox</text>
+      <text id="tx-api-1" x="267" y="68" class="nsub">白名单校验 model + 幂等键</text>
+      <text id="tx-api-2" x="267" y="88" class="nsub">REPEATABLE READ + defer</text>
+
+      <rect id="nd-pg" class="node-rect" x="482" y="24" width="205" height="92" rx="10"/>
+      <text x="494" y="46" class="ntitle">🐘 PostgreSQL (0011)</text>
+      <text id="tx-pg-1" x="494" y="68" class="nsub">llm_calls: 只追加观测账本</text>
+      <text id="tx-pg-2" x="494" y="88" class="nsub">跳过 steps 省 122 KB 载荷</text>
+
+      <rect id="nd-redis" class="node-rect" x="726" y="24" width="176" height="92" rx="10"/>
+      <text x="738" y="46" class="ntitle">🔴 Redis 并发信号量</text>
+      <text id="tx-redis-1" x="738" y="68" class="nsub">model_slots:&lt;model&gt;</text>
+      <text id="tx-redis-2" x="738" y="88" class="nsub">记 wait_ms · 第一顺位退牌</text>
+
+      <rect id="nd-worker" class="node-rect" x="255" y="148" width="320" height="92" rx="10"/>
+      <text x="267" y="170" class="ntitle">⚙️ Worker (GovernedChatModel + Scope)</text>
+      <text id="tx-worker-1" x="267" y="192" class="nsub">ContextVar: understand / harness / compose</text>
+      <text id="tx-worker-2" x="267" y="212" class="nsub">1. ZREM 先退牌 → 2. INSERT llm_calls</text>
+
+      <rect id="nd-gw" class="node-rect" x="625" y="148" width="277" height="92" rx="10"/>
+      <text x="637" y="170" class="ntitle">🧠 模型网关 (DeepSeek / C3 vLLM)</text>
+      <text id="tx-gw-1" x="637" y="192" class="nsub">流式首个非空块锁定 first_token_ms</text>
+      <text id="tx-gw-2" x="637" y="212" class="nsub">断流亦保留已测 TTFT，缺 usage 记 NULL</text>
+
+      <g id="anim-beams"></g>
+    </svg>
+  </div>
+  <div class="anim-caption">
+    <div class="step-head"><span class="tag t-disp" id="anim-badge">步骤 1 / 4</span> <span id="anim-title"></span></div>
+    <p class="step-desc" id="anim-desc"></p>
+  </div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="d1">四、D1 轻量开发者视图实机核验与 93.25% 载荷瘦身</h2>
+
+<p>在 WSL2 Docker 全套 8 个容器 + 学校网关真实 <code>DeepSeek</code> 上跑完 26 步金融研报核数题 <code>run_id = 213</code>（<code>res_a_015</code>），用 Playwright Chromium 真浏览器核对页面渲染、接口字节数与 PostgreSQL <code>llm_calls</code> 原表：</p>
+
+<div class="wrap">
+<table>
+<tr><th>核验项</th><th>实测数值（<code>outputs/m5_eval/d1_verification.json</code>）</th><th>结论</th></tr>
+<tr><td><code>GET /api/runs/213</code>（默认完整兼容模式）</td><td><code>131,336</code> bytes（含 26 步 <code>steps</code> 思维链与文档块返回）</td><td>向后兼容保留</td></tr>
+<tr><td><code>GET /api/runs/213?include_steps=false</code>（页面与轮询模式）</td><td><b><code>8,865</code> bytes</b>（<code>steps: []</code>，完整保留 28 笔 <code>llm_calls</code>）</td><td><span class="tag t-pass">省 122,471 B（93.25%）</span></td></tr>
+<tr><td>API <code>llm_calls</code> vs PG <code>SELECT count(*) FROM llm_calls</code></td><td>API <b><code>28</code> 笔</b> == PG <b><code>28</code> 笔</b>（<code>1 理解题目 + 26 主循环 + 1 撰写回答</code>）</td><td><span class="tag t-pass">100% 逐笔对齐</span></td></tr>
+<tr><td>Token 汇总与 <code>write_note</code> 压缩可见性</td><td>总计 <code>394,819</code> 输入 · <code>4,834</code> 输出 Token（28/28 覆盖）；抽屉内清晰可见第 13 步 <code>26,711</code> 输入（执行 <code>write_note</code>）→ 第 14 步骤降至 <b><code>4,595</code> 输入（-82.8%）</b></td><td><span class="tag t-pass">直观可解释</span></td></tr>
+</table>
+</div>
+
+<figure>
+  <img src="../.cache/m5-experiments/d1_call_ledger_run213.png" alt="D1 真浏览器展开调用明细抽屉实测截图（run 213）">
+  <figcaption><b>D1 真浏览器实测截图（<code>run 213</code>）</b>：底部账目行低调展示 <code>DeepSeek · 26 步 · 4 处引用 · 1 分 40 秒 · 394,819 输入 · 4,834 输出 token</code>，点击展开 <code>调用明细（28）</code> 可逐笔核查理解题目、每步工具循环（含第 13→14 步笔记压缩后的输入断崖下降）与撰写回答的等牌时间、首字 TTFT、请求耗时与状态。</figcaption>
+</figure>
+
+<!-- ============================================================ -->
+<h2 id="ab">五、五组核心 A/B 消融实验结果（AB-1 ～ AB-5）</h2>
+
+<h3>5.1 AB-1（D2 vs D3-1）：商用大模型 <code>DeepSeek</code> vs 自训 <code>Qwen3.5-4B C3</code> 同链路 E80 全量对决</h3>
+
+<p>两批次均通过 <code>scripts/eval_replay.py</code> 走完全相同的登录鉴权、Outbox 公平调度、RabbitMQ、Celery 4 子进程、Redis 模型并发信号量、<code>understand + harness + compose</code> 全链路评测 E80 全部 80 题（<code>C3</code> 部署在实验室 <code>csu4m</code> 双副本 RTX 3080 vLLM，并发上限 4；<code>DeepSeek</code> 走学校网关，并发上限 5）：</p>
+
+<div class="svg-box">
+<svg viewBox="0 0 820 215" width="100%" style="min-width:660px" xmlns="http://www.w3.org/2000/svg">
+  <text x="16" y="22" font-size="13.5" font-weight="700" fill="var(--fg)">AB-1 核心指标可视化对比（DeepSeek 商用网关 vs 自训 Qwen3.5-4B C3，同为 rc6c 协议，N=80）</text>
+  <!-- 1. 标准自动容错准确率 -->
+  <text x="16" y="58" font-size="12.5" fill="var(--fg)" font-weight="600">标准自动容错准确率</text>
+  <rect x="175" y="43" width="228" height="14" rx="4" fill="var(--web)"/>
+  <text x="411" y="55" font-size="12" fill="var(--fg)">DeepSeek: 61/80 (76.2%) [首次 60/80 + M4 自动重试救回 1 题]</text>
+  <rect x="175" y="61" width="228" height="14" rx="4" fill="var(--worker)"/>
+  <text x="411" y="73" font-size="12" fill="var(--worker)" font-weight="700">自训 4B C3: 61/80 (76.2%) [首次即 61/80，零网关失败]</text>
+
+  <!-- 2. 题均工具步数 -->
+  <text x="16" y="106" font-size="12.5" fill="var(--fg)" font-weight="600">每题平均工具步数</text>
+  <rect x="175" y="91" width="220" height="14" rx="4" fill="var(--web)"/>
+  <text x="403" y="103" font-size="12" fill="var(--fg)">DeepSeek: 18.34 步 (P50 17.5)</text>
+  <rect x="175" y="109" width="161" height="14" rx="4" fill="var(--worker)"/>
+  <text x="344" y="121" font-size="12" fill="var(--worker)" font-weight="700">自训 4B C3: 13.43 步 (P50 11.0，减少 26.8%)</text>
+
+  <!-- 3. 全链路题均 Token -->
+  <text x="16" y="154" font-size="12.5" fill="var(--fg)" font-weight="600">全链路题均总 Token</text>
+  <rect x="175" y="139" width="240" height="14" rx="4" fill="var(--web)"/>
+  <text x="423" y="151" font-size="12" fill="var(--fg)">DeepSeek: 436.2K / 题（80 题共 34.90M）</text>
+  <rect x="175" y="157" width="138" height="14" rx="4" fill="var(--worker)"/>
+  <text x="321" y="169" font-size="12" fill="var(--worker)" font-weight="700">自训 4B C3: 250.9K / 题（80 题共 20.07M，节省 42.5%！）</text>
+
+  <!-- 4. P95 尾延迟 -->
+  <text x="16" y="198" font-size="12.5" fill="var(--fg)" font-weight="600">执行墙钟耗时 P95</text>
+  <rect x="175" y="183" width="230" height="13" rx="4" fill="var(--web)"/>
+  <text x="413" y="194" font-size="12" fill="var(--fg)">DeepSeek: 354.16s（协议违规 12 题）</text>
+  <rect x="175" y="199" width="158" height="13" rx="4" fill="var(--worker)"/>
+  <text x="341" y="210" font-size="12" fill="var(--worker)" font-weight="700">自训 4B C3: 243.65s（降低 31.2%，协议违规降至 5 题）</text>
+</svg>
+</div>
+
+<div class="wrap">
+<table>
+<tr><th>指标维度</th><th><code>DeepSeek (rc6c)</code> · 学校网关</th><th><code>C3 (rc6c)</code> · 自训 Qwen3.5-4B LoRA GRPO</th><th>A/B 对比结论</th></tr>
+<tr><td>首次执行准确率（Attempt #1）</td><td><code>60 / 80</code> (75.0%)</td><td><b><code>61 / 80</code> (76.2%)</b></td><td><code>C3</code> 首次即领先 <code>+1.25pp</code></td></tr>
+<tr><td>标准自动容错准确率（同模型）</td><td><b><code>61 / 80</code> (76.2%)</b></td><td><b><code>61 / 80</code> (76.2%)</b></td><td>M4 同模型自动重试救回 <code>DeepSeek</code> 的 <code>ins_a_002</code>，双模型打平</td></tr>
+<tr><td>分题型准确率（<code>multi / mcq / tf / num / pct / date / text</code>）</td><td><code>31/47 · 11/11 · 7/8 · 8/8 · 1/2 · 2/2 · 1/2</code></td><td><code>31/47 · 11/11 · 7/8 · 7/8 · 1/2 · 2/2 · 2/2</code></td><td>各题型均衡；<code>DeepSeek</code> 数值全对，<code>C3</code> 多分量文本全对</td></tr>
+<tr><td>每题工具步数（均值 / P50 / P95）</td><td><code>18.34</code> / <code>17.5</code> / <code>31.05</code></td><td><b><code>13.43</code> / <code>11.0</code> / <code>30.0</code></b></td><td>GRPO 步数收敛，题均少走 <b>4.91 步（-26.8%）</b></td></tr>
+<tr><td>全链路题均总 Token（总计 / 覆盖率）</td><td><code>436,219.8</code>（<code>34.90M</code> / 99.9%）</td><td><b><code>250,921.6</code>（<code>20.07M</code> / 99.8%）</b></td><td>4B 领域自训模型<b>省下 42.5% Token 开销</b>，且本地显卡自托管零网关按量账单</td></tr>
+<tr><td>Attempt 执行墙钟耗时（P50 / P95）</td><td><code>72.31s</code> / <code>354.16s</code></td><td><code>95.34s</code> / <b><code>243.65s</code></b></td><td>4B 双卡推理中位数慢 23s，但因少拖满 30 步，<b>P95 长尾快 110.5s（-31.2%）</b></td></tr>
+<tr><td>流式首字延迟 TTFT（P50 / P95）</td><td><code>284.0ms</code> / <code>515.9ms</code></td><td><code>482.0ms</code> / <code>1300.0ms</code></td><td>网关集群首字更快；本地双卡 3080 TP=2 首字稳定在 0.48s</td></tr>
+<tr><td>断点续跑与并发治理遥测（<code>D3-1</code> 实测）</td><td>80/80 零失败，触发 1 次 Attempt 自动重试</td><td>满 15 题中断重跑 <b>0 重复建题</b>，<code>batch_makespan=3257.48s</code> 精确还原；全程 Redis 持牌峰值 <code>4/4</code>、单用户运行峰值 <code>3/3</code>、MQ <code>ready=0</code></td><td>生产治理不变量在 80 题满负荷下 100% 成立</td></tr>
+</table>
+</div>
+
+<h3>5.2 AB-4（D4）：检索四路单变量消融与“单次 RAG 天花板 vs Agent 多轮改写搜索”</h3>
+
+<p>在 E80 带离线真值文档标注 <code>given_docs</code> 的 <b>40 道题</b>（绝大多数需跨 2～4 份年报、研报或保险条款交叉核对，线上评测时 <code>given_docs</code> 严禁传给模型）上，固定 Top-8 跑完两组静态四路消融与两组在线多轮轨迹追踪：</p>
+
+<div class="svg-box">
+<svg viewBox="0 0 820 195" width="100%" style="min-width:660px" xmlns="http://www.w3.org/2000/svg">
+  <text x="16" y="22" font-size="13.5" font-weight="700" fill="var(--fg)">AB-4 目标文档全找齐率（All-Hit@8，N=40 多文档题）：单次静态检索天花板 vs Agent 多轮迭代改写</text>
+
+  <text x="16" y="54" font-size="12" fill="var(--muted)">原问题直查 · R1 仅 BM25 (3.5ms)</text>
+  <rect x="255" y="41" width="200" height="14" rx="4" fill="var(--old)"/>
+  <text x="463" y="53" font-size="12" fill="var(--fg)">20/40 (50.0%) · Recall@8 66.9% · MRR 0.646</text>
+
+  <text x="16" y="80" font-size="12" fill="var(--muted)">原问题直查 · R2 仅 Dense (188ms)</text>
+  <rect x="255" y="67" width="250" height="14" rx="4" fill="var(--pg)"/>
+  <text x="513" y="79" font-size="12" fill="var(--fg)">25/40 (62.5%) · Recall@8 75.6% · MRR 0.762  ← 单次直查天花板</text>
+
+  <text x="16" y="106" font-size="12" fill="var(--muted)">原问题直查 · R4 三路 RRF (192ms)</text>
+  <rect x="255" y="93" width="230" height="14" rx="4" fill="var(--disp)"/>
+  <text x="493" y="105" font-size="12" fill="var(--fg)">23/40 (57.5%) · Agent 首轮拆解查询下 MRR 升至最高 0.850！</text>
+
+  <line x1="16" y1="120" x2="800" y2="120" stroke="var(--border)" stroke-dasharray="4 4"/>
+
+  <text x="16" y="146" font-size="12.5" fill="var(--web)" font-weight="700">DeepSeek 在线（首轮 → 多轮 5.28 次）</text>
+  <rect x="255" y="133" width="100" height="14" rx="4" fill="var(--web)" opacity="0.35"/>
+  <rect x="255" y="133" width="380" height="14" rx="4" fill="none" stroke="var(--web)" stroke-width="2"/>
+  <rect x="355" y="133" width="280" height="14" rx="4" fill="var(--web)"/>
+  <text x="643" y="145" font-size="12" fill="var(--web)" font-weight="700">10/40 (25.0%) → 38/40 (95.0%) [+70.0pp 跃迁!]</text>
+
+  <text x="16" y="176" font-size="12.5" fill="var(--worker)" font-weight="700">自训 4B C3 在线（首轮 → 多轮 3.15 次）</text>
+  <rect x="255" y="163" width="180" height="14" rx="4" fill="var(--worker)" opacity="0.35"/>
+  <rect x="255" y="163" width="370" height="14" rx="4" fill="none" stroke="var(--worker)" stroke-width="2"/>
+  <rect x="435" y="163" width="190" height="14" rx="4" fill="var(--worker)"/>
+  <text x="633" y="175" font-size="12" fill="var(--worker)" font-weight="700">18/40 (45.0%) → 37/40 (92.5%) [+47.5pp，精读覆盖 85.0%]</text>
+</svg>
+</div>
+
+<div class="good">
+<b>AB-4 关键机制洞察（回答“为什么单次 RAG 够不到 90%+，必须做三路 RRF + Agent 多轮检索”）：</b>
+<ol style="margin:6px 0 0;padding-left:20px">
+  <li><b>单次直查存在 <code>62.5%</code> 结构性天花板</b>：当一道题同时对比 4 款保险产品或 2～4 家上市公司（如 <code>ins_a_001</code>、<code>fin_a_012</code>），原问题压成<b>单条</b>查询向量或词袋时，Top-8 很容易被语义最强的第 1 家公司刷屏，挤掉第 3、4 家文档。</li>
+  <li><b>混合 RRF 检索的真正价值在 Agent 拆解后的“精准首位锁定”</b>：Agent 首轮主动只搜第一个主体（因此首轮全找齐率自然只有 <code>25%～45%</code>），此时 <code>BM25 + Dense</code> 混合 RRF 把<b>首轮改写查询的 <code>MRR@8</code> 从单路 BM25 的 <code>0.791</code>、单路 Dense 的 <code>0.815</code> 推高至 <code>0.850</code></b>——稳稳把当前被查主体的目标文档顶在 Rank 1！（注：在这 40 道样本中两路 RRF <code>R3</code> 与三路加 Alias 的 <code>R4</code> 均为 <code>0.850</code>，主要增益来自词面与向量的混合互补，本子集未额外观察到 Alias 第三路的独立增益。）</li>
+  <li><b>多轮迭代改写完成跨主体拼图</b>：随后 Agent 根据已读缺口换词搜第 2、3、4 个主体（<code>DeepSeek</code> 均 <code>5.28</code> 次、<code>C3</code> 均 <code>3.15</code> 次），累计全找齐率飙升至 <b><code>95.0% (38/40)</code> 与 <code>92.5% (37/40)</code></b>，比任何单次静态 RAG 高出 <b>30 个百分点以上</b>；且 <code>C3</code> 的实际精读全覆盖率达 <b><code>85.0% (34/40)</code></b>（高于 <code>DeepSeek</code> 的 <code>77.5%</code>）。</li>
+</ol>
+</div>
+
+<h3>5.3 AB-5（D5）：<code>write_note</code> 上下文压缩的“双刃剑实测”与 G4 15 模型压缩率—准确率悬崖</h3>
+
+<p>结合线上 <code>DeepSeek / C3</code> 两次 80 题回放账本、<b>10 道重度写笔记长题“<code>write_note</code> 压缩 vs 保留全量历史”真模型对照实验</b>，以及本地 G4 15 个 SFT/GRPO 模型的 E80 评测数据（<code>outputs/m5_eval/g4_offline_reference.json</code>），完整揭示了上下文压缩的收益边界与副作用机理：</p>
+
+<div class="svg-box">
+<svg viewBox="0 0 760 265" width="100%" style="min-width:640px" xmlns="http://www.w3.org/2000/svg">
+  <text x="16" y="18" font-size="13.5" font-weight="700" fill="var(--fg)">G4 15 个自训 4B 模型“写笔记压缩率 vs E80 准确率悬崖” + Margin 线上实测锚点</text>
+  <!-- 网格与坐标轴 -->
+  <line x1="68" y1="224" x2="728" y2="224" stroke="var(--border)" stroke-width="1.5"/>
+  <line x1="68" y1="24" x2="68" y2="224" stroke="var(--border)" stroke-width="1.5"/>
+  <!-- Y 轴刻度: 45%, 55%, 65%, 75% -->
+  <line x1="68" y1="52.6" x2="728" y2="52.6" stroke="var(--border)" stroke-dasharray="3 3"/>
+  <text x="24" y="56" font-size="11.5" fill="var(--muted)">75%</text>
+  <line x1="68" y1="109.7" x2="728" y2="109.7" stroke="var(--border)" stroke-dasharray="3 3"/>
+  <text x="24" y="113" font-size="11.5" fill="var(--muted)">65%</text>
+  <line x1="68" y1="166.9" x2="728" y2="166.9" stroke="var(--border)" stroke-dasharray="3 3"/>
+  <text x="24" y="170" font-size="11.5" fill="var(--muted)">55%</text>
+  <text x="24" y="227" font-size="11.5" fill="var(--muted)">45%</text>
+  <!-- X 轴刻度: 0%, 10%, 20%, 40%, 60%, 80% -->
+  <text x="62" y="244" font-size="11.5" fill="var(--muted)">0%</text>
+  <text x="138" y="244" font-size="11.5" fill="var(--muted)">10%</text>
+  <text x="215" y="244" font-size="11.5" fill="var(--muted)">20%</text>
+  <text x="371" y="244" font-size="11.5" fill="var(--muted)">40%</text>
+  <text x="526" y="244" font-size="11.5" fill="var(--muted)">60%</text>
+  <text x="681" y="244" font-size="11.5" fill="var(--muted)">80%</text>
+  <text x="310" y="260" font-size="12" fill="var(--muted)">总体写笔记压缩触发率（overall_compaction_rate）→</text>
+  <!-- 安全甜点区高亮带 (0% ~ 12%) -->
+  <rect x="68" y="28" width="94" height="196" fill="var(--worker)" opacity="0.08"/>
+  <text x="74" y="40" font-size="11" fill="var(--worker)" font-weight="700">按需压缩甜点区 (&lt;12%)</text>
+  <circle cx="87.4" cy="74.0" r="4.5" fill="var(--pg)" opacity="0.9"><title>rft-c0-note-v4-a14: 压缩率 2.5%, 准确率 71.2%</title></circle>
+      <circle cx="417.4" cy="166.9" r="6" fill="var(--warn)" opacity="0.9"><title>rft-c0-note-v4: 压缩率 45.0%, 准确率 55.0%</title></circle>
+      <text x="425.4" y="159.9" font-size="11.5" fill="var(--fg)" font-weight="600">C0-note (45.0%, 55.0%)</text>
+      <circle cx="388.3" cy="188.3" r="4.5" fill="var(--warn)" opacity="0.9"><title>rft-c0-selfrft-v4: 压缩率 41.2%, 准确率 51.2%</title></circle>
+      <circle cx="155.4" cy="88.3" r="4.5" fill="var(--pg)" opacity="0.9"><title>rft-g4-grpo-v4-compact-a18-s0010: 压缩率 11.2%, 准确率 68.8%</title></circle>
+      <circle cx="126.2" cy="52.6" r="6" fill="var(--disp)" opacity="0.9"><title>rft-g4-grpo-v4-guarded-a14-30-s0010: 压缩率 7.5%, 准确率 75.0%</title></circle>
+      <text x="134.2" y="44.6" font-size="11.5" fill="var(--fg)" font-weight="600">G4 s0010 (7.5%, 75.0%)</text>
+      <circle cx="87.4" cy="52.6" r="6" fill="var(--disp)" opacity="0.9"><title>rft-g4-grpo-v4-guarded-a14-30-s0020: 压缩率 2.5%, 准确率 75.0%</title></circle>
+      <text x="95.4" y="65.6" font-size="11.5" fill="var(--fg)" font-weight="600">G4 s0020 (2.5%, 75.0%)</text>
+      <circle cx="77.7" cy="52.6" r="4.5" fill="var(--pg)" opacity="0.9"><title>rft-g4-grpo-v4-guarded-c0a14-40-s0010: 压缩率 1.2%, 准确率 75.0%</title></circle>
+      <circle cx="77.7" cy="66.9" r="4.5" fill="var(--pg)" opacity="0.9"><title>rft-g4-grpo-v4-guarded-c0a14-40-s0020: 压缩率 1.2%, 准确率 72.5%</title></circle>
+      <circle cx="77.7" cy="88.3" r="4.5" fill="var(--pg)" opacity="0.9"><title>rft-g4-grpo-v4-guarded-c0a14-40-s0030: 压缩率 1.2%, 准确率 68.8%</title></circle>
+      <circle cx="87.4" cy="88.3" r="4.5" fill="var(--pg)" opacity="0.9"><title>rft-g4-grpo-v4-guarded-c0a14-40-s0040: 压缩率 2.5%, 准确率 68.8%</title></circle>
+      <circle cx="116.5" cy="59.7" r="6" fill="var(--pg)" opacity="0.9"><title>rft-note-v4-a14: 压缩率 6.2%, 准确率 73.8%</title></circle>
+      <text x="124.5" y="73.7" font-size="11.5" fill="var(--fg)" font-weight="600">SFT-a14 (6.2%, 73.8%)</text>
+      <circle cx="223.3" cy="109.7" r="6" fill="var(--pg)" opacity="0.9"><title>rft-note-v4-a21: 压缩率 20.0%, 准确率 65.0%</title></circle>
+      <text x="231.3" y="102.7" font-size="11.5" fill="var(--fg)" font-weight="600">SFT-a21 (20.0%, 65.0%)</text>
+      <circle cx="689.2" cy="209.7" r="6" fill="var(--warn)" opacity="0.9"><title>rft-note-v4-lr5e5: 压缩率 80.0%, 准确率 47.5%</title></circle>
+      <text x="521.2" y="199.7" font-size="11.5" fill="var(--fg)" font-weight="600">lr5e5 过度压缩 (80.0%, 47.5%)</text>
+      <circle cx="97.1" cy="138.3" r="4.5" fill="var(--pg)" opacity="0.9"><title>rft-note-v4-s35a20: 压缩率 3.8%, 准确率 60.0%</title></circle>
+      <circle cx="68.0" cy="74.0" r="4.5" fill="var(--pg)" opacity="0.9"><title>rft-note-v4: 压缩率 0.0%, 准确率 71.2%</title></circle>
+      <rect x="140.1" y="39.9" width="11" height="11" rx="2" fill="var(--worker)" /><text x="154.6" y="40.4" font-size="11.5" fill="var(--worker)" font-weight="700">线上 C3 4B (10.0%, 76.2%)</text>
+      <rect x="382.8" y="39.9" width="11" height="11" rx="2" fill="var(--web)" /><text x="397.3" y="49.4" font-size="11.5" fill="var(--web)" font-weight="700">线上 DeepSeek 大模型 (41.2%, 76.2%)</text>
+</svg>
+</div>
+
+<div class="cols">
+<div class="card">
+<h4>正面价值：单步削峰 82%～87%，超长轨迹压住 128k 红线</h4>
+<ul>
+  <li><b>单次压缩即刻降幅（全量 80 题已验收）</b>：线上 E80 中，<code>DeepSeek</code> 35 次压缩平均把下一轮输入从 <code>44,043</code> 压到 <code>4,730</code> Token（<b>平均降幅 <code>86.8%</code>，P50 <code>88.0%</code></b>）；<code>C3</code> 9 次压缩平均从 <code>29,314</code> 压到 <code>4,684</code> Token（<b>平均降幅 <code>81.8%</code></b>）。</li>
+  <li><b>3 道超长轨迹描述性对比</b>：在 <code>fc_a_020 / res_b_013 / fc_a_018</code> 上（压缩组均跑 31 步含 1 次笔记并触发 30 次非笔记工具 <code>max_turns</code>，全历史组分别跑 30、28、30 步；按 M5-6a 规则不计入正式无违规配对节省率），全历史组累计输入从 <code>3.08M</code> 升至 <b><code>5.24M</code></b>，且 <code>fc_a_020</code> 单轮峰值冲至 <b><code>114,475</code> Token</b>（紧贴 vLLM <code>110k</code> / 网关 <code>128k</code> 溢出红线，压缩组峰值稳压在 <code>85,574</code>）。</li>
+</ul>
+</div>
+<div class="card">
+<h4>反面代价：旧 <code>rc6c</code> 诱发 ~70% 重读，正式配对反而多耗输入</h4>
+<ul>
+  <li><b>压缩后失忆重读</b>：旧 <code>rc6c</code> 清空历史后未告知模型“已读列表与 <code>cite</code> 仍在内存里”，<code>DeepSeek</code> 压缩后 101 次读块中有 <b><code>70 次（69.3%）</code>重读旧块</b>，<code>C3</code> 也有 <b><code>18/25（72.0%）</code>重读</b>。</li>
+  <li><b>10 题全历史对照正式配对结果</b>：按双边正常无违规完赛口径（<code>1/10</code>，<code>ins_b_006</code>），压缩组因重读跑了 31 步（<code>938,960</code> 输入），全历史组 20 步即完赛（<code>593,957</code> 输入，<b>正式配对节省率为 <code>-58.1%</code></b>）；10 题总答对数全历史组 <b><code>4/10</code> vs 压缩组 <code>1/10</code></b>。该轨迹现象与上图 15 模型离线扫描中“高频压缩 80% → 准确率 47.5%”的显著负相关相互印证，支持向 <code>rc6c_v2</code> 状态行 + 低频按需压缩演进。</li>
+</ul>
+</div>
+</div>
+
+<details>
+<summary>展开查看 D5：10 道重度写笔记长题“<code>write_note</code> 主动压缩 vs 保留全量历史”逐题实测明细（<code>DeepSeek + rc6c</code>）</summary>
+<div class="body wrap">
+<table>
+<tr><th>题号</th><th>题型</th><th>主动压缩组结果与步数</th><th>主动压缩组累计 / 峰值输入</th><th>保留全历史组结果与步数</th><th>保留全历史组累计 / 峰值输入</th><th>全历史 - 压缩输入差</th></tr>
+<tr><td><code>fin_a_012</code></td><td><code>multi</code></td><td><span class="tag t-fix">错 (max_turns)</span> · 33 步（笔记 2）</td><td><code>479,963</code> / 峰值 <code>23,180</code></td><td><span class="tag t-pass">答对</span> · 18 步</td><td><code>359,445</code> / 峰值 <code>25,852</code></td><td><code>-120,518</code></td></tr>
+<tr><td><code>ins_b_017</code></td><td><code>multi</code></td><td><span class="tag t-fix">错 (max_turns)</span> · 32 步（笔记 2）</td><td><code>478,048</code> / 峰值 <code>38,322</code></td><td><span class="tag t-old">错 (wrong)</span> · 17 步</td><td><code>474,368</code> / 峰值 <code>51,736</code></td><td><code>-3,680</code></td></tr>
+<tr><td><code>res_a_017</code></td><td><code>multi</code></td><td><span class="tag t-fix">错 (max_turns)</span> · 32 步（笔记 1）</td><td><code>1,441,111</code> / 峰值 <code>106,603</code></td><td><span class="tag t-old">错 (wrong)</span> · 24 步</td><td><code>1,160,039</code> / 峰值 <code>106,789</code></td><td><code>-281,072</code></td></tr>
+<tr><td><code>fin_b_010</code></td><td><code>multi</code></td><td><span class="tag t-fix">错 (max_turns)</span> · 32 步（笔记 1）</td><td><code>840,143</code> / 峰值 <code>53,271</code></td><td><span class="tag t-pass">答对</span> · 27 步</td><td><code>995,925</code> / 峰值 <code>58,087</code></td><td><code>+155,782</code></td></tr>
+<tr><td><code>ins_a_012</code></td><td><code>multi</code></td><td><span class="tag t-fix">错 (max_turns)</span> · 31 步（笔记 1）</td><td><code>1,224,099</code> / 峰值 <code>91,007</code></td><td><span class="tag t-pass">答对</span> · 25 步</td><td><code>1,121,170</code> / 峰值 <code>81,755</code></td><td><code>-102,929</code></td></tr>
+<tr><td><code>fc_a_020</code></td><td><code>multi</code></td><td><span class="tag t-fix">错 (max_turns)</span> · 31 步（笔记 1）</td><td><code>1,139,011</code> / 峰值 <code>85,574</code></td><td><span class="tag t-old">错 (max_turns)</span> · 30 步</td><td><code>1,920,159</code> / 峰值 <code>114,475</code></td><td><code>+781,148</code></td></tr>
+<tr><td><code>res_b_013</code></td><td><code>multi</code></td><td><span class="tag t-fix">错 (max_turns)</span> · 31 步（笔记 1）</td><td><code>1,056,078</code> / 峰值 <code>69,897</code></td><td><span class="tag t-old">错 (wrong)</span> · 28 步</td><td><code>1,704,274</code> / 峰值 <code>98,235</code></td><td><code>+648,196</code></td></tr>
+<tr><td><code>fc_a_014</code></td><td><code>multi</code></td><td><span class="tag t-fix">错 (max_turns)</span> · 31 步（笔记 1）</td><td><code>984,413</code> / 峰值 <code>78,330</code></td><td><span class="tag t-old">错 (wrong)</span> · 17 步</td><td><code>463,392</code> / 峰值 <code>42,325</code></td><td><code>-521,021</code></td></tr>
+<tr><td><code>ins_b_006</code></td><td><code>multi</code></td><td><span class="tag t-pass">答对</span> · 31 步（笔记 1）</td><td><code>938,960</code> / 峰值 <code>75,845</code></td><td><span class="tag t-pass">答对</span> · 20 步</td><td><code>593,957</code> / 峰值 <code>46,978</code></td><td><code>-345,003</code></td></tr>
+<tr><td><code>fc_a_018</code></td><td><code>tf</code></td><td><span class="tag t-fix">错 (max_turns)</span> · 31 步（笔记 1）</td><td><code>881,879</code> / 峰值 <code>70,293</code></td><td><span class="tag t-old">错 (max_turns)</span> · 30 步</td><td><code>1,611,963</code> / 峰值 <code>107,784</code></td><td><code>+730,084</code></td></tr>
+<tr><td colspan="3"><b>10 题全量合计</b>（含 9 道原压缩组 <code>max_turns</code> 题 + 1 道双边完赛题 <code>ins_b_006</code>）</td>
+<td><b><code>9,463,705</code></b>（最大峰值 <code>106,603</code>）</td>
+<td><b>答对 <code>4/10</code></b>（0 超限报错）</td>
+<td><b><code>10,404,692</code></b>（最大峰值 <b><code>114,475</code></b>）</td>
+<td><b><code>+940,987</code> (+9.9%)</b></td></tr>
+</table>
+</div>
+</details>
+
+<h3>5.4 AB-2 / AB-3（D3-2 / D3-3）：<code>G4_NoteRL (step_0010 + MTP k=3)</code> 部署排障发现与离线基准补充</h3>
+
+<div class="info">
+<b>工程实录（严格区分线上实测与离线基准，不伪造未跑完的线上批次）：</b>
+<ul style="margin:6px 0 0;padding-left:20px">
+  <li><b>权重传输与 <code>vLLM 0.24.0</code> MTP + CUDA Graph 兼容性根因定位</b>：已从 Google Drive 拉取 <code>g4_grpo_v4_guarded_a14_30/step_0010</code> 全部 13 个文件（<code>8.8 GB</code>，含 <code>mtp_preserved.safetensors</code>）校验无误传至实验室 <code>csu4m:/8T/wind_prj/models/g4_v4_s0010</code>。首次以 <code>--speculative-config '{"method":"mtp","num_speculative_tokens":3}'</code> 启动时，定位到 <code>vLLM 0.24.0</code> 对 <code>Qwen3.5</code> GDN 线性注意力在 <code>FULL</code> CUDA Graph 预热期跳过 <code>mixed_qkv_spec</code> 分支、捕获期才触发 Triton JIT 编译抛 <code>operation not permitted when stream is capturing</code>——在启动脚本加入 <code>--compilation-config '{"cudagraph_mode":"PIECEWISE"}'</code> 即可解决（进程退出后远端 4 张 GPU 显存占用为 <code>0</code>）。</li>
+  <li><b>校园网隧道离线与一键补跑指令</b>：<code>2026-12-13 03:19</code> 起实验室 <code>csu4m</code> 的 FRP 端口（<code>122.207.107.63:2999</code>）断开返回空包（本机 Windows 仅 12GB 桌面显卡，扣除系统与 IDE 后余 8.8GB，强跑 8.7GB bf16 模型会触发 WDDM 崩溃，故未在本机硬跑）。待实验室开机恢复隧道后，权重与 <code>launch_g4_rep.sh</code> 均已在远端就位，仅需两条命令即可补跑线上 <code>D3-2 (rc6c)</code> 与 <code>D3-3 (rc6c_v2)</code>。</li>
+  <li><b>G4 离线 E80 <code>s0</code> 真实基准对照（<code>g4_offline_reference.json</code>）</b>：在训练侧同一份 E80 题集上，<code>G4_NoteRL + rc6c_v2 + MTP(k=3)</code>（<code>step_0010 / step_0020</code>）均取得 <b><code>60 / 80 (75.0%)</code></b>（较未加保护的笔记 SFT <code>44/80=55.0%</code> 提升 <b><code>+20.0pp</code></b>），且把<b>短题写笔记率压至 <code>0.0%</code>、交卷前无效尾笔记率压至 <code>0.0%</code></b>（<code>s0020</code> 压缩后重读率进一步从 <code>83.3%</code> 降至 <code>50.0%</code>，协议违规从 <code>11</code> 降至 <code>7</code>，64 并发整批 80 题推理墙钟仅 <code>350.1s</code>；对比无 MTP 的线上 <code>C3</code> 双卡解码吞吐为 <code>44.87 tok/s</code>）。</li>
+</ul>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="d6">六、D6 错题 7 类根因归因与 20 题 5 维语义证据支持度审计</h2>
+
+<h3>6.1 为什么两个模型都是 <code>61/80</code>，错题画像却截然相反？</h3>
+
+<p>对 <code>DeepSeek</code> 的 19 道错题与 <code>C3</code> 的 19 道错题（共 38 条错题记录，涉及 28 道不同题目）逐题回查完整轨迹（<code>outputs/m5_eval/d6_error_and_evidence_audit.md</code>）：<b>两者共同答错 10 题，各自独错 9 题（互补集成上限达 <code>70 / 80 = 87.5%</code>）</b>！</p>
+
+<div class="cols">
+<div class="card">
+<h4>7 类根因分布对比（N = 19 vs 19）</h4>
+<table>
+<tr><th>根因类别</th><th><code>DeepSeek</code>（错 19）</th><th>自训 4B <code>C3</code>（错 19）</th></tr>
+<tr><td><b>检索失败</b></td><td><b>1</b> <span class='small'>(5.3%)</span><div style='height:7px;width:8.4px;background:var(--web);border-radius:4px;margin-top:3px'></div></td><td><b>2</b> <span class='small'>(10.5%)</span><div style='height:7px;width:16.8px;background:var(--worker);border-radius:4px;margin-top:3px'></div></td></tr>
+<tr><td><b>阅读失败</b></td><td><b>1</b> <span class='small'>(5.3%)</span><div style='height:7px;width:8.4px;background:var(--web);border-radius:4px;margin-top:3px'></div></td><td><b>2</b> <span class='small'>(10.5%)</span><div style='height:7px;width:16.8px;background:var(--worker);border-radius:4px;margin-top:3px'></div></td></tr>
+<tr><td><b>口径理解错误</b></td><td><b>5</b> <span class='small'>(26.3%)</span><div style='height:7px;width:42.1px;background:var(--web);border-radius:4px;margin-top:3px'></div></td><td><b>8</b> <span class='small'>(42.1%)</span><div style='height:7px;width:67.4px;background:var(--worker);border-radius:4px;margin-top:3px'></div></td></tr>
+<tr><td><b>计算错误</b></td><td><b>1</b> <span class='small'>(5.3%)</span><div style='height:7px;width:8.4px;background:var(--web);border-radius:4px;margin-top:3px'></div></td><td><b>2</b> <span class='small'>(10.5%)</span><div style='height:7px;width:16.8px;background:var(--worker);border-radius:4px;margin-top:3px'></div></td></tr>
+<tr><td><b>上下文丢失</b></td><td><b>2</b> <span class='small'>(10.5%)</span><div style='height:7px;width:16.8px;background:var(--web);border-radius:4px;margin-top:3px'></div></td><td><b>1</b> <span class='small'>(5.3%)</span><div style='height:7px;width:8.4px;background:var(--worker);border-radius:4px;margin-top:3px'></div></td></tr>
+<tr><td><b>推理错误</b></td><td><b>1</b> <span class='small'>(5.3%)</span><div style='height:7px;width:8.4px;background:var(--web);border-radius:4px;margin-top:3px'></div></td><td><b>3</b> <span class='small'>(15.8%)</span><div style='height:7px;width:25.3px;background:var(--worker);border-radius:4px;margin-top:3px'></div></td></tr>
+<tr><td><b>工程与协议失败</b></td><td><b>8</b> <span class='small'>(42.1%)</span><div style='height:7px;width:67.4px;background:var(--web);border-radius:4px;margin-top:3px'></div></td><td><b>1</b> <span class='small'>(5.3%)</span><div style='height:7px;width:8.4px;background:var(--worker);border-radius:4px;margin-top:3px'></div></td></tr>
+</table>
+</div>
+<div class="card">
+<h4>两条一目了然的演进方向</h4>
+<ul>
+  <li><b><code>DeepSeek</code> 输在“完美主义补引文与过度求证耗尽 30 次非笔记工具预算”</b>：全部协议违规 <code>12</code> 题（<code>max_turns</code> <code>11</code> 题 + 协议重试耗尽 <code>1</code> 题），扣除检索/阅读/上下文重读诱因后，主根因归为 <code>工程与协议失败</code> 仍高达 <b><code>8/19 (42.1%)</code></b>——其中 <code>fin_a_012 / fin_b_010 / fc_a_014 / fc_a_018 / ins_a_010</code> <b>5 道题已在推理过程中得到与标答一致的结论，但仍继续补充引用、检索或重读原文（全程累计调用 3～12 次 <code>cite</code>），最终耗尽 30 次非笔记工具调用预算未能及时调 <code>finalize</code></b>！</li>
+  <li><b>自训 4B <code>C3</code> 靠 GRPO 显著收敛了步数与违规，瓶颈移至 4B 细粒度金融口径</b>：<code>C3</code> 的全部违规从 <code>12</code> 题降至 <code>5</code> 题（<code>max_turns</code> <code>11 → 5</code>），主根因归为 <code>工程与协议失败</code> 从 8 题降至 <b><code>1 题 (5.3%)</code></b>；但 4B 模型在“中期+年度分红合并”“违约金 vs 逾期利息”“研报‘去年’对应哪一年”等细微口径上占了 <b><code>8/19 (42.1%)</code></b>，且有 2 题单位/档位换算失误。</li>
+</ul>
+</div>
+</div>
+
+<details>
+<summary>展开查看 DeepSeek 全部 19 道错题逐题根因核查表</summary>
+<div class="body wrap">
+<table>
+<tr><th>题号</th><th>题型</th><th>标答</th><th>提交 / 违规</th><th>步数</th><th>引文</th><th>根因分类</th><th>轨迹核查说明</th></tr>
+<tr><td><code>res_b_013</code></td><td><code>multi</code></td><td><code>AB</code></td><td><span class='tag t-fix'>max_turns</span></td><td>31</td><td>0</td><td><b>工程与协议失败</b></td><td>笔记已确认 AB 符合杠杆共识，仍执着检索“被动加杠杆”精确原词达 15 次搜索，耗尽 30 轮预算触发 max_turns。</td></tr>
+<tr><td><code>res_a_017</code></td><td><code>multi</code></td><td><code>ABD</code></td><td><span class='tag t-fix'>max_turns</span></td><td>32</td><td>0</td><td><b>上下文丢失</b></td><td>write_note 压缩原文后对笔记中“天阳科技 2022-2024 利润先升后降”不放心，反复重读 pack2_text17_b0010 与 b0024 核对 2025 表述，拖满 32 步触发 max_turns。</td></tr>
+<tr><td><code>fc_a_004</code></td><td><code>multi</code></td><td><code>ACD</code></td><td><span class='tag t-fix'>provider_protocol_retry_exhausted</span></td><td>18</td><td>0</td><td><b>工程与协议失败</b></td><td>连续 9 次检索未进入阅读，第 18 步工具调用格式异常触发 provider_protocol_retry_exhausted。</td></tr>
+<tr><td><code>reg_a_005</code></td><td><code>multi</code></td><td><code>ABC</code></td><td><code>BC</code></td><td>17</td><td>5</td><td><b>口径理解错误</b></td><td>已读并精确引用实施细则原文“高级管理人员调任其他高级管理人员职位…10日内报告”，因选项 A 简写为“调任其他职位”按严格法条字面排除 A（交 BC，标答 ABC）。</td></tr>
+<tr><td><code>fc_b_018</code></td><td><code>multi</code></td><td><code>AB</code></td><td><code>ABD</code></td><td>17</td><td>4</td><td><b>口径理解错误</b></td><td>读到 text06_b0028“最后两个计息年度…每年行使回售权一次”，忽略可转债附加回售条款（募集资金用途变更亦可触发），误认选项 D“仅在最后两个计息年度触发”成立（交 ABD，标答 AB）。</td></tr>
+<tr><td><code>fin_b_010</code></td><td><code>multi</code></td><td><code>AD</code></td><td><span class='tag t-fix'>max_turns</span></td><td>32</td><td>12</td><td><b>工程与协议失败</b></td><td>已识别“百分点 vs 百分比”陷阱并锁定正确答案 AD，全程累计调用 12 次 cite（末尾连续 5 次）耗尽非笔记轮数预算触发 max_turns。</td></tr>
+<tr><td><code>res_a_002</code></td><td><code>multi</code></td><td><code>AC</code></td><td><code>ACD</code></td><td>16</td><td>3</td><td><b>口径理解错误</b></td><td>题目限定“结合两份报告内容（pack2_text01 与 pack2_text11）”，模型额外跨文档检索并引用第三份报告 pack2_text17 的 2500 亿元信创数据而多选 D（交 ACD，标答 AC）。</td></tr>
+<tr><td><code>fc_a_018</code></td><td><code>tf</code></td><td><code>A</code></td><td><span class='tag t-fix'>max_turns</span></td><td>31</td><td>3</td><td><b>工程与协议失败</b></td><td>已核清 T-2 发行公告日与 T 日先后顺序（结论 A 正确），收尾跨可转债说明书连补 3 次 cite 耗尽非笔记工具预算触发 max_turns。</td></tr>
+<tr><td><code>fc_a_020</code></td><td><code>multi</code></td><td><code>ABD</code></td><td><span class='tag t-fix'>max_turns</span></td><td>31</td><td>0</td><td><b>检索失败</b></td><td>检索命中 text04/text11，但未定位到 text11 披露初始转股价格 18.26 元/股的目标块（仅读了 text04），笔记误判“全语料未检索到”直至耗尽轮数。</td></tr>
+<tr><td><code>res_a_011</code></td><td><code>multi</code></td><td><code>ABC</code></td><td><code>BC</code></td><td>15</td><td>3</td><td><b>口径理解错误</b></td><td>已引用 pack2_text10_b0001“除客户资金杠杆从 1.56 倍稳步提升至 4.09 倍”，因选项 A 漏写“除”字按严格会计口径剔除 A（交 BC，标答 ABC）。</td></tr>
+<tr><td><code>fin_a_012</code></td><td><code>multi</code></td><td><code>ABD</code></td><td><span class='tag t-fix'>max_turns</span></td><td>33</td><td>7</td><td><b>工程与协议失败</b></td><td>已推导出正确答案 ABD，仍继续补充引用与整理笔记（全程累计 7 次 cite + 2 次 write_note），耗尽 30 次非笔记工具预算（max_turns）未能调 finalize。</td></tr>
+<tr><td><code>ins_a_012</code></td><td><code>multi</code></td><td><code>A</code></td><td><span class='tag t-fix'>max_turns</span></td><td>31</td><td>1</td><td><b>阅读失败</b></td><td>4 份给定保险条款均已检索命中，但仅阅读了 doc 2/6/11 而漏读 doc 14，后半程在 doc 6 反复搜“中止/宽限”耗尽 30 轮。</td></tr>
+<tr><td><code>ins_a_010</code></td><td><code>multi</code></td><td><code>AB</code></td><td><span class='tag t-fix'>max_turns</span></td><td>31</td><td>6</td><td><b>工程与协议失败</b></td><td>4 份给定条款全部读完且已确认 AB 含计算公式，全程累计调用 6 次 cite 并在收尾重读 16_b0007 耗尽非笔记轮数预算触发 max_turns。</td></tr>
+<tr><td><code>fin_b_016</code></td><td><code>text</code></td><td><code>宁德时代&gt;美的集团&gt;招商银行&gt;中国建筑,66.85</code></td><td><code>宁德时代&gt;美的集团&gt;招商银行&gt;中国建筑;76.92</code></td><td>22</td><td>5</td><td><b>口径理解错误</b></td><td>把宁德时代中期分红 10.07 元/10 股与年度派息指标 69.57 元/10 股重复叠加成 79.64（差额算得 76.92），而标答按年报全年派息口径 69.57 - 2.718 = 66.85。</td></tr>
+<tr><td><code>reg_a_016</code></td><td><code>multi</code></td><td><code>ABD</code></td><td><span class='tag t-fix'>max_turns</span></td><td>30</td><td>0</td><td><b>工程与协议失败</b></td><td>已读完两份目标证监会文件（csrc_0023_att1 / csrc_0271），又发散检索《证券法》第一百六十三条外部案例直至触发 max_turns。</td></tr>
+<tr><td><code>fc_b_007</code></td><td><code>multi</code></td><td><code>BC</code></td><td><code>B</code></td><td>20</td><td>1</td><td><b>推理错误</b></td><td>已核实普联软件（C）与本川智能（B）原文均无冲突，却揣测出题人意图（“typically gold answers in these benchmarks are single...”）主动舍弃 C 只交 B（标答 BC）。</td></tr>
+<tr><td><code>ins_b_017</code></td><td><code>multi</code></td><td><code>ABCD</code></td><td><span class='tag t-fix'>max_turns</span></td><td>32</td><td>0</td><td><b>上下文丢失</b></td><td>连续 2 次 write_note 压缩后丢失 doc 9 免责条款具体措辞，末尾重新在 doc 9 内反复全文检索“核反应 核辐射”直至触发 max_turns。</td></tr>
+<tr><td><code>fc_a_014</code></td><td><code>multi</code></td><td><code>ABC</code></td><td><span class='tag t-fix'>max_turns</span></td><td>31</td><td>8</td><td><b>工程与协议失败</b></td><td>已在笔记锁定正确答案 ABC，全程累计调用 8 次 cite（末尾连续 4 次）导致第 31 步触发 max_turns 未及提交。</td></tr>
+<tr><td><code>res_b_005</code></td><td><code>pct</code></td><td><code>22.19%</code></td><td><code>22.00%</code></td><td>23</td><td>3</td><td><b>计算错误</b></td><td>compute 已精确算出 (1300.4*56/100)/596.0 - 1 = 0.2219（长回答亦写出 22.19%），但因题干问“最接近多少”在 finalize 中主动取整交了 22%（规范化为 22.00% != 22.19%）。</td></tr>
+</table>
+</div>
+</details>
+
+<details>
+<summary>展开查看 自训 4B <code>C3</code> 全部 19 道错题逐题根因核查表</summary>
+<div class="body wrap">
+<table>
+<tr><th>题号</th><th>题型</th><th>标答</th><th>提交 / 违规</th><th>步数</th><th>引文</th><th>根因分类</th><th>轨迹核查说明</th></tr>
+<tr><td><code>res_b_013</code></td><td><code>multi</code></td><td><code>AB</code></td><td><code>ABC</code></td><td>20</td><td>0</td><td><b>推理错误</b></td><td>正确排除 D 并确认 AB 后，将险资增配长久期债与高股息权益过度引申为“资产负债两端同时运用杠杆思维”，多选 C（交 ABC，标答 AB）。</td></tr>
+<tr><td><code>fc_a_004</code></td><td><code>multi</code></td><td><code>ACD</code></td><td><code>ABC</code></td><td>13</td><td>0</td><td><b>检索失败</b></td><td>两份目标文档 text01/text13 仅检索到 text01，将“第二份文档”误配为西部证券 text14/text02，导致 B/D 判断颠倒（交 ABC，标答 ACD）。</td></tr>
+<tr><td><code>fc_b_018</code></td><td><code>multi</code></td><td><code>AB</code></td><td><code>ABD</code></td><td>7</td><td>0</td><td><b>口径理解错误</b></td><td>与 DeepSeek 相同：读到 text06_b0028 最后两个计息年度有条件回售条款后忽略附加回售情形，误选含“仅”字的 D（交 ABD，标答 AB）。</td></tr>
+<tr><td><code>fin_b_005</code></td><td><code>multi</code></td><td><code>ACD</code></td><td><code>ABC</code></td><td>13</td><td>0</td><td><b>口径理解错误</b></td><td>漏计美的集团 2025 年中期分红 5 元/10 股，仅取年度分红 38 元/10 股（全年实为 43 元/10 股，与宁德时代 69.57 相差 26.57），误判 B 对 D 错（交 ABC，标答 ACD）。</td></tr>
+<tr><td><code>res_a_002</code></td><td><code>multi</code></td><td><code>AC</code></td><td><code>ABCD</code></td><td>18</td><td>4</td><td><b>口径理解错误</b></td><td>跨出两份给定报告引入 pack2_text17 误选 D，且把银保渠道保费 12% 复合增速误读为“保费贡献率复合增速”误选 B（交 ABCD，标答 AC）。</td></tr>
+<tr><td><code>fc_a_020</code></td><td><code>multi</code></td><td><code>ABD</code></td><td><span class='tag t-fix'>max_turns</span></td><td>30</td><td>0</td><td><b>阅读失败</b></td><td>虽已检索并读过 text04 与 text11，但只读了 text11_b0027 而漏读披露 18.26 元/股初始转股价的相邻块，随后误去 text06/text09 寻找直至 max_turns。</td></tr>
+<tr><td><code>ins_a_009</code></td><td><code>multi</code></td><td><code>C</code></td><td><code>CD</code></td><td>16</td><td>0</td><td><b>推理错误</b></td><td>题干明确张某仅投保了“平安预防接种、众安营运交通、平安特种车险”，并未投保众安特种车险（D），模型只核条款可赔性而忽略投保范围多选 D（交 CD，标答 C）。</td></tr>
+<tr><td><code>ins_a_012</code></td><td><code>multi</code></td><td><code>A</code></td><td><span class='tag t-fix'>max_turns</span></td><td>30</td><td>0</td><td><b>阅读失败</b></td><td>已读齐 4 份给定条款，却在无关的 doc 13 中反复尝试读取不存在的 13_b0005 与 13_b0004，耗尽 30 轮触发 max_turns。</td></tr>
+<tr><td><code>ins_a_018</code></td><td><code>multi</code></td><td><code>BCD</code></td><td><code>BC</code></td><td>18</td><td>0</td><td><b>推理错误</b></td><td>推理尾部已明确写出“doc4_b0002: 平安安佑福重疾险按基本保险金额直接给付，无免赔额条款”，与选项 D“无免赔额”完全一致，却自相矛盾标为“D. 错误”（交 BC，标答 BCD）。</td></tr>
+<tr><td><code>ins_b_003</code></td><td><code>num</code></td><td><code>366.00</code></td><td><code>348.00</code></td><td>15</td><td>0</td><td><b>计算错误</b></td><td>国寿增益宝 40 周岁属 [18, 41) 档应取 160%×90=144 万元，模型错套相邻档 140%×90=126 万元，算得 126+75+72+75=348.00（标答 366.00）。</td></tr>
+<tr><td><code>fin_a_014</code></td><td><code>multi</code></td><td><code>AB</code></td><td><code>A</code></td><td>10</td><td>0</td><td><b>口径理解错误</b></td><td>用分红总额除以合并口径利润总额/净利润算得 56.07%，未对齐年报分红政策披露的“占本年度归母净利润 50%”口径而漏选 B（交 A，标答 AB）。</td></tr>
+<tr><td><code>fc_b_007</code></td><td><code>multi</code></td><td><code>BC</code></td><td><span class='tag t-fix'>max_turns</span></td><td>31</td><td>0</td><td><b>上下文丢失</b></td><td>write_note 压缩后仍反复重读 text04_b0037 与 b0016 校验仓储智能化升级措辞，满 31 步触发 max_turns。</td></tr>
+<tr><td><code>fin_a_020</code></td><td><code>multi</code></td><td><code>AB</code></td><td><code>A</code></td><td>19</td><td>0</td><td><b>计算错误</b></td><td>宁德时代现金流净额 133,219,982 千元换算亿元应除以 100,000（=1332.20 亿元），模型 compute 误除以 1,000 得 133,219.98（百万元）从而漏选 B（交 A，标答 AB）。</td></tr>
+<tr><td><code>fc_a_012</code></td><td><code>multi</code></td><td><code>AC</code></td><td><code>ACD</code></td><td>13</td><td>0</td><td><b>口径理解错误</b></td><td>把 text03_b0275 中“违约金（含 150% 系数）”与“逾期/违约利息（无 150% 系数）”混为一谈而多选 D（交 ACD，标答 AC）。</td></tr>
+<tr><td><code>res_b_006</code></td><td><code>multi</code></td><td><code>AB</code></td><td><span class='tag t-fix'>max_turns</span></td><td>30</td><td>5</td><td><b>工程与协议失败</b></td><td>已完成 5 次 cite，第 30 步仍试图再读 pack2_text01_b0032 补引文而未及时 finalize，触发 max_turns。</td></tr>
+<tr><td><code>ins_b_017</code></td><td><code>multi</code></td><td><code>ABCD</code></td><td><code>ABC</code></td><td>23</td><td>4</td><td><b>口径理解错误</b></td><td>doc 9 特种车险免责列明“污染（含放射性污染）、核反应、核辐射”，模型因字面不含“核爆炸”三字排除 D（交 ABC，标答 ABCD）。</td></tr>
+<tr><td><code>fc_a_014</code></td><td><code>multi</code></td><td><code>ABC</code></td><td><code>BC</code></td><td>13</td><td>3</td><td><b>口径理解错误</b></td><td>与 fc_a_012 相反：严格区分 text03_b0248“逾期利息（仅本金）”与“违约金（本金+利息）”，将选项 A“违约利息基数含本金和利息”判错（交 BC，标答 ABC）。</td></tr>
+<tr><td><code>res_b_005</code></td><td><code>pct</code></td><td><code>22.19%</code></td><td><code>21.74%</code></td><td>8</td><td>0</td><td><b>口径理解错误</b></td><td>把 2026 年初研报 pack2_text04_b0015 中“去年全年乘用车带电量为 46kWh”直接当成 2025 精确值算得 21.74%，未用同篇表格精确口径 596.0GWh / 1300.4万辆（45.83kWh -&gt; 22.19%）。</td></tr>
+<tr><td><code>fc_a_006</code></td><td><code>tf</code></td><td><code>A</code></td><td><span class='tag t-fix'>max_turns</span></td><td>30</td><td>0</td><td><b>检索失败</b></td><td>题干使用脱敏代号 fc_text_001 / fc_text_004，模型反复按字面代号检索未能把 text04 纳入阅读（仅读到 text01），空转 30 步触发 max_turns。</td></tr>
+</table>
+</div>
+</details>
+
+<h3>6.2 20 题 5 维语义证据支持度人工审计（证明“短答案 EM ≠ 证据支持质量”）</h3>
+
+<p>从 <code>DeepSeek</code> 产品全链路回放（含 <code>cite</code> 原文校验 + <code>compose</code> 带 <code>[n]</code> 长回答撰写）中分层抽取 20 道代表题（14 道答对题覆盖全部题型 + 6 道带完整引文与长回答的错题），逐题做 5 维人工核查：</p>
+
+<div class="stats">
+  <div class="stat"><b>100.0%</b><span><b>引用真实性</b>（19/19 适用题 Pass，<b>68 条引文 100% 原文命中</b>；1 题 0 引文记 N/A）</span></div>
+  <div class="stat"><b>90.0%</b><span><b>证据相关性</b>（18/20 Pass；<code>res_a_002</code> 越界引第 3 份报告、<code>ins_b_001</code> 零引文）</span></div>
+  <div class="stat"><b>85.0%</b><span><b>证据充分性</b>（17/20 Pass，1 Partial，2 Fail：零引文与漏查附加回售条款）</span></div>
+  <div class="stat"><b>100.0%</b><span><b>计算正确性</b>（10/10 含运算题底层算式全部精确无误）</span></div>
+  <div class="stat"><b>95.0%</b><span><b>长短回答一致性</b>（19/20 Pass；仅 <code>res_b_005</code> 正文写 22.19% 短答案取整交 22%）</span></div>
+</div>
+
+<details open>
+<summary>20 题 5 维语义证据支持度逐题审计表（含“短答案对但零引文”与“引文全真但结论错”典型样本）</summary>
+<div class="body wrap">
+<table>
+<tr><th>题号</th><th>场景分类</th><th>短答案</th><th>引文(真/总)</th><th>引用真实性</th><th>证据相关性</th><th>证据充分性</th><th>计算正确性</th><th>长短一致性</th><th>审计结论</th></tr>
+<tr><td><code>res_a_015</code></td><td>单选核数（同 D1 浏览器核验题）</td><td><span class="tag t-pass">对</span> <code>A</code></td><td><code>4/4</code></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-old">N/A</span></td><td><span class="tag t-pass">Pass</span></td><td>4 条 exact 引文分别覆盖险企归母净利 4252.91 亿、M1-M2 收敛、银行中收止跌回升与冰雪装备 846.6 亿（排除 B 的 8466 亿数量级陷阱），证据闭环完整。</td></tr>
+<tr><td><code>ins_a_001</code></td><td>单选四产品比大小计算</td><td><span class="tag t-pass">对</span> <code>B</code></td><td><code>4/4</code></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td>4 份保险合同身故给付条款均 exact 命中，compute 校验 max(1.6*90,85)=144 万，长短回答排序 144&gt;90&gt;85&gt;80（B）完全一致。</td></tr>
+<tr><td><code>ins_a_002</code></td><td>单选退保金计算（M4 自动重试救回题）</td><td><span class="tag t-pass">对</span> <code>A</code></td><td><code>3/3</code></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-mq">Partial</span></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td>首轮网关瞬断后由 M4 同模型自动重试救回；引用了智盈金生与增益宝 3 处条款（富鸿金生 9 万来自题设未另引），撰写口算 10+2×75%=11.5 万被标记 unverified 但算术准确。</td></tr>
+<tr><td><code>reg_b_003</code></td><td>法规工作日推算（date_calc）</td><td><span class="tag t-pass">对</span> <code>2026年3月30日</code></td><td><code>1/1</code></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td>exact 引用重组管理办法六十日期满次一工作日条款，调用 date_calc 将 2026-03-27（周五）顺延至 2026 年 3 月 30 日（周一）。</td></tr>
+<tr><td><code>ins_b_003</code></td><td>四份寿险身故金跨文档求和（num）</td><td><span class="tag t-pass">对</span> <code>366.00</code></td><td><code>5/5</code></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td>5 条引文覆盖 4 款产品全部给付公式与 40 岁 160% 比例，单次 compute 算出 366.00 万元，无未核实数字。</td></tr>
+<tr><td><code>ins_b_001</code></td><td>短答案对但零引文典型例（num）</td><td><span class="tag t-pass">对</span> <code>333.20</code></td><td><code>0/0</code></td><td><span class="tag t-old">N/A</span></td><td><span class="tag t-fix">Fail</span></td><td><span class="tag t-fix">Fail</span></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td>阅读了全部条款并用 compute 精确算出 333.20 万元（短答案正确），但被提醒后仍未调用 cite（0 引文），撰写自动追加“以上内容未能引用原文核对”并标出 4 个中间数——证明“短答案 EM 正确 != 证据支持充分”。</td></tr>
+<tr><td><code>res_b_012</code></td><td>电商会员 GMV 多步反推（num）</td><td><span class="tag t-pass">对</span> <code>67.10</code></td><td><code>2/2</code></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td>引用东方甄选会员费 199 元与 24.01 万人，compute 一步算出 67.0514 万 -&gt; 67.1 万；撰写展开写了中间量 21 亿、7.10696 亿等（算术均准确，仅因未分步调 compute 列入 unverified）。</td></tr>
+<tr><td><code>fc_b_005</code></td><td>两次评估增值率对比（pct）</td><td><span class="tag t-pass">对</span> <code>1468.47%,740.58%</code></td><td><code>2/2</code></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-old">N/A</span></td><td><span class="tag t-pass">Pass</span></td><td>exact 引用首次评估基准日 1468.47% 与加期评估基准日 740.58%，口径说明清晰指出基准日不同不可直接比较。</td></tr>
+<tr><td><code>fin_b_015</code></td><td>跨年报经营现金流率排序与差值（text）</td><td><span class="tag t-pass">对</span> <code>宁德时代&gt;美的集团;19.75</code></td><td><code>4/4</code></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td>4 条表格行 exact 引文锁定宁德时代与美的集团营收及经营现金流（均为千元口径），compute 算出差值 19.7548 -&gt; 19.75 个百分点，长短回答一致。</td></tr>
+<tr><td><code>res_a_013</code></td><td>国别与年份偷换概念核查（tf）</td><td><span class="tag t-pass">对</span> <code>B</code></td><td><code>3/3</code></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td>3 条 exact 引文同时给出美国 2024 年（2786 亿 / 30.2%）与中国 2025 年（395 亿 / 3126 亿 = 12.64%）两组对照证据，完美证伪题干。</td></tr>
+<tr><td><code>fin_a_010</code></td><td>跨年报双命题联合核查（tf）</td><td><span class="tag t-pass">对</span> <code>A</code></td><td><code>2/2</code></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-old">N/A</span></td><td><span class="tag t-pass">Pass</span></td><td>分别 exact 引用比亚迪 2025 研发占比（7.89% vs 6.97%）与美的集团 2024 年报“自 2019 年起连续四年推出回购计划”，双命题证据链完整。</td></tr>
+<tr><td><code>fc_b_017</code></td><td>重大资产重组四选项逐一核验（multi）</td><td><span class="tag t-pass">对</span> <code>BC</code></td><td><code>5/5</code></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-old">N/A</span></td><td><span class="tag t-pass">Pass</span></td><td>5 条 exact 引文逐一覆盖非关联交易、实控人未变、长安银行 5.92% 股权评估值 76,799.69 万元与流拍价相等（证伪 D“低于评估值”）。</td></tr>
+<tr><td><code>ins_b_008</code></td><td>四款车险/食责险精神损害对比（multi）</td><td><span class="tag t-pass">对</span> <code>ABCD</code></td><td><code>6/6</code></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-old">N/A</span></td><td><span class="tag t-pass">Pass</span></td><td>6 条 exact 引文覆盖平安与众安四款产品条款，并在口径说明中主动区分附加险“精神损害抚慰金”与主险“精神损害赔偿责任”。</td></tr>
+<tr><td><code>ins_a_011</code></td><td>车祸骨折跨四险种理赔判定（multi）</td><td><span class="tag t-pass">对</span> <code>BC</code></td><td><code>4/4</code></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-old">N/A</span></td><td><span class="tag t-pass">Pass</span></td><td>4 条 exact 引文分别核清白血病专项险、两款百万医疗险一般医疗责任及营运交通意外险无医疗责任，正向支持与反向排除兼具。</td></tr>
+<tr><td><code>fin_b_016</code></td><td>引文全真但分红口径叠加致错（text 错题）</td><td><span class="tag t-fix">错</span> <code>宁德时代&gt;美的集团&gt;招商银行&gt;中国建筑;76.92</code></td><td><code>5/5</code></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td>5 条引文全部真实精确，算术 (10.07+69.57)-2.718=76.92 亦无误且长短回答一致；错因纯属把宁德时代中期分红叠加入年报派息口径（标答 69.57-2.718=66.85）。</td></tr>
+<tr><td><code>res_b_005</code></td><td>算对 22.19% 但提交取整 22%（pct 错题）</td><td><span class="tag t-fix">错</span> <code>22.00%</code></td><td><code>3/3</code></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-mq">Partial</span></td><td>引文与 compute (0.2219) 均完全正确，长回答正文明确写出“22.19%，最接近 22%”，但短答案交了取整后的 22%（22.00%）导致 EM 判错。</td></tr>
+<tr><td><code>reg_a_005</code></td><td>引文全真但法条字面严苛排除（multi 错题）</td><td><span class="tag t-fix">错</span> <code>BC</code></td><td><code>5/5</code></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-old">N/A</span></td><td><span class="tag t-pass">Pass</span></td><td>5 条法规引文均 exact 命中（含选项 A 对应的调任报告原文），仅因选项将“其他高级管理人员职位”简写为“其他职位”而判 A 不严谨，属高价值“有据但口径过严”。</td></tr>
+<tr><td><code>fc_b_018</code></td><td>引文真实但漏读附加回售分支（multi 错题）</td><td><span class="tag t-fix">错</span> <code>ABD</code></td><td><code>4/4</code></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-fix">Fail</span></td><td><span class="tag t-old">N/A</span></td><td><span class="tag t-pass">Pass</span></td><td>4 条引文均 exact 真实，但仅引了“有条件回售条款”而漏查“附加回售条款（募集资金用途变更随时可触发）”，证据不充分导致误判“仅最后两个计息年度”成立。</td></tr>
+<tr><td><code>res_a_002</code></td><td>引文真实但越界引用第三份报告（multi 错题）</td><td><span class="tag t-fix">错</span> <code>ACD</code></td><td><code>3/3</code></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-fix">Fail</span></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-old">N/A</span></td><td><span class="tag t-pass">Pass</span></td><td>第 3 条引文虽在 pack2_text17 真实存在（exact），但违背题干“结合两份报告内容”的范围约束，证明机械引文校验（grounded=True）替代不了范围相关性审计。</td></tr>
+<tr><td><code>res_a_011</code></td><td>引文全真但“除客户资金”口径分歧（multi 错题）</td><td><span class="tag t-fix">错</span> <code>BC</code></td><td><code>3/3</code></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-pass">Pass</span></td><td><span class="tag t-old">N/A</span></td><td><span class="tag t-pass">Pass</span></td><td>3 条引文全部 exact 命中，撰写在口径说明中专门指出原文为“除客户资金杠杆”而非选项 A 的“客户资金杠杆”，反映专业金融口径审查严于题集宽泛改写。</td></tr>
+</table>
+</div>
+</details>
+
+<!-- ============================================================ -->
+<h2 id="resume">七、简历 STAR 量化弹药库与 5 道高频面试“为什么用 xxx”标准答案</h2>
+
+<div class="card" style="border-left:4px solid var(--worker)">
+<h3 style="margin-top:0">可直接粘贴进简历的量化项目条目（全部数字均来自本轮实测，有脚本与 JSON 可复查）</h3>
+<ul>
+  <li><b>金融长文档可追溯证据 Agent 架构与自训 4B 模型落地</b>：设计 10 工具可追溯证据 Harness（<code>search / read / cite / compute / write_note</code>）与三路 RRF 混合检索；在 1.76 万块真实金融语料（年报/研报/监管法规/保险条款）与 E80 基准上，<b>多轮迭代改写搜索将多文档目标全找齐率从单轮 <code>25.0%</code> 提升至 <code>95.0%</code>（<code>+70.0pp</code>，突破单次静态 RAG <code>62.5%</code> 的天花板）</b>；基于 LoRA + GRPO 强化学习训练的 <code>Qwen3.5-4B (C3)</code> 在生产同链路评测中<b>以 <code>76.2% (61/80)</code> 准确率追平商用大模型 <code>DeepSeek</code>，同时将题均推理步数降低 <code>26.8%</code>（<code>18.34 → 13.43</code>）、全链路 Token 消耗降低 <code>42.5%</code>（<code>436K → 251K</code>）、P95 长尾耗时降低 <code>31.2%</code></b>。</li>
+  <li><b>高可靠异步服务化、资源治理与全链路可观测账本</b>：基于 FastAPI + PostgreSQL + RabbitMQ + Celery + Redis 构建生产级异步推理后端——事务 Outbox + <code>lease_epoch</code> 围栏 + <code>attempts.checkpoint</code> 断点接管（5s 周期巡检、分阶段执行预算与 60s 自杀自愈）通过 7 类故障注入与真容器强杀演练；Redis + Lua 分布式带 TTL 信号量按模型统一管控多进程并发，Dispatcher 按用户公平轮转派单；设计<b>先退牌后写库、免围栏追加的 <code>llm_calls</code> 调用账本与 <code>?include_steps=false</code> 按需瘦身详情接口（实测削减 <code>93.25%</code> 重复响应体积，<code>131KB → 8.9KB</code>）</b>，全仓 <b><code>332</code> 项</b>单元 / PG·Redis 集成 / Playwright E2E 测试守护。</li>
+  <li><b>上下文压缩机制消融与证据支持度评估体系</b>：通过 E80 全量调用账本、10 道重度笔记长题全历史对照实验与 15 组离线 RL 模型对比，量化揭示 <code>write_note</code> 压缩的<b>双刃剑权衡</b>（单次压缩将下一轮输入 Token 平均削减 <b><code>81.8%～86.8%</code></b>，并在 30 步超长多文档轨迹上将单轮峰值从逼近溢出的 <code>114.5K</code> 压回 <code>85.6K</code>；但朴素清空历史会诱发 <b><code>69%～72%</code> 压缩后重读率</b>，使重度笔记题出现额外重读步数与失分），据此落地无侵入 <code>rc6c_v2</code> 已读状态保留协议与 Guarded GRPO 按需压缩策略（离线基准短题误触发率压至 <code>0%</code>）；建立短答案 EM 之外的 5 维语义证据审计，20 题抽样中 <b><code>68</code> 条已提交引文 <code>100%</code> 原文精确可溯源</b>。</li>
+</ul>
+</div>
+
+<h3>5 道高频面试“为什么使用这个 xxx？”标准回答模板</h3>
+
+<div class="qa-card">
+<h4>Q1：为什么检索要用“BM25 + Dense 向量 + 实体别名三路 RRF + Agent 多轮迭代搜索”，直接做一次向量 RAG 不行吗？</h4>
+<p><b>答：</b>我们在 E80 的 40 道带真值文档的多主体金融题上做过严格四路消融（<code>AB-4</code>）。<b>单次静态检索无论怎么调，目标文档全找齐率最高只有 <code>62.5%</code>（仅 BM25 更是只有 <code>50.0%</code>）</b>——因为一道题同时问“宁德时代、美的、招行、中建四家分红对比”时，一条查询向量在 Top-8 里会被语义最强的第一家公司占满，挤掉后几家。而改成 Agent 拆解子查询后：① 在单轮子查询内部，<b>BM25 + Dense 混合 RRF 把 <code>MRR@8</code> 从单路 BM25 的 <code>0.791</code>、单路 Dense 的 <code>0.815</code> 推高到 <code>0.850</code></b>（互补了金融专有名词精确匹配与语义泛化，稳稳把当前主体的文档顶到第 1 名；同时架构保留了极低开销的实体简称 Alias 辅助路，尽管在该 40 题子集上 <code>R3</code> 与 <code>R4</code> 同为 <code>0.850</code>）；② 跨轮次上，Agent 读完一家再换词搜下一家（平均 3～5 次搜索），<b>把目标文档全找齐率从首轮的 <code>25.0% / 45.0%</code> 直接拉升到 <code>95.0% / 92.5%</code>（<code>+70.0pp / +47.5pp</code>）</b>，比单次静态 RAG 天花板高出 30 个百分点以上。</p>
+</div>
+
+<div class="qa-card">
+<h4>Q2：为什么你们不用现成的商用大模型一跑到底，还要自己微调和强化学习训练一个 <code>Qwen3.5-4B</code> 小模型？</h4>
+<p><b>答：</b>为了验证领域小模型在严苛证据协议下的性价比边界，我们在 Margin 生产同一条队列上做了 <code>DeepSeek</code> 与自训 4B <code>C3</code> 的 80 题盲测对决（<code>AB-1</code>）。结果自训 4B <b>标准准确率拿到 <code>61/80 (76.2%)</code>，完全追平 <code>DeepSeek (61/80)</code></b>，同时带来三个生产级优势：① <b>成本与隐私</b>：题均总 Token 从 <code>436.2K</code> 降到 <code>250.9K</code>（<b>省 <code>42.5%</code></b>），两张消费级 RTX 3080 即可私有化自托管，敏感财报不出内网；② <b>步数与长尾延迟更稳</b>：错题根因分析（<code>D6</code>）发现通用大模型有明显的“完美主义拖延症”，12 道违规题里有 8 道主根因属于工程与协议失败（其中 5 道其实已在推理中得出正确结论，但仍继续补充引用或重读原文、全程累计调用 3～12 次 <code>cite</code>，耗尽 30 次非笔记工具预算未能及时 <code>finalize</code>），而经 GRPO 训练的 4B 模型平均步数从 <code>18.34</code> 降到 <code>13.43</code>（<b>省 <code>26.8%</code></b>），全部违规从 12 题降到 5 题（协议根因从 8 题降到 1 题），<b>P95 执行墙钟耗时反而比商用网关快 <code>31.2%</code>（<code>354s → 244s</code>）</b>；③ 两者共同答错仅 10 题、各自独错 9 题（互补上限 <code>70/80 = 87.5%</code>），非常适合做“4B 主力抗并发 + 困难口径题升级大模型”的分级路由。</p>
+</div>
+
+<div class="qa-card">
+<h4>Q3：为什么设计 <code>write_note</code> 写笔记压缩上下文？直接保留全量历史或者每几步自动摘要不好吗？</h4>
+<p><b>答：</b>我们专门做过 10 道重度笔记长题的“主动压缩 vs 保留全量历史”对照实验和 15 个离线 RL 模型的压缩率扫描（<code>AB-5</code>），发现上下文压缩是一把非常典型的<b>双刃剑</b>：一方面，单次 <code>write_note</code> 能把下一轮输入从 <code>44K</code> 瞬间削减 <b><code>86.8%</code></b> 到 <code>4.7K</code>，在 3 道超长多文档轨迹（压缩组 31 步、全历史组 28～30 步）上能把单轮峰值从逼近爆仓的 <code>114.5K</code> 压回 <code>85.6K</code>（累计输入 <code>5.24M → 3.08M</code>）；但另一方面，如果盲目高频压缩、或者像早期 <code>rc6c</code> 那样清空历史后不告诉模型哪些块已经读过，会诱发高达 <b><code>69%～72%</code> 的压缩后重读率</b>——在唯一双边正常无违规完赛的配对题 <code>ins_b_006</code> 上压缩组反而多耗 <code>58.1%</code> 输入、10 题答对数也从全历史的 <code>4/10</code> 掉到 <code>1/10</code>，这与 15 模型扫描中“压缩率升至 <code>80%</code> 时准确率跌至 <code>47.5%</code>”的负相关趋势一致。所以我们没有用机械滑窗截断，而是落地了 <b><code>rc6c_v2</code>（压缩后自动附带一行已读 block 与已成功 cite 计数状态）+ Guarded GRPO 按需压缩（短题触发率 <code>0%</code>，仅在超长题跨文档时作为防爆仓安全阀触发）</b>。</p>
+</div>
+
+<div class="qa-card">
+<h4>Q4：为什么模型调用记账要单独建 <code>llm_calls</code> 表，并且规定“先退 Redis 名额再写库、写库不走 <code>_fence</code> 租约围栏”？</h4>
+<p><b>答：</b>这里有三个真实的后端工程考量：① <code>steps</code> 表只记“成功执行工具的一步”，但并行的标题理解（<code>understand</code>）、收尾撰写（<code>compose</code>）、模型没调工具的协议修复轮、网关 429 退避重试、流式断流重做都不在 <code>steps</code> 里，合表会污染业务步骤语义；② <b>先退 Redis 信号量名额再写 PG</b>，是因为模型并发名额是所有 Worker 子进程争抢的稀缺闸门（上限 3～5），如果在退牌前写数据库，一旦 PG 抖动几百毫秒就会白白卡住全局模型吞吐；③ <b>故意不走 <code>_fence</code> 围栏</b>，是因为像“用户点顶栏停止”或“租约到期被新 Worker 接管”时，数据库的 <code>lease_epoch</code> 已经先加 1 了，半秒后旧 Worker 才从 socket 读片醒来断流记账——业务表（<code>steps/final</code>）必须用 <code>_fence</code> 拦死防脏写，但只追加的成本账本必须免围栏落库，否则被取消和失败重试烧掉的 Token 永远是盲区。</p>
+</div>
+
+<div class="qa-card">
+<h4>Q5：为什么批量评测脚本 <code>eval_replay.py</code> 要走 HTTP 登录 + Outbox + RabbitMQ + Celery 整条队列，而不直接写个多线程脚本调 <code>run_episode()</code>？</h4>
+<p><b>答：</b>直接调 Python 函数只能测“理想单机无竞争下的 Prompt 分数”，测不出生产系统的真实表现。走同一条 HTTP + Outbox + RabbitMQ + Celery + Redis 链路有三点不可替代的价值：① <b>与线上零偏差</b>：评测自动覆盖了 <code>understand</code> 并行争抢信号量、<code>compose</code> 数字客观核验、以及 M4 的单轮超时重做与 Attempt 自动重试（例如本次 <code>D2</code> 回放中 <code>ins_a_002</code> 遇到学校网关瞬断，就真实触发了 M4 同模型自动重试救回，使首次准确率 <code>75.0%</code> 与容错后 <code>76.2%</code> 的增益被精确量化）；② <b>顺带高压验证治理不变量</b>：80 道长题灌入队列跑了近 1 小时，全程实测 Redis 并发名额峰值严格 <code>4/4</code>、单用户并发 <code>3/3</code>、RabbitMQ <code>ready=0</code>；③ <b>天然支持幂等断点续跑</b>：靠 <code>eval:{tag}:{model}:{task_id}</code> 幂等键与 <code>?include_steps=false</code> 轻量轮询，第 15 题中断重跑零重复建题、零算力浪费。</p>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="astra">八、分阶段 <code>gpt-6.3-astra (high)</code> 审查与采纳 / 筛除汇报</h2>
+
+<p>按开工约定，从 M5 计划到 <code>M5-1</code>～<code>M5-7</code> 每个阶段提交前，均通过中转站调用 <code>gpt-6.3-astra (reasoning_effort="high")</code> 对未提交改动做只读审查，遵循<b>“人类易读优先、写清中文注释、只修真问题、拒绝过度防御工程化”</b>处理如下：</p>
+
+<div class="wrap">
+<table>
+<tr><th>阶段与提交</th><th>采纳并修进提交的真问题</th><th>主动筛除（不折腾）的建议及理由</th></tr>
+<tr>
+  <td><b>开工前计划</b><br>基线 <code>32ebd6b</code><br><span class="small">会话 01a2686e</span></td>
+  <td>
+    ① <code>llm_calls</code> 补齐 <code>lease_epoch / turn_retry / http_retry / wait_ms</code>，采用先退牌后写库 + 免 <code>_fence</code> 追加；<br>
+    ② 移植完整 <code>answer-contract-v3</code> 8 类判分器（先在 240 份历史样本逐题对齐），分离三套准确率与排队/执行耗时，未返回 Token 存 <code>NULL</code>；<br>
+    ③ <code>GET /runs/{id}?include_steps=false</code> 顺手解决 <code>steps</code> 重复载荷，补充 20 题 5 维语义证据审计。
+  </td>
+  <td>全部切中评测科学性与账本准确性，完整吸收进 v2/v3 计划。</td>
+</tr>
+<tr>
+  <td><b>M5-1</b><br><code>3cf56d9</code></td>
+  <td><b>P2</b>：流式 TTFT 单测原先只有 1 个有效输出帧，若误删 <code>first_token_ms is None</code> 守卫可能漏检。已补充延迟 150ms 的第 2 帧并断言 <code>45 &lt;= first_token_ms &lt; 160</code> 锁定首帧。</td>
+  <td><b>P3</b>：建议把 2 个按场景聚合的测试函数拆成 4 个小函数——现有分组清晰直白，不为拆分而拆分。</td>
+</tr>
+<tr>
+  <td><b>M5-2</b><br><code>75a58de</code></td>
+  <td>
+    ① <b>P1</b>：拿牌后到真正调 <code>http.stream</code> 之间（如 <code>_check_before_call</code> 或发包前总截止拦截）若被取消，请求尚未发出不应记失败账单。已加三态轻量字段 <code>obs.dispatched</code> 精准拦截并补单测；<br>
+    ② <b>P2×2</b>：取消测试场景 1 预填 <code>title</code> 消除后台理解线程抢发首字抖动；排队 50ms 释放计时器改为首次撞满槽位时再启动。
+  </td>
+  <td>提到 <code>_call_once</code> 与无信号量单测兜底的 <code>_SupervisedLLM._invoke</code> 组装记录有少量相似——Astra 自身也注明平铺直白比再抽一层装饰器更好读，保持现状。</td>
+</tr>
+<tr>
+  <td><b>M5-3</b><br><code>3c1f4e1</code></td>
+  <td><b>P3</b>：<code>api.create_run</code> 默认模型补上 <code>.strip()</code> 与 <code>allowed_models()</code> 对齐；删去 <code>runs.get_run</code> 内部事件统计里多余的 <code>isinstance</code> 防御判断；补默认模型落库断言。</td>
+  <td>保持既有 <code>409 IdempotencyConflict</code> 错误文案不变，不破坏既有调用方契约。</td>
+</tr>
+<tr>
+  <td><b>M5-4</b><br><code>ef5eb82</code></td>
+  <td>
+    ① <b>P1-1</b>：单轮重做（<code>turn_retry=1</code>）内部若又遇 HTTP 502 重试会产生多行 <code>turn_retry=1</code>，改为按 <code>(lease_epoch, step_no, turn_retry)</code> 去重计数；<br>
+    ② <b>P1-2</b>：断点续跑时 <code>batch_makespan_seconds</code> 改为优先按数据库首尾时间戳计算，防续跑几秒覆盖数小时真实跨度；<br>
+    ③ <b>P2</b>：配额 429 等待统一受整批 <code>deadline</code> 约束，<code>--compare</code> 校验题集一致。
+  </td>
+  <td>全部为实打实的统计口径与超时边界修正，悉数采纳。</td>
+</tr>
+<tr>
+  <td><b>M5-5</b><br><code>30df6f4</code></td>
+  <td>
+    ① <b>P2</b>：<code>RunPage.tsx</code> 改用单调 <code>appliedMetaSeq</code>（仅拦截比已成功应用版本更旧的响应），防止 650ms 延迟补刷若遇瞬时 502 把慢速成功的首次账单作废（附 E2E 回归）；<br>
+    ② <b>P3</b>：拆出独立的 <code>initialSettled</code> 跟踪挂载终态，消除首包与 SSE <code>caught_up</code> 之间自动重试的窄刷新盲区。
+  </td>
+  <td>前端交互竞态切中要害，改动仅十余行且非常易读，全部采纳。</td>
+</tr>
+<tr>
+  <td><b>M5-6a</b><br><code>76c5fa1</code><br>（两轮收敛）</td>
+  <td>
+    ① <b>P1-1</b>：AB-5 全历史对照仅在“双边均正常无违规完成”的配对题上算节省率（防 0 Token 报错或半途违规扭曲总和），同时保留全部 10 题明细；<br>
+    ② <b>P1-2</b>：全历史对照自动继承基准 <code>harness_version</code> 并复用 <code>_call_turn_with_retry</code> 单轮重做，严守单变量；<br>
+    ③ <b>P1-3 &amp; P2</b>：D4/D5 按 <code>summary["per_task"]</code> 限定参评范围；<code>escalate</code> 独立为 <code>escalated_tasks</code>；升级前旧无字段 <code>checkpoint</code> 固定回退 <code>"rc6c"</code> 防接管协议漂移。
+  </td>
+  <td>保持 <code>MARGIN_HARNESS_VERSION</code> 为极简两值字面量开关，未引入多余的策略类继承体系。</td>
+</tr>
+<tr>
+  <td><b>M5-7</b><br><code>HEAD</code></td>
+  <td>
+    两轮终审精准抓出统计/轨迹对账细节并已全部修正：① D6 共同错题与独错题按 <code>wrong_overlap</code> 更正为<b>共同 10 题、各自独错 9 题</b>（28 道不同题目、38 条错题记录），20 题审计引文总数更正为 <b>68 条</b>，5 道已算对但超轮题精确写为“全程累计调用 3～12 次 <code>cite</code> 并继续补引用/重读耗尽 30 次非笔记预算”；② AB-5 并列正式双边完赛配对结果（<code>1/10, -58.1%</code>）与 3 道超长轨迹描述性对比（压缩组 31 步 vs 全历史组 30/28/30 步），AB-4 如实注明 <code>R3/R4</code> 在本样本同为 <code>0.850</code>；③ 第 3 档准确率对齐 <code>after_manual_regenerate</code>，D1 压缩步号统一为第 13→14 步，简历明确区分 Redis 信号量控并发与 Dispatcher 公平派单。
+  </td>
+  <td>按审查建议保留 <code>eval.py</code> 现有字段不作冗余代码改动，直接让文档忠实对齐代码与 JSON 产物。</td>
+</tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="trade">九、等你确认的取舍（65～73）</h2>
+
+<p>每条按同一顺序写：<b>这是什么</b> → <b>我选了</b> → <b>另一种</b> → <b>代价</b> → <b>我的建议</b>。编号接续 M4（54～64），与 STATUS“执行中的取舍”、D35 一致。勾选进度保存在当前浏览器 <code>localStorage</code>。</p>
+
+<div id="trades">
+
+<div class="tcard">
+<div class="check"><input type="checkbox" id="t65"><label for="t65"><b>65. 模型调用账本独立建只追加的 <code>llm_calls</code> 表，不复用 <code>steps</code> 表</b> <span class="tag t-pg">PG</span></label></div>
+<dl class="kv">
+  <dt>这是什么</dt><dd>每次模型 HTTP 请求的耗时、TTFT、排队时间和 Token 存在哪里。</dd>
+  <dt>我选了</dt><dd>迁移 <code>0011</code> 新建 16 列 <code>llm_calls</code> 表，只追加不回改，覆盖 <code>understand / harness / compose</code>、协议修复轮、429 重试与断流重做。</dd>
+  <dt>另一种</dt><dd>往 <code>steps</code> 表加列或塞空伪步骤。</dd>
+  <dt>代价</dt><dd>多一张小表，<code>GET /runs/{id}</code> 多一次按 <code>ix_llm_calls_attempt_id</code> 的索引查询（约 1ms）。</dd>
+  <dt>我的建议</dt><dd><b>同意。</b>业务步骤与底层 HTTP 调用本就是一对多关系，拆开最干净。</dd>
+</dl>
+</div>
+
+<div class="tcard">
+<div class="check"><input type="checkbox" id="t66"><label for="t66"><b>66. <code>GovernedChatModel</code> 严格“先归还 Redis 并发名额、后尽力写 <code>llm_calls</code>”，且写账本失败只记告警不抛错</b> <span class="tag t-mq">Redis</span> <span class="tag t-pg">PG</span></label></div>
+<dl class="kv">
+  <dt>这是什么</dt><dd>单次模型调用结束或抛错时，退 Redis 名额和写 PG 账本谁先谁后，以及写账本失败怎么办。</dd>
+  <dt>我选了</dt><dd><code>except / finally</code> 第一顺位先调 <code>semaphore.release()</code> 退牌（完整保留失败未确认时的 <code>_slot_not_released</code> 标记），退完牌再写 <code>llm_calls</code>；若遇 PG 瞬时抖动只记 <code>warning</code> 日志，绝不覆盖已拿到的模型回答或原始错误；拿牌后尚未发包就被拦下（<code>dispatched=False</code>）不记假账单。</dd>
+  <dt>另一种</dt><dd>先写 PG 再退牌，或写账本失败直接让整题报错。</dd>
+  <dt>代价</dt><dd>极端数据库闪断瞬间可能少记 1 条观测账单。</dd>
+  <dt>我的建议</dt><dd><b>同意。</b>观测不能反客为主卡住稀缺模型名额或弄挂正常业务。</dd>
+</dl>
+</div>
+
+<div class="tcard">
+<div class="check"><input type="checkbox" id="t67"><label for="t67"><b>67. <code>lease.record_llm_call</code> 故意不走 <code>_fence</code> 租约围栏，允许取消或失权后的在途调用如实入账</b> <span class="tag t-pg">Lease</span></label></div>
+<dl class="kv">
+  <dt>这是什么</dt><dd>用户刚点“停止”或旧 worker 刚被新 worker 接管（数据库 <code>lease_epoch</code> 已加 1）时，旧 worker 随后断流退出的那笔模型调用还要不要写进 <code>llm_calls</code>。</dd>
+  <dt>我选了</dt><dd>写！带上发起调用时的 <code>lease_epoch</code> 直接 <code>INSERT INTO llm_calls</code>，不碰任何业务表（<code>steps / checkpoint / final</code> 仍由 <code>_fence</code> 严防死守）。</dd>
+  <dt>另一种</dt><dd>和 <code>commit_step</code> 一样调 <code>_fence</code> 校验当前 <code>epoch</code>，失权就丢弃。</dd>
+  <dt>代价</dt><dd>同一个 Attempt 的账本里可能同时看到 <code>epoch=1</code> 和 <code>epoch=2</code> 的记录（前端已据此标出清晰的 <code>接管 #2</code> 角标）。</dd>
+  <dt>我的建议</dt><dd><b>同意。</b>已经发给网关烧掉的算力是客观事实，如实记下才能看清取消和接管的真实开销。</dd>
+</dl>
+</div>
+
+<div class="tcard">
+<div class="check"><input type="checkbox" id="t68"><label for="t68"><b>68. 流式首字延迟（TTFT）取首个非空思考/正文/工具块时刻；未返回 <code>usage</code> 的调用存 SQL <code>NULL</code> 绝不填 <code>0</code></b> <span class="tag t-worker">LLM</span> <span class="tag t-web">前端</span></label></div>
+<dl class="kv">
+  <dt>这是什么</dt><dd>网关首帧常发空壳 <code>{"role":"assistant"}</code>，以及中途断流没拿到 <code>usage</code> 时怎么记 TTFT 与 Token。</dd>
+  <dt>我选了</dt><dd>跳过空壳帧，锁定第一个非空 <code>reasoning_content / content / tool_calls</code> 块计算 <code>first_token_ms</code>；未拿到 <code>usage</code> 时存 <code>NULL</code>，评测报告与前端账目行单独显示已统计覆盖率（如 <code>27/28 次已统计</code>）。</dd>
+  <dt>另一种</dt><dd>一收到 HTTP 200 头就记 TTFT；缺 <code>usage</code> 默认填 <code>0</code>。</dd>
+  <dt>代价</dt><dd>前后端汇总需要多判断一次 <code>!== null</code>。</dd>
+  <dt>我的建议</dt><dd><b>同意。</b>把缺数据填成 <code>0</code> 会严重拉低失败多批次的“题均 Token”，造成虚假的省成本错觉。</dd>
+</dl>
+</div>
+
+<div class="tcard">
+<div class="check"><input type="checkbox" id="t69"><label for="t69"><b>69. <code>GET /runs/{id}</code> 默认保留 <code>include_steps=true</code> 向后兼容，前端 <code>RunPage</code> 与回放轮询传 <code>?include_steps=false</code> 按需瘦身</b> <span class="tag t-disp">API</span> <span class="tag t-web">前端</span></label></div>
+<dl class="kv">
+  <dt>这是什么</dt><dd>怎么砍掉详情接口与 SSE 事件流之间 93% 的重复步骤载荷，同时不破坏现有接口契约和完整回放落盘。</dd>
+  <dt>我选了</dt><dd>新增查询参数 <code>include_steps: bool = True</code>（同时开 <code>REPEATABLE READ</code> 与 <code>defer(Attempt.checkpoint)</code>）；<code>RunPage</code> 全程传 <code>false</code>（步骤走 SSE），<code>eval_replay.py</code> 轮询期传 <code>false</code>、终态归档最后拉一次完整详情。</dd>
+  <dt>另一种</dt><dd>直接把 <code>steps</code> 从详情接口永久删掉，或拆成两个完全不同的 URL。</dd>
+  <dt>代价</dt><dd>无（D1 实测单题响应从 <code>131,336 B</code> 降到 <code>8,865 B</code>）。</dd>
+  <dt>我的建议</dt><dd><b>同意。</b>顺手兑现了 STATUS 顶部调研建议，零破坏。</dd>
+</dl>
+</div>
+
+<div class="tcard">
+<div class="check"><input type="checkbox" id="t70"><label for="t70"><b>70. <code>POST /runs</code> 增加可选白名单字段 <code>model</code>（纳入幂等键校验），普通网页提问仍不暴露模型下拉框</b> <span class="tag t-disp">API</span></label></div>
+<dl class="kv">
+  <dt>这是什么</dt><dd>怎么在同一套运行中的后端上评测 <code>DeepSeek</code>、<code>C3</code> 等不同模型而不反复改 <code>.env</code> 重启容器。</dd>
+  <dt>我选了</dt><dd><code>RunCreate</code> 支持可选 <code>model</code>，只放行 <code>Settings.allowed_models()</code> 白名单内的模型名（否则 <code>422</code>），并纳入幂等键比对元组（同键换模型返 <code>409</code>）；网页提问框保持极简不传该字段，继续走默认主模型。</dd>
+  <dt>另一种</dt><dd>每次换模型评测都改环境变量重启整套容器；或在网页给终端用户放选模型开关。</dd>
+  <dt>代价</dt><dd><code>api.py</code> 与 <code>runs.py</code> 增加约 15 行白名单与幂等校验。</dd>
+  <dt>我的建议</dt><dd><b>同意。</b>既方便评测与 A/B 实验按题路由，又防止任意字符串打穿下游或污染 Redis 信号量键空间。</dd>
+</dl>
+</div>
+
+<div class="tcard">
+<div class="check"><input type="checkbox" id="t71"><label for="t71"><b>71. 评测报告分离 <code>first_attempt</code> / <code>standard_auto</code> / <code>after_manual_regenerate</code> 三套准确率，固定模型评测期置空备用模型</b> <span class="tag t-worker">Eval</span></label></div>
+<dl class="kv">
+  <dt>这是什么</dt><dd>M4 有自动重试、切备用模型 <code>GLM</code> 以及手动重新生成，评测单模型真实能力时怎么防止不同来源的重跑把分数搅浑。</dd>
+  <dt>我选了</dt><dd>单模型 A/B 回放时在临时覆盖配置里置空 <code>MARGIN_LLM_FALLBACK_MODEL=""</code>（仅保留同模型瞬断重跑），且汇总器分离三档：<code>first_attempt</code>（首次执行）、<code>standard_auto</code>（标准同模型自动容错，作为跨模型公平对比主指标）与 <code>after_manual_regenerate</code>（最新最终 Attempt，含跨模型备用重试与 <code>--retry-failed</code> 手动重跑补交）。</dd>
+  <dt>另一种</dt><dd>只看最后一次 Attempt 对不对，不区分同模型重试、跨模型切备用还是人工补跑。</dd>
+  <dt>代价</dt><dd>报告多两行分层指标。</dd>
+  <dt>我的建议</dt><dd><b>同意。</b>既能公平比模型，又能像 <code>D2</code> 那样量化看到 M4 自动重试救回 <code>ins_a_002</code> 的 <code>+1.25pp</code> 工程增益。</dd>
+</dl>
+</div>
+
+<div class="tcard">
+<div class="check"><input type="checkbox" id="t72"><label for="t72"><b>72. 开发者视图做成回答底部账目行与失败卡下方的默认折叠抽屉，不新建独立后台管理页，配 <code>appliedMetaSeq + 650ms</code> 补刷</b> <span class="tag t-web">前端</span></label></div>
+<dl class="kv">
+  <dt>这是什么</dt><dd>调用账本在前端怎么展示既不破坏现有的简洁阅读氛围，又能兜住并行理解线程晚几百毫秒落库的记录。</dd>
+  <dt>我选了</dt><dd>在回答底部账目行旁追加 Token 汇总与 <code>▸ 调用明细（N）</code> 折叠抽屉（失败/取消页同样可展开）；终态后 <code>650ms</code> 补刷一次、展开若缺 <code>understand</code> 再补刷一次，并用单调 <code>appliedMetaSeq</code> 防止补刷失败冲掉已有账单。</dd>
+  <dt>另一种</dt><dd>另建 <code>/admin/calls</code> 独立后台页面，或为账本再造一套新的 SSE 事件。</dd>
+  <dt>代价</dt><dd>终态后多一次 <code>8.8 KB</code> 的轻量 GET。</dd>
+  <dt>我的建议</dt><dd><b>同意。</b>普通阅读零干扰，排查问题一键直达。</dd>
+</dl>
+</div>
+
+<div class="tcard">
+<div class="check"><input type="checkbox" id="t73"><label for="t73"><b>73. 新增无侵入 <code>MARGIN_HARNESS_VERSION=rc6c|rc6c_v2</code> 协议开关（默认 <code>rc6c</code> 一字不动，<code>checkpoint</code> 持久化协议版本）</b> <span class="tag t-worker">Harness</span></label></div>
+<dl class="kv">
+  <dt>这是什么</dt><dd>怎么在绝不改动线上默认 <code>system_rc6c.txt</code> 的硬约束下，支持 G4 笔记专项 RL 模型所需的 <code>rc6c_v2</code>（含压缩后一行只读已读状态）A/B 实验。</dd>
+  <dt>我选了</dt><dd>并列新增只读文件 <code>system_rc6c_v2.txt</code>，由 <code>MARGIN_HARNESS_VERSION</code> 切换（默认 <code>"rc6c"</code> 行为 100% 不变），并将协议版本写入 <code>attempts.checkpoint</code>（历史无该键的旧断点固定回退 <code>"rc6c"</code>）。</dd>
+  <dt>另一种</dt><dd>直接修改原版 <code>system_rc6c.txt</code>（违反 AGENTS.md 模型接口冻结约束）。</dd>
+  <dt>代价</dt><dd><code>prompt.py</code> 与 <code>loop.py</code> 增加约 45 行清晰分支。</dd>
+  <dt>我的建议</dt><dd><b>同意。</b>既严守了原模型训练接口冻结纪律，又让跨代模型和提示词 A/B 实验随时可复现。</dd>
+</dl>
+</div>
+
+</div>
+
+<!-- ============================================================ -->
+<h2 id="next">十、测试地图与下一步</h2>
+
+<p><b>全量测试门禁全部通过</b>：后端单元 <b>114</b> 项、隔离 PostgreSQL/Redis 集成 <b>138</b> 项（M5 前 102、133），<code>ruff check src tests scripts</code> 与 <code>pip check</code> 零警告；前端 Vitest 单元 <b>36</b> 项、Playwright 端到端 <b>44</b> 项（M5 前 30、41），<code>oxlint</code>、<code>tsc -b</code> 与 Vite 生产构建零报错（<b>全仓合计 332 项自动化测试</b>）。Docker 服务栈已恢复默认 <code>compose.yaml</code> 配置。</p>
+
+<ol>
+  <li><b>你 review M5</b>：对照本报告和 <a href="02_代码导读/M5_评测回放与开发者视图.md">代码导读 M5</a> 查看提交 <code>M5-1</code>～<code>M5-7</code>，确认第九节的取舍 65～73（确认后 D35 定稿）。</li>
+  <li><b>可选补跑线上 <code>D3-2 / D3-3</code></b>：待实验室 <code>csu4m</code> 恢复校园网 FRP 在线后，远端 <code>/8T/wind_prj/models/g4_v4_s0010</code> 权重与 <code>PIECEWISE</code> 启动脚本均已就绪，可直接执行两条 <code>eval_replay.py</code> 命令把 <code>G4_NoteRL</code> 的线上同链路账本也并入对比表。</li>
+  <li><b>下一里程碑 M6 交付</b>：Nginx 反向代理、Locust 压测报告、<code>/metrics</code> + Prometheus + Grafana 监控告警面板、README 与演示视频收官。</li>
+</ol>
+
+</main>
+
+<script>
+// 1. 深浅色切换
+(function themeToggle() {
+  const btn = document.getElementById('theme');
+  const root = document.documentElement;
+  btn.addEventListener('click', () => {
+    const dark = root.getAttribute('data-theme') === 'dark' ||
+      (!root.getAttribute('data-theme') && matchMedia('(prefers-color-scheme: dark)').matches);
+    root.setAttribute('data-theme', dark ? 'light' : 'dark');
+  });
+})();
+
+// 2. 取舍勾选进度保存在 localStorage
+(function trades() {
+  const KEY = 'm5-report-trades';
+  let done = {};
+  try { done = JSON.parse(localStorage.getItem(KEY) || '{}') || {}; } catch (_) {}
+  document.querySelectorAll('#trades input[type="checkbox"]').forEach((cb) => {
+    cb.checked = !!done[cb.id];
+    cb.addEventListener('change', () => {
+      done[cb.id] = cb.checked;
+      try { localStorage.setItem(KEY, JSON.stringify(done)); } catch (_) {}
+    });
+  });
+})();
+
+// 3. 交互式三场景链路动图
+(function anim() {
+  const NS = 'http://www.w3.org/2000/svg';
+  const POS = {
+    client: [115, 70], api: [347, 70], pg: [584, 70], redis: [814, 70],
+    worker: [415, 194], gw: [763, 194]
+  };
+  const SC = {
+    ledger: [
+      {
+        title: '标记调用归属 + 向 Redis 申请模型并发名额（量出 wait_ms）',
+        desc: '主线程每步（purpose="harness", step_no=turn, turn_retry=0/1）、理解子线程（understand）与撰写回答（compose）通过 ContextVar 标记身份；GovernedChatModel._call_once 先向 Redis ZSET 抢并发名额，精确记下排队毫秒数 wait_ms，再去 PG 核实租约（若此时已失权，obs.dispatched 尚未置 True，直接退牌不记假账单）。',
+        hl: { worker: 'node-ok', redis: 'node-mq' },
+        tx: { 'worker-1': ['scope: harness · step_no=13', 'hi'], 'redis-2': ['借牌成功! wait_ms = 0ms', 'good'] },
+        beams: [['worker', 'redis']]
+      },
+      {
+        title: '流式请求发出（dispatched=True）：首个非空输出块锁定 TTFT',
+        desc: '进入 observe_llm_call() 发起 HTTPS 流式请求：跳过网关首帧空壳 role，在收到第一个非空思考/正文/工具增量瞬间锁定 first_token_ms（如 284ms）；若流中途断开或用户点停止，ContextVar 容器同样保留已测得的 TTFT 与已达 usage（未返回则保持 NULL，绝不填 0）。',
+        hl: { worker: 'node-ok', gw: 'node-web' },
+        tx: { 'gw-1': ['284ms 首字到达 → 锁定 TTFT!', 'good'], 'gw-2': ['usage: 26,711 in / 192 out', 'hi'] },
+        beams: [['worker', 'gw']]
+      },
+      {
+        title: '第一顺位：立即执行 ZREM 归还 Redis 并发名额（绝不等数据库写入）',
+        desc: 'HTTP 响应流一关闭（无论成功还是抛错），except / finally 第一时间先把稀缺的模型并发名额退回 Redis（若 Redis 断联退牌未确认则置 _slot_not_released=True 禁止重试占两坑），让其他排队中的 Worker 子进程立刻借走名额！',
+        hl: { worker: 'node-ok', redis: 'node-ok' },
+        tx: { 'worker-2': ['① 先 ZREM 立即归还并发牌!', 'good'], 'redis-2': ['名额瞬间释放，零 DB 阻塞!', 'good'] },
+        beams: [['worker', 'redis']]
+      },
+      {
+        title: '第二顺位：免 _fence 追加 INSERT llm_calls（取消与被接管开销不漏记）',
+        desc: '退完名额后才调 lease.record_llm_call 追加写入 PG llm_calls 表：故意不走 _fence 租约围栏（带上发起时的 lease_epoch），因此即使刚被用户点“停止”或被新 Worker 接管，刚才真实消耗的算力也分毫不差入账；极端 DB 抖动只记 warning 不影响业务结果。',
+        hl: { worker: 'node-ok', pg: 'node-pg' },
+        tx: { 'pg-1': ['INSERT llm_calls (epoch=1, ok)', 'good'], 'pg-2': ['业务与观测解耦，100% 可追溯', 'hi'] },
+        beams: [['worker', 'pg']]
+      }
+    ],
+    slim: [
+      {
+        title: '打开题目页：RunPage 传 ?include_steps=false 省去 93.25% 重复载荷',
+        desc: '页面时间线步骤本就由 /events SSE 流推送。RunPage 改调 GET /api/runs/213?include_steps=false：后端在 REPEATABLE READ 快照下 defer(Attempt.checkpoint) 并完全跳过 steps 表查询——D1 实测响应从 131,336 B 骤降至 8,865 B！',
+        hl: { client: 'node-web', api: 'node-disp', pg: 'node-pg' },
+        tx: { 'client-1': ['GET /runs/213?include_steps=false', 'good'], 'pg-2': ['跳过 steps! 131KB → 8.9KB (-93%)', 'good'] },
+        beams: [['client', 'api'], ['api', 'pg']]
+      },
+      {
+        title: '终态双保险补刷 + appliedMetaSeq 单调序号保护',
+        desc: 'SSE 推完终态事件瞬间立即拉一次账单，650ms 后再轻量补刷一次（兜住并行理解线程或取消断流晚几百毫秒落库的记录）；采用单调 appliedMetaSeq，即便 650ms 补刷偶遇网络抖动失败，也绝不会把已成功展示的账单冲掉。',
+        hl: { client: 'node-ok', api: 'node-disp' },
+        tx: { 'client-2': ['28 笔账单齐备 · 可展开抽屉', 'good'], 'api-2': ['appliedMetaSeq 防乱序回退', 'hi'] },
+        beams: [['api', 'client']]
+      }
+    ],
+    replay: [
+      {
+        title: '同链路幂等投递：eval:{tag}:{model}:{task_id} + 白名单选模型',
+        desc: 'eval_replay.py 登录真实账号，剔除离线 given_docs 真值字段，带 Origin 头与确定性幂等键调 POST /runs 指定白名单模型（DeepSeek / C3），走完全一致的 Outbox 公平调度、RabbitMQ 与 Celery 链路；中途 Ctrl+C 重跑自动命中幂等键续接，零重复建题。',
+        hl: { client: 'node-disp', api: 'node-disp', pg: 'node-pg' },
+        tx: { 'client-1': ['POST /runs (model=C3, 幂等键)', 'hi'], 'api-1': ['白名单放行 · Outbox 公平入队', 'good'] },
+        beams: [['client', 'api'], ['api', 'pg']]
+      },
+      {
+        title: '轻量轮询 + v3 八类格式判分 + 三套准确率分层出表',
+        desc: '轮询期全程用 ?include_steps=false，80 题全部进入终态后归档完整 JSON，用与 240 份历史样本 100% 对齐的 v3 评分器打分，自动隔离 first_attempt / standard_auto / after_manual_regenerate 三套准确率及排队 vs 执行墙钟耗时。',
+        hl: { pg: 'node-pg', client: 'node-ok' },
+        tx: { 'client-2': ['DeepSeek 61/80 vs C3 61/80 (-42.5% tok)', 'good'], 'pg-1': ['DB 首尾时间戳还原真实 Makespan', 'hi'] },
+        beams: [['pg', 'api'], ['api', 'client']]
+      }
+    ]
+  };
+
+  const DEFAULTS = {
+    'client-1': 'GET /runs/213?include_steps=false', 'client-2': '账目行: 394,819 输入 · 28 笔',
+    'api-1': '白名单校验 model + 幂等键', 'api-2': 'REPEATABLE READ + defer',
+    'pg-1': 'llm_calls: 只追加观测账本', 'pg-2': '跳过 steps 省 122 KB 载荷',
+    'redis-1': 'model_slots:<model>', 'redis-2': '记 wait_ms · 第一顺位退牌',
+    'worker-1': 'ContextVar: understand / harness / compose', 'worker-2': '1. ZREM 先退牌 → 2. INSERT llm_calls',
+    'gw-1': '流式首个非空块锁定 first_token_ms', 'gw-2': '断流亦保留已测 TTFT，缺 usage 记 NULL'
+  };
+
+  let sc = 'ledger', idx = 0, playing = true, timer = null;
+  const beamsEl = document.getElementById('anim-beams');
+  const dotsEl = document.getElementById('anim-dots');
+  const playBtn = document.getElementById('anim-play');
+
+  function render() {
+    const list = SC[sc];
+    const step = list[idx];
+    Object.keys(DEFAULTS).forEach((k) => {
+      const el = document.getElementById('tx-' + k);
+      if (!el) return;
+      const ov = step.tx && step.tx[k];
+      el.textContent = ov ? ov[0] : DEFAULTS[k];
+      el.setAttribute('class', 'nsub' + (ov && ov[1] ? ' ' + ov[1] : ''));
+    });
+    ['client', 'api', 'pg', 'redis', 'worker', 'gw'].forEach((n) => {
+      const el = document.getElementById('nd-' + n);
+      const cls = step.hl && step.hl[n] ? 'node-rect node-active ' + step.hl[n] : 'node-rect';
+      el.setAttribute('class', cls);
+    });
+    document.getElementById('anim-badge').textContent = '步骤 ' + (idx + 1) + ' / ' + list.length;
+    document.getElementById('anim-title').textContent = step.title;
+    document.getElementById('anim-desc').textContent = step.desc;
+
+    dotsEl.innerHTML = '';
+    list.forEach((_, i) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'anim-dot' + (i === idx ? ' active' : (i < idx ? ' done' : ''));
+      b.textContent = String(i + 1);
+      b.addEventListener('click', () => { playing = false; updatePlayBtn(); idx = i; render(); });
+      dotsEl.appendChild(b);
+    });
+
+    beamsEl.innerHTML = '';
+    (step.beams || []).forEach(([a, b]) => {
+      const [x1, y1] = POS[a], [x2, y2] = POS[b];
+      const line = document.createElementNS(NS, 'line');
+      line.setAttribute('x1', String(x1)); line.setAttribute('y1', String(y1));
+      line.setAttribute('x2', String(x2)); line.setAttribute('y2', String(y2));
+      line.setAttribute('stroke', '#2563eb');
+      line.setAttribute('class', 'beam-track');
+      line.setAttribute('marker-end', 'url(#arr)');
+      beamsEl.appendChild(line);
+    });
+  }
+
+  function schedule() {
+    clearTimeout(timer);
+    if (!playing) return;
+    timer = setTimeout(() => {
+      idx = (idx + 1) % SC[sc].length;
+      render();
+      schedule();
+    }, 4500);
+  }
+
+  function updatePlayBtn() {
+    playBtn.textContent = playing ? '⏸ 暂停自动播放' : '▶ 继续自动播放';
+    playBtn.classList.toggle('primary', playing);
+    schedule();
+  }
+
+  document.querySelectorAll('#anim-tabs .anim-tab').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#anim-tabs .anim-tab').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      sc = btn.dataset.sc; idx = 0; render(); schedule();
+    });
+  });
+  playBtn.addEventListener('click', () => { playing = !playing; updatePlayBtn(); });
+  document.getElementById('anim-prev').addEventListener('click', () => {
+    playing = false; updatePlayBtn(); idx = (idx - 1 + SC[sc].length) % SC[sc].length; render();
+  });
+  document.getElementById('anim-next').addEventListener('click', () => {
+    playing = false; updatePlayBtn(); idx = (idx + 1) % SC[sc].length; render();
+  });
+
+  render();
+  schedule();
+})();
+</script>
+</body>
+</html>
