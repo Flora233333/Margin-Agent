@@ -494,3 +494,434 @@ def test_eval_replay_script_handles_idempotency_slim_polling_retry_failed_and_la
     assert regen_calls == 1
     assert summary2["accuracy"]["standard_auto"]["correct"] == 1
     assert summary2["accuracy"]["after_manual_regenerate"]["correct"] == 2
+
+
+def _load_script_module(module_name: str, filename: str):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        module_name, Path(__file__).parents[1] / "scripts" / filename
+    )
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_format_comparison_markdown_disambiguates_same_model_across_ab_tags():
+    """同模型双协议 A/B 对照（如 G4_NoteRL 在 m5_rc6c vs m5_rc6c_v2 下）在表头自动附带 tag 区分。"""
+    tasks = [{"task_id": "t1", "answer_format": "num", "reference_answers": ["10"]}]
+    base_run = {
+        "t1": {
+            "id": 1,
+            "created_at": "2026-12-13T00:00:00Z",
+            "attempts": [
+                {
+                    "attempt_no": 1,
+                    "trigger": "submit",
+                    "model": "G4_NoteRL",
+                    "status": "completed",
+                    "final": {"name": "finalize", "submitted": ["10.00"]},
+                    "created_at": "2026-12-13T00:00:00Z",
+                    "started_at": "2026-12-13T00:00:01Z",
+                    "finished_at": "2026-12-13T00:00:05Z",
+                    "steps": [],
+                    "llm_calls": [],
+                }
+            ],
+        }
+    }
+    s1 = summarize_eval_batch(tasks, base_run, target_model="G4_NoteRL", tag="m5_rc6c")
+    s2 = summarize_eval_batch(tasks, base_run, target_model="G4_NoteRL", tag="m5_rc6c_v2")
+    md = format_comparison_markdown(s1, s2)
+    assert "`G4_NoteRL (m5_rc6c)` vs `G4_NoteRL (m5_rc6c_v2)`" in md
+
+
+def test_retrieval_ablation_scores_four_modes_and_multi_turn_search_jump():
+    """M5-6a D4：验证四路检索消融（BM25 / Dense / 两路 / 三路 RRF）与多轮搜索找齐率跃迁统计。"""
+    ret_mod = _load_script_module("eval_retrieval_ablation_mod", "eval_retrieval_ablation.py")
+
+    class StubAliases:
+        def search(self, query: str):
+            return [{"doc_id": "doc_b", "score": 1.0}] if "乙公司" in query else []
+
+    class StubRetriever:
+        dense = object()
+        aliases = StubAliases()
+
+        def _bm25_route(self, _query: str):
+            return [{"doc_id": "doc_a", "score": 8.0, "best_block_id": "doc_a_b1"}]
+
+        def _dense_route(self, _query: str):
+            return [{"doc_id": "doc_c", "score": 0.9, "best_block_id": "doc_c_b1"}]
+
+    tasks = [
+        {
+            "task_id": "t_multi_hop",
+            "question": "比较甲公司与乙公司2024年营收",
+            "answer_format": "num",
+            "reference_answers": ["10"],
+            "given_docs": ["doc_a", "doc_b"],
+        },
+        {
+            "task_id": "t_no_given",
+            "question": "无离线真值文档的题不应计入检索分母",
+            "answer_format": "tf",
+            "reference_answers": ["A"],
+            "given_docs": [],
+        },
+    ]
+
+    offline = ret_mod.evaluate_four_way_retrieval(tasks, StubRetriever(), top_k=8)
+    assert offline["task_count"] == 1
+    assert offline["modes"]["R1_bm25"]["macro_recall"] == 0.5
+    assert offline["modes"]["R1_bm25"]["all_hit_rate"] == 0.0
+    assert offline["modes"]["R2_dense"]["macro_recall"] == 0.0
+    assert offline["modes"]["R3_bm25_dense"]["macro_recall"] == 0.5
+    # 加入实体别名路后，doc_a（BM25）与 doc_b（Alias）同时命中，全找齐率升至 100%
+    assert offline["modes"]["R4_bm25_dense_alias"]["macro_recall"] == 1.0
+    assert offline["modes"]["R4_bm25_dense_alias"]["all_hit_rate"] == 1.0
+
+    runs_by_task = {
+        "t_multi_hop": {
+            "attempts": [
+                {
+                    "attempt_no": 1,
+                    "trigger": "submit",
+                    "model": "G4_NoteRL",
+                    "status": "completed",
+                    "steps": [
+                        {
+                            "step_no": 0,
+                            "tool_name": "search_docs",
+                            "result": {
+                                "ok": True,
+                                "data": {
+                                    "query": "甲公司 2024 营收",
+                                    "results": [{"doc_id": "doc_a"}],
+                                },
+                            },
+                        },
+                        {
+                            "step_no": 1,
+                            "tool_name": "read_section",
+                            "result": {"ok": True, "data": {"doc_id": "doc_a"}},
+                        },
+                        {
+                            "step_no": 2,
+                            "tool_name": "search_docs",
+                            "result": {
+                                "ok": True,
+                                "data": {
+                                    "query": "乙公司 2024 营收",
+                                    "results": [{"doc_id": "doc_b"}],
+                                },
+                            },
+                        },
+                        {
+                            "step_no": 3,
+                            "tool_name": "find_in_block",
+                            "result": {
+                                "ok": True,
+                                "data": {"doc_id": "doc_b", "matches_returned": 0},
+                            },
+                        },
+                        {
+                            "step_no": 4,
+                            "tool_name": "read_section",
+                            "result": {"ok": True, "data": {"doc_id": "doc_b"}},
+                        },
+                    ],
+                }
+            ]
+        }
+    }
+    extra_unrun_task = {
+        "task_id": "t_not_in_partial_replay",
+        "question": "部分回放未跑到的题不应拉低分母",
+        "answer_format": "num",
+        "reference_answers": ["1"],
+        "given_docs": ["doc_z"],
+    }
+    jump = ret_mod.analyze_trajectory_search_jump(
+        [*tasks, extra_unrun_task],
+        runs_by_task,
+        target_model="G4_NoteRL",
+        label="G4_v2",
+        evaluated_ids={"t_multi_hop"},
+    )
+    assert jump["task_count"] == 1
+    assert jump["first_search_macro_recall"] == 0.5
+    assert jump["first_search_all_hit_rate"] == 0.0
+    assert jump["multi_turn_macro_recall"] == 1.0
+    assert jump["multi_turn_all_hit_rate"] == 1.0
+    assert jump["all_hit_rate_gain"] == 1.0
+    assert jump["read_all_hit_rate"] == 1.0
+
+
+def test_compaction_ablation_metrics_and_full_history_control_loop(make_registry):
+    """M5-6a D5：
+    1. 准确区分压缩后合法续读（同一长块的新 row_offset）与冗余重读（已读完整块或重复 offset），
+       准确统计交卷前直写笔记率、单次压缩 prompt_tokens 降幅以及剥离 TTFT 的纯 Decode tok/s；
+    2. 验证独立对照循环 run_episode_without_compaction 在 write_note 后保留全量上下文消息。"""
+    from fakes import FakeLLM, call
+
+    comp_mod = _load_script_module("eval_compaction_ablation_mod", "eval_compaction_ablation.py")
+    tasks = [{"task_id": "t1", "answer_format": "num", "reference_answers": ["120.50"]}]
+    runs_by_task = {
+        "t1": {
+            "attempts": [
+                {
+                    "attempt_no": 1,
+                    "trigger": "submit",
+                    "model": "G4_NoteRL",
+                    "status": "completed",
+                    "final": {"name": "finalize", "submitted": ["120.50"]},
+                    "violation": None,
+                    "steps": [
+                        {
+                            "step_no": 0,
+                            "tool_name": "read_section",
+                            "result": {
+                                "ok": True,
+                                "data": {
+                                    "doc_id": "d1",
+                                    "block_id": "b_full",
+                                    "row_offset": 0,
+                                    "complete": True,
+                                },
+                            },
+                        },
+                        {
+                            "step_no": 1,
+                            "tool_name": "read_section",
+                            "result": {
+                                "ok": True,
+                                "data": {
+                                    "doc_id": "d1",
+                                    "block_id": "b_long",
+                                    "row_offset": 0,
+                                    "complete": False,
+                                },
+                            },
+                        },
+                        {
+                            "step_no": 2,
+                            "tool_name": "write_note",
+                            "result": {"ok": True, "data": {"revision": 1, "note": "阶段笔记"}},
+                        },
+                        {
+                            # 合法翻页续读 row_offset=50，不算重读
+                            "step_no": 3,
+                            "tool_name": "read_section",
+                            "result": {
+                                "ok": True,
+                                "data": {
+                                    "doc_id": "d1",
+                                    "block_id": "b_long",
+                                    "row_offset": 50,
+                                    "complete": True,
+                                },
+                            },
+                        },
+                        {
+                            # 重读压缩前已完整读过的 b_full，计入重读
+                            "step_no": 4,
+                            "tool_name": "read_section",
+                            "result": {
+                                "ok": True,
+                                "data": {
+                                    "doc_id": "d1",
+                                    "block_id": "b_full",
+                                    "row_offset": 0,
+                                    "complete": True,
+                                },
+                            },
+                        },
+                        {
+                            # 紧挨着 finalize 前写笔记，计入交卷前直写笔记
+                            "step_no": 5,
+                            "tool_name": "write_note",
+                            "result": {"ok": True, "data": {"revision": 2, "note": "交卷前多写"}},
+                        },
+                        {
+                            "step_no": 6,
+                            "tool_name": "finalize",
+                            "result": {"ok": True, "data": {"submitted": ["120.50"]}},
+                        },
+                    ],
+                    "llm_calls": [
+                        {
+                            "purpose": "harness",
+                            "step_no": 2,
+                            "status": "ok",
+                            "first_token_ms": 200,
+                            "duration_ms": 1200,
+                            "prompt_tokens": 10000,
+                            "completion_tokens": 100,
+                        },
+                        {
+                            "purpose": "harness",
+                            "step_no": 3,
+                            "status": "ok",
+                            "first_token_ms": 100,
+                            "duration_ms": 600,
+                            "prompt_tokens": 2500,
+                            "completion_tokens": 100,
+                        },
+                    ],
+                }
+            ]
+        }
+    }
+
+    stats = comp_mod.analyze_batch_compaction_and_speed(
+        tasks, runs_by_task, target_model="G4_NoteRL", label="G4_rc6c"
+    )
+    assert stats["notes"]["note_calls_ok"] == 2
+    assert stats["notes"]["immediate_pre_finalize_notes"] == 1
+    assert stats["notes"]["immediate_pre_finalize_rate"] == 0.5
+    assert stats["notes"]["post_compaction_reads"] == 2
+    assert stats["notes"]["post_compaction_rereads"] == 1
+    assert stats["notes"]["post_compaction_reread_rate"] == 0.5
+    assert stats["compaction_token_drop"]["mean_prompt_drop"] == 7500.0
+    assert stats["compaction_token_drop"]["mean_drop_ratio"] == 0.75
+    # (100-1) + (100-1) = 198 tokens / ((1000ms + 500ms) / 1000) = 132.0 tok/s
+    assert stats["speed"]["aggregate_decode_tokens_per_sec"] == 132.0
+
+    # 验证 escalate 不计有效交卷、部分回放按参评题号计分母、后半段读完再读开头不算重读
+    t2_runs = {
+        "t2": {
+            "attempts": [
+                {
+                    "attempt_no": 1,
+                    "trigger": "submit",
+                    "model": "G4_NoteRL",
+                    "status": "completed",
+                    "final": {"name": "escalate", "reason_code": "no_evidence"},
+                    "violation": None,
+                    "steps": [
+                        {
+                            "step_no": 0,
+                            "tool_name": "read_section",
+                            "result": {
+                                "ok": True,
+                                "data": {
+                                    "doc_id": "d2",
+                                    "block_id": "b_tail",
+                                    "row_offset": 50,
+                                    "complete": True,
+                                },
+                            },
+                        },
+                        {
+                            "step_no": 1,
+                            "tool_name": "write_note",
+                            "result": {"ok": True, "data": {"revision": 1, "note": "只读了尾部"}},
+                        },
+                        {
+                            "step_no": 2,
+                            "tool_name": "read_section",
+                            "result": {
+                                "ok": True,
+                                "data": {
+                                    "doc_id": "d2",
+                                    "block_id": "b_tail",
+                                    "row_offset": 0,
+                                    "complete": False,
+                                },
+                            },
+                        },
+                    ],
+                    "llm_calls": [],
+                }
+            ]
+        }
+    }
+    s2 = comp_mod.analyze_batch_compaction_and_speed(
+        [
+            {"task_id": "t2", "answer_format": "text", "reference_answers": ["无"]},
+            {"task_id": "t_skipped", "answer_format": "text", "reference_answers": ["无"]},
+        ],
+        t2_runs,
+        target_model="G4_NoteRL",
+        evaluated_ids={"t2"},
+    )
+    assert s2["total_tasks"] == 1
+    assert s2["valid_submissions"] == 0
+    assert s2["escalated_tasks"] == 1
+    assert s2["notes"]["post_compaction_rereads"] == 0
+
+    # 验证不压缩对照循环保留全部上下文消息、复用单轮断流重做机制，且超限/违规题不污染配对节省率
+    from margin.llm import LLMIncompleteStream
+
+    task_obj = {"question": "甲公司2023年营业收入是多少亿元？", "answer_format": "num"}
+    llm = FakeLLM([
+        LLMIncompleteStream("模拟偶发半截断流"),
+        call("search_docs", query="甲公司 2023 营业收入"),
+        call("read_section", doc_id="jia_2023", block_id="jia_2023_b0001"),
+        call("write_note", note="阶段记录"),
+        call("finalize", answers=["120.5"]),
+    ])
+    trace, _ = comp_mod.run_episode_without_compaction(task_obj, llm, make_registry(task_obj))
+    assert trace.final["submitted"] == ["120.50"]
+    # 第 0 轮断流重做 1 次 + 4 步 = 5 次请求；最后一次请求仍包含前 3 步全部消息（2 + 6 = 8 条）
+    assert len(llm.requests) == 5
+    assert len(llm.requests[4]["messages"]) == 8
+
+    # 模拟 3 题：第 1 题成功配对（10k vs 20k -> 省 50%），第 2 题超限抛错，第 3 题违规提前终止
+    from fakes import say
+
+    ok_call = call("search_docs", query="甲公司 2023 营业收入")
+    ok_call.usage = {"prompt_tokens": 8000, "completion_tokens": 50}
+    fin_call = call("finalize", answers=["120.5"])
+    fin_call.usage = {"prompt_tokens": 12000, "completion_tokens": 30}
+    viol_call = say("连续两次不调工具提前违规结束")
+    viol_call.usage = {"prompt_tokens": 2000, "completion_tokens": 10}
+    paired_llm = FakeLLM(
+        [ok_call, fin_call, RuntimeError("context_length_exceeded"), viol_call, viol_call]
+    )
+    reg_dummy = make_registry(task_obj)
+    pair_tasks = [
+        {
+            "task_id": tid,
+            "question": task_obj["question"],
+            "answer_format": "num",
+            "reference_answers": ["120.50"],
+        }
+        for tid in ("p_ok", "p_oom", "p_viol")
+    ]
+    pair_runs = {
+        tid: {
+            "attempts": [
+                {
+                    "attempt_no": 1,
+                    "trigger": "submit",
+                    "model": "G4_NoteRL",
+                    "status": "completed",
+                    "final": {"name": "finalize", "submitted": ["120.50"]},
+                    "violation": None,
+                    "steps": [],
+                    "llm_calls": [
+                        {"purpose": "harness", "status": "ok", "prompt_tokens": p_tok},
+                    ],
+                }
+            ]
+        }
+        for tid, p_tok in (("p_ok", 10000), ("p_oom", 15000), ("p_viol", 25000))
+    }
+    cmp_res = comp_mod.run_no_compaction_comparison(
+        pair_tasks,
+        pair_runs,
+        target_model="G4_NoteRL",
+        llm=paired_llm,
+        corpus=reg_dummy.ctx.corpus,
+        retriever=reg_dummy.ctx.retriever,
+        harness_version="rc6c_v2",
+    )
+    assert cmp_res["task_count"] == 3
+    assert cmp_res["paired_completed_count"] == 1
+    assert cmp_res["without_compaction_errors"] == 1
+    assert cmp_res["saved_prompt_tokens"] == 10000
+    assert cmp_res["saved_prompt_ratio"] == 0.5
+

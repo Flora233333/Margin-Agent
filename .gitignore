@@ -8,9 +8,10 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 
-# 本地数据与索引：语料、BM25 缓存、向量库都不进仓库
+# 本地数据与索引：语料、BM25 缓存、向量库、批量评测产物都不进仓库
 /data/
 /.cache/
+/outputs/
 
 # 前端
 node_modules/

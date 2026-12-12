@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from functools import cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import PositiveInt, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -36,6 +37,10 @@ class Settings(BaseSettings):
     # 不在表里的模型走上面的网关。
     # 环境变量写 JSON，例如 MARGIN_LOCAL_MODELS={"C2": ["http://127.0.0.1:18080/v1", "http://127.0.0.1:18081/v1"]}
     local_models: dict[str, list[str]] = {}
+    # Harness 协议版本（M5-6 协议对齐 A/B 对照）：
+    # - "rc6c"（默认）：原版提示词 + 仅笔记文本压缩，与 C2/C3 训练和默认线上行为完全一致；
+    # - "rc6c_v2"：紧凑四段式笔记提示词 + 压缩后附只读已读 block / cite 状态，对齐 G4 专项 RL。
+    harness_version: Literal["rc6c", "rc6c_v2"] = "rc6c"
 
     # ---- 语料（只读）----
     blocks_path: Path

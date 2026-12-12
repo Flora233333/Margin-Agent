@@ -33,6 +33,7 @@ from .citations import CitationNumbers
 from .compose import compose
 from .db import get_engine
 from .harness import TOOLS, build_registry, run_episode
+from .harness.prompt import HarnessVersion
 from .harness.tools.base import ToolError, ToolRegistry
 from .live import DeltaPublisher, make_redis
 from .llm import (
@@ -365,6 +366,7 @@ def execute(
     semaphore: ModelSemaphore | None = None,
     on_stuck_kill: Callable[[], None] | None = None,
     fallback_model: str = "",
+    harness_version: HarnessVersion = "rc6c",
 ) -> None:
     """执行一个 attempt。拆成普通函数（而不是直接写在 Celery 任务里），测试可以直接调用。
 
@@ -458,6 +460,7 @@ def execute(
                 held.task,
                 llm,
                 registry,
+                harness_version=harness_version,
                 checkpoint=held.checkpoint,
                 prior_steps=held.prior_steps,
                 # 走流式调用：思考片段一到就 publish 到 Redis，前端逐字显示（live.py）；
@@ -546,4 +549,5 @@ def execute_attempt(attempt_id: int) -> None:
         worker_id(),
         semaphore=_semaphore(),
         fallback_model=settings.llm_fallback_model,
+        harness_version=settings.harness_version,
     )

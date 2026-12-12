@@ -34,7 +34,13 @@ from typing import Any
 import httpx
 
 from ..llm import ChatModel, LLMIncompleteStream, LLMResponse, LLMTimeout, llm_call_scope
-from .prompt import PROTOCOL_REPAIR_MESSAGE, initial_messages, note_message
+from .prompt import (
+    PROTOCOL_REPAIR_MESSAGE,
+    HarnessVersion,
+    format_read_block_label,
+    initial_messages,
+    note_message,
+)
 from .state import EpisodeState
 from .tools import ToolRegistry
 
@@ -135,13 +141,14 @@ def run_episode(
     max_turns: int = 30,
     max_note_updates: int = 20,
     max_tokens: int = 8192,
+    harness_version: HarnessVersion = "rc6c",
     checkpoint: dict[str, Any] | None = None,
     prior_steps: list[Step] | None = None,
     on_delta: Callable[[int, str, str, int], None] | None = None,
     on_step: Callable[[Step], None] | None = None,
     should_stop: Callable[[], Any] | None = None,
 ) -> Trace:
-    """解一道题（支持从 checkpoint 断点无缝续跑）。
+    """解一道题（支持从 checkpoint 断点无缝续跑，并可选 rc6c / rc6c_v2 协议）。
 
     checkpoint / prior_steps：worker 接管中断任务时传入库里存的最新断点和已完成步骤；
         为空时从第 0 轮全新开始。若断点里已经完成了 finalize（崩溃发生在随后的撰写回答阶段），
@@ -150,7 +157,13 @@ def run_episode(
     on_step(step)：每完成一步（工具执行完且断点构造好）回调一次；回调抛异常会直接中断本题。
     should_stop()：在每次调模型前、每个流式片段到达时、每个工具执行完后检查一次。
     """
-    initial = initial_messages(task)
+    # 断点续跑时沿用该次执行启动时的协议版本；升级前未记录该字段的历史断点均来自原版 rc6c
+    effective_version: HarnessVersion = (
+        checkpoint.get("harness_version") or "rc6c"
+        if checkpoint is not None
+        else harness_version
+    )
+    initial = initial_messages(task, harness_version=effective_version)
     total_limit = max_turns + max_note_updates
 
     if checkpoint is None:
@@ -243,8 +256,21 @@ def run_episode(
             non_note_turns += 1
 
         if name == "write_note" and result["ok"]:
-            # 压缩点：历史全部丢弃，只保留题目和最新笔记
-            note = note_message(registry.state.note_revision, registry.state.note)
+            # 压缩点：历史全部丢弃，只保留题目和最新笔记（rc6c_v2 额外附已读 block 与 cite 状态）
+            assert registry.state.note is not None
+            if effective_version == "rc6c_v2":
+                read_blocks = [
+                    format_read_block_label(doc_id, block_id)
+                    for doc_id, block_id in registry.state.visible_texts
+                ]
+                note = note_message(
+                    registry.state.note_revision,
+                    registry.state.note,
+                    read_blocks=read_blocks,
+                    cited_count=len(registry.state.citations),
+                )
+            else:
+                note = note_message(registry.state.note_revision, registry.state.note)
             trace.messages = copy.deepcopy(initial) + [note]
         else:
             trace.messages.append({
@@ -276,6 +302,7 @@ def run_episode(
                 trace.final = {"name": name, **result["data"]}
 
         checkpoint_snapshot = {
+            "harness_version": effective_version,
             "messages": copy.deepcopy(trace.messages),
             "episode_state": registry.state.to_dict(),
             "loop_counters": {

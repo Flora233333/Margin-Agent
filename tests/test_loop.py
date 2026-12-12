@@ -7,7 +7,11 @@ import pytest
 from fakes import FakeLLM, call, say
 
 from margin.harness import EpisodeStopped, run_episode
-from margin.harness.prompt import PROTOCOL_REPAIR_MESSAGE
+from margin.harness.prompt import (
+    PROTOCOL_REPAIR_MESSAGE,
+    SYSTEM_PROMPTS,
+    format_compacted_status_line,
+)
 from margin.llm import LLMIncompleteStream, LLMTimeout
 from margin.semaphore import SlotWaitTimeout
 
@@ -426,3 +430,94 @@ def test_should_stop_aborts_stream_and_prevents_turn_retry(make_registry):
             should_stop=lambda: stopped_during_call,
         )
     assert reg.state.note_allowed is False
+
+
+def test_rc6c_v2_uses_v2_prompt_and_compacted_status_line_across_checkpoint_takeover(make_registry):
+    """M5-6a 双协议对照：
+    1. 默认 rc6c 完全不变；切到 rc6c_v2 后首条 system 提示词切换为紧凑四段式 v2 版本；
+    2. rc6c_v2 在 write_note 压缩成功后附加只读系统状态行（含已读 block 列表与已成功 cite 条数，
+       超过 30 个 block 时截断加 `, ...`）；
+    3. checkpoint 持久化记录该次执行的 harness_version，崩溃换 worker 接管时不会发生协议漂移。"""
+    many_blocks = [f"doc_b{i:04d}" for i in range(32)]
+    trunc_line = format_compacted_status_line(many_blocks, 2)
+    assert "doc_b0029, ...]" in trunc_line
+    assert "（共 32 个）, 已成功 cite=2 条" in trunc_line
+
+    saved_steps = []
+
+    class SimulatedCrash(Exception):
+        pass
+
+    def crash_after_first_note(step):
+        saved_steps.append(step)
+        if step.tool_name == "write_note":
+            raise SimulatedCrash
+
+    llm_first = FakeLLM([
+        call("search_docs", query="甲公司 2023 营业收入"),
+        call("read_section", doc_id="jia_2023", block_id="jia_2023_b0001"),
+        call(
+            "cite",
+            doc_id="jia_2023",
+            block_id="jia_2023_b0001",
+            quote="甲公司实现营业收入120.5亿元",
+        ),
+        call("write_note", note="① 已核实结论：jia_2023_b0001 营收 120.5 亿元"),
+    ])
+    with pytest.raises(SimulatedCrash):
+        run_episode(
+            TASK,
+            llm_first,
+            make_registry(TASK),
+            harness_version="rc6c_v2",
+            on_step=crash_after_first_note,
+        )
+
+    assert llm_first.requests[0]["messages"][0]["content"] == SYSTEM_PROMPTS["rc6c_v2"]
+    cp = json.loads(json.dumps(saved_steps[-1].checkpoint, ensure_ascii=False))
+    assert cp["harness_version"] == "rc6c_v2"
+
+    # 模拟接管的新 worker 即使默认传 rc6c，也会按 checkpoint 里的 rc6c_v2 继续执行后续压缩
+    llm_resumed = FakeLLM([
+        call("compute", expression="120.5 + 0"),
+        call("write_note", note="① 已核实结论：计算核对无误 120.5 亿元"),
+        call("finalize", answers=["120.5"]),
+    ])
+    resumed = run_episode(
+        TASK,
+        llm_resumed,
+        make_registry(TASK),
+        harness_version="rc6c",
+        checkpoint=cp,
+        prior_steps=saved_steps,
+    )
+    assert resumed.final["submitted"] == ["120.50"]
+
+    expected_status = (
+        "系统状态：已读 block=[jia_2023_b0001]（共 1 个）, "
+        "已成功 cite=1 条（压缩不会清除已读与引用记录，无需为保留引用而重读）"
+    )
+    first_compacted_msg = llm_resumed.requests[0]["messages"][-1]["content"]
+    second_compacted_msg = llm_resumed.requests[2]["messages"][-1]["content"]
+    assert first_compacted_msg.endswith("\n" + expected_status)
+    assert second_compacted_msg.endswith("\n" + expected_status)
+    assert llm_resumed.requests[2]["messages"][0]["content"] == SYSTEM_PROMPTS["rc6c_v2"]
+
+    # 升级前的历史旧断点（无 harness_version 键）被新切到 rc6c_v2 的 worker 接管时，仍锁死原版 rc6c
+    legacy_cp = {k: v for k, v in cp.items() if k != "harness_version"}
+    legacy_cp["messages"][0]["content"] = SYSTEM_PROMPTS["rc6c"]
+    llm_legacy = FakeLLM([
+        call("compute", expression="1+1"),
+        call("write_note", note="旧任务接管后再写一次笔记"),
+        call("finalize", answers=["120.5"]),
+    ])
+    run_episode(
+        TASK,
+        llm_legacy,
+        make_registry(TASK),
+        harness_version="rc6c_v2",
+        checkpoint=legacy_cp,
+        prior_steps=saved_steps,
+    )
+    assert llm_legacy.requests[2]["messages"][0]["content"] == SYSTEM_PROMPTS["rc6c"]
+    assert "系统状态：" not in llm_legacy.requests[2]["messages"][-1]["content"]

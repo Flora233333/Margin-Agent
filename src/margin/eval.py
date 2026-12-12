@@ -699,8 +699,14 @@ def format_comparison_markdown(
     left: Mapping[str, Any],
     right: Mapping[str, Any],
 ) -> str:
-    """生成双模型（例如网关 DeepSeek vs 本地双卡 vLLM 自训 C3）同链路对比 Markdown 表。"""
-    m_l, m_r = left["model"], right["model"]
+    """生成双模型或同模型双协议同链路评测对比 Markdown 表。"""
+    m_l, m_r = str(left["model"]), str(right["model"])
+    if m_l == m_r:
+        tag_l = str(left.get("tag") or "left")
+        tag_r = str(right.get("tag") or "right")
+        if tag_l != tag_r:
+            m_l = f"{m_l} ({tag_l})"
+            m_r = f"{m_r} ({tag_r})"
     a_l, a_r = left["accuracy"], right["accuracy"]
     l_l, l_r = left["latency"], right["latency"]
     t_l, t_r = left["tokens"], right["tokens"]

@@ -251,6 +251,7 @@ def replay_batch(
     metadata = {
         "host_git_commit": host_commit,
         "worker_git_commit": args.worker_commit or host_commit,
+        "harness_version": args.harness_version or settings.harness_version,
         "sampling": json.dumps(sampling_desc, ensure_ascii=False),
         "replay_elapsed_seconds": replay_elapsed,
         "observed_at": observed_at,
@@ -317,6 +318,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--timeout", type=float, default=14400.0, help="整批最长等待秒数")
     parser.add_argument("--worker-commit", default="", help="容器内实际运行的 Worker Git commit")
+    parser.add_argument(
+        "--harness-version",
+        choices=("", "rc6c", "rc6c_v2"),
+        default="",
+        help=(
+            "记录容器实际运行的协议版本（rc6c 或 rc6c_v2，仅写元数据；"
+            "同模型切协议回放须换用不同 --tag 防幂等键复用旧结果）"
+        ),
+    )
     parser.add_argument("--out-dir", type=Path, default=None, help="结果输出目录")
     return parser
 
