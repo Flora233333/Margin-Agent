@@ -16,8 +16,10 @@ import os
 import re
 import socket
 import threading
+import time
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor, wait
+from datetime import UTC, datetime
 from functools import cache
 from typing import Any
 
@@ -36,11 +38,16 @@ from .live import DeltaPublisher, make_redis
 from .llm import (
     ChatModel,
     LLMCallAborted,
+    LLMCallRecord,
     LLMResponse,
     OnDelta,
+    build_llm_call_record,
     call_abort,
+    current_llm_call_observation,
     describe_error,
     is_retryable_for_attempt,
+    llm_call_scope,
+    observe_llm_call,
 )
 from .retrieval import Corpus, HybridRetriever
 from .semaphore import GovernedChatModel, ModelSemaphore, SlotWaitCancelled
@@ -141,7 +148,9 @@ def _understand(
 ) -> Guess:
     """理解题目并写库（在另一个线程里和 Harness 并行），返回猜的答案格式和结论说明。"""
     try:
-        understood = understand(llm, held.task["question"])
+        # ContextVar 必须在发起调用的后台线程内部设置（pool.submit 不自动继承动态作用域）
+        with llm_call_scope("understand"):
+            understood = understand(llm, held.task["question"])
     except (SlotWaitCancelled, lease.LeaseLost, lease.AttemptDeadlineExceeded, LLMCallAborted):
         # 主线程已经退出、租约已丢或整题已满 20 分钟上限：后台理解线程无需继续，立即收工
         return "text", None
@@ -177,15 +186,19 @@ class _SupervisedLLM:
     def __init__(
         self,
         inner: ChatModel,
+        model: str,
         keeper: lease.LeaseKeeper,
         stop_event: threading.Event,
         *,
         verify_before_call: bool = False,
+        on_call: Callable[[LLMCallRecord], None] | None = None,
     ) -> None:
         self.inner = inner
+        self.model = model
         self.keeper = keeper
         self.stop_event = stop_event
         self.verify_before_call = verify_before_call
+        self.on_call = on_call
 
     def _check_before_call(self) -> None:
         self.keeper.check_stop()
@@ -196,6 +209,60 @@ class _SupervisedLLM:
         self.keeper.check_stop()
         return self.stop_event.is_set()
 
+    def _invoke(self, call_fn: Callable[[], LLMResponse]) -> LLMResponse:
+        outer_obs = current_llm_call_observation()
+        if outer_obs is not None:
+            outer_obs.dispatched = False
+        self._check_before_call()
+        # 有 GovernedChatModel 时由外层退牌后统一记账；未配信号量（如单测调 execute）才在这里记
+        if self.on_call is None:
+            with self.keeper.phase("llm", lease.LLM_BUDGET_SECONDS), call_abort(self._should_abort):
+                if outer_obs is not None:
+                    outer_obs.dispatched = True
+                return call_fn()
+        record: LLMCallRecord | None = None
+        started_at = datetime.now(UTC)
+        http_started = time.monotonic()
+        try:
+            with (
+                self.keeper.phase("llm", lease.LLM_BUDGET_SECONDS),
+                call_abort(self._should_abort),
+                observe_llm_call() as obs,
+            ):
+                obs.dispatched = True
+                try:
+                    resp = call_fn()
+                except Exception as exc:
+                    duration_ms = max(0, int((time.monotonic() - http_started) * 1000))
+                    if obs.dispatched is not False:
+                        record = build_llm_call_record(
+                            model=self.model,
+                            started_at=started_at,
+                            wait_ms=0,
+                            duration_ms=duration_ms,
+                            obs=obs,
+                            error=exc,
+                        )
+                    raise
+                duration_ms = max(0, int((time.monotonic() - http_started) * 1000))
+                record = build_llm_call_record(
+                    model=self.model,
+                    started_at=started_at,
+                    wait_ms=0,
+                    duration_ms=duration_ms,
+                    obs=obs,
+                    response=resp,
+                )
+                return resp
+        finally:
+            if record is not None:
+                try:
+                    self.on_call(record)
+                except Exception:
+                    log.warning(
+                        "写入模型 %s 调用账本失败，跳过本次记账", self.model, exc_info=True
+                    )
+
     def chat(
         self,
         messages: list[dict[str, Any]],
@@ -204,16 +271,16 @@ class _SupervisedLLM:
         tool_choice: str,
         on_delta: OnDelta | None = None,
     ) -> LLMResponse:
-        self._check_before_call()
-        with self.keeper.phase("llm", lease.LLM_BUDGET_SECONDS), call_abort(self._should_abort):
-            return self.inner.chat(messages, tools, max_tokens, tool_choice, on_delta=on_delta)
+        return self._invoke(
+            lambda: self.inner.chat(messages, tools, max_tokens, tool_choice, on_delta=on_delta)
+        )
 
     def complete(
         self, messages: list[dict[str, Any]], max_tokens: int, on_delta: OnDelta | None = None
     ) -> LLMResponse:
-        self._check_before_call()
-        with self.keeper.phase("llm", lease.LLM_BUDGET_SECONDS), call_abort(self._should_abort):
-            return self.inner.complete(messages, max_tokens, on_delta=on_delta)
+        return self._invoke(
+            lambda: self.inner.complete(messages, max_tokens, on_delta=on_delta)
+        )
 
 
 class _SupervisedRegistry(ToolRegistry):
@@ -333,11 +400,16 @@ def execute(
     with keeper, ThreadPoolExecutor(max_workers=1) as pool:
         understood = None
         try:
+            def record_call(call: LLMCallRecord) -> None:
+                lease.record_llm_call(engine, held, call)
+
             supervised_llm: ChatModel = _SupervisedLLM(
                 make_llm(held.model),
+                held.model,
                 keeper,
                 stop_waiting,
                 verify_before_call=(semaphore is None),
+                on_call=(record_call if semaphore is None else None),
             )
             llm: ChatModel = (
                 GovernedChatModel(
@@ -349,6 +421,7 @@ def execute(
                     check_stop=keeper.check_stop,
                     verify_lease=keeper.verify_lease,
                     on_waiting=lambda waiting: publish(0, "waiting", "1" if waiting else ""),
+                    on_call=record_call,
                 )
                 if semaphore is not None
                 else supervised_llm
@@ -398,13 +471,14 @@ def execute(
             if trace.final is not None:
                 # 取最后一步的 step_no + 1（而不是 len(steps)），避免前面有协议修复空洞时撞号
                 turn = (trace.steps[-1].turn + 1) if trace.steps else 0
-                written = compose(
-                    llm,
-                    held.task["question"],
-                    trace.final,
-                    trace.steps,
-                    on_text=lambda text: publish(turn, "answer", text),
-                )
+                with llm_call_scope("compose"):
+                    written = compose(
+                        llm,
+                        held.task["question"],
+                        trace.final,
+                        trace.steps,
+                        on_text=lambda text: publish(turn, "answer", text),
+                    )
             if understood is not None:
                 # 让 run_understood 事件排在 attempt_finished 前面；取消/失权时不再死等
                 _wait_understood(understood, keeper)

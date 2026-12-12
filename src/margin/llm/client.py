@@ -42,6 +42,7 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Protocol, TypeVar
 
 import httpcore
@@ -69,6 +70,8 @@ _call_abort: ContextVar[Callable[[], Any] | None] = ContextVar("_call_abort", de
 _call_observation: ContextVar[LLMCallObservation | None] = ContextVar(
     "_call_observation", default=None
 )
+# 当前线程发起模型调用时的业务阶段归属（understand / harness / compose + 轮次与单轮重做序号）
+_call_scope: ContextVar[LLMCallScope | None] = ContextVar("_call_scope", default=None)
 
 
 class LLMTimeout(Exception):
@@ -167,6 +170,8 @@ class LLMCallObservation:
     first_token_ms: int | None = None
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
+    # None = 非 HTTP 客户端假模型；False = 尚未进入实际发包阶段；True = 已开始发起请求
+    dispatched: bool | None = None
 
     def record_usage(self, usage: dict[str, Any] | None) -> None:
         """从网关 usage 字段提取整数 Token 数；未返回或缺失的字段保持 None。"""
@@ -180,6 +185,11 @@ class LLMCallObservation:
             self.completion_tokens = completion
 
 
+def current_llm_call_observation() -> LLMCallObservation | None:
+    """获取当前线程正在执行的单次模型调用观测容器（未处于调用内时为 None）。"""
+    return _call_observation.get()
+
+
 @contextmanager
 def observe_llm_call() -> Iterator[LLMCallObservation]:
     """为单次 HTTP 模型调用创建独立的线程内观测容器（每次重试都应新建一个，互不串写）。"""
@@ -189,6 +199,85 @@ def observe_llm_call() -> Iterator[LLMCallObservation]:
         yield obs
     finally:
         _call_observation.reset(token)
+
+
+@dataclass(frozen=True)
+class LLMCallScope:
+    """当前线程发起模型调用时的业务归属（通过 ContextVar 透传，不改动 ChatModel 接口签名）。"""
+
+    purpose: str = "direct"  # understand / harness / compose（单测直接调用时默认 direct）
+    step_no: int | None = None
+    turn_retry: int = 0
+
+
+@dataclass(frozen=True)
+class LLMCallRecord:
+    """一次已真实发起的模型 HTTP 调用账单（M5-2 由治理层在归还并发名额后交给回调落库）。"""
+
+    purpose: str
+    step_no: int | None
+    turn_retry: int
+    http_retry: int
+    model: str
+    started_at: datetime
+    wait_ms: int
+    first_token_ms: int | None
+    duration_ms: int
+    prompt_tokens: int | None
+    completion_tokens: int | None
+    status: str
+
+
+def current_llm_call_scope() -> LLMCallScope:
+    """读取当前线程的模型调用阶段归属；未显式标记时返回默认 direct。"""
+    return _call_scope.get() or LLMCallScope()
+
+
+@contextmanager
+def llm_call_scope(
+    purpose: str, *, step_no: int | None = None, turn_retry: int = 0
+) -> Iterator[None]:
+    """在当前执行线程内标记接下来发起的模型调用归属（退出时自动恢复原值）。"""
+    token = _call_scope.set(LLMCallScope(purpose=purpose, step_no=step_no, turn_retry=turn_retry))
+    try:
+        yield
+    finally:
+        _call_scope.reset(token)
+
+
+def build_llm_call_record(
+    *,
+    model: str,
+    started_at: datetime,
+    wait_ms: int,
+    duration_ms: int,
+    obs: LLMCallObservation,
+    http_retry: int = 0,
+    response: LLMResponse | None = None,
+    error: Exception | None = None,
+) -> LLMCallRecord:
+    """根据当前线程归属、单次 HTTP 观测容器与响应/异常组装一条不可变账单记录。"""
+    scope = current_llm_call_scope()
+    first_token_ms = obs.first_token_ms
+    if response is not None:
+        if response.first_token_ms is not None:
+            first_token_ms = response.first_token_ms
+        obs.record_usage(response.usage)
+    status = "ok" if error is None else describe_error(error)
+    return LLMCallRecord(
+        purpose=scope.purpose,
+        step_no=scope.step_no,
+        turn_retry=scope.turn_retry,
+        http_retry=http_retry,
+        model=model,
+        started_at=started_at,
+        wait_ms=wait_ms,
+        first_token_ms=first_token_ms,
+        duration_ms=duration_ms,
+        prompt_tokens=obs.prompt_tokens,
+        completion_tokens=obs.completion_tokens,
+        status=status,
+    )
 
 
 @dataclass
@@ -662,6 +751,9 @@ class OpenAICompatibleClient:
         return self._send(body, on_delta)
 
     def _send(self, body: dict[str, Any], on_delta: OnDelta | None) -> LLMResponse:
+        obs = _call_observation.get()
+        if obs is not None:
+            obs.dispatched = False
         outer = _call_deadline.get()
         budget = self.total_timeout if outer is None else min(self.total_timeout, outer[1])
         if budget <= 0:
@@ -687,6 +779,9 @@ class OpenAICompatibleClient:
         remaining = max(0.001, deadline - time.monotonic())
         connect = min(CONNECT_TIMEOUT, remaining)
         timeout = httpx.Timeout(remaining, connect=connect, pool=connect)
+        obs = _call_observation.get()
+        if obs is not None:
+            obs.dispatched = True
         with self.http.stream("POST", "/chat/completions", json=body, timeout=timeout) as response:
             response.raise_for_status()
             try:
@@ -700,7 +795,6 @@ class OpenAICompatibleClient:
         _check_deadline(deadline, budget)
         data = json.loads(b"".join(chunks))
         usage = data.get("usage") or {}
-        obs = _call_observation.get()
         if obs is not None:
             obs.record_usage(usage)
         choice = data["choices"][0]
@@ -737,6 +831,8 @@ class OpenAICompatibleClient:
         step = min(READ_TIMEOUT, remaining)
         timeout = httpx.Timeout(step, connect=connect, pool=connect)
         saw_done = False
+        if obs is not None:
+            obs.dispatched = True
         with self.http.stream("POST", "/chat/completions", json=body, timeout=timeout) as response:
             response.raise_for_status()
             try:

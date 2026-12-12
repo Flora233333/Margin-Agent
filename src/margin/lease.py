@@ -34,7 +34,8 @@ from sqlalchemy.orm import Session
 
 from . import live
 from .harness import Step
-from .models import Attempt, Outbox, Run
+from .llm import LLMCallRecord
+from .models import Attempt, LLMCall, Outbox, Run
 from .models import Step as StepRow
 from .runs import (
     _enqueue_attempt,
@@ -267,6 +268,37 @@ def commit_step(
             },
         )
         _absorb_requeued_outbox(session, lease.attempt_id, "claimed")
+
+
+def record_llm_call(engine: Engine, lease: Lease, call: LLMCallRecord) -> None:
+    """追加写入一条已真实发生的模型 HTTP 调用账本记录（M5-2）。
+
+    为什么这里不走 _fence 校验当前租约：
+        steps / checkpoint / final 改的是业务执行结果，失权的旧 worker 绝不能再碰；
+        而 llm_calls 只是只追加的观测账本，记录“刚才某代 worker 确实发出过一次外部模型请求”。
+        例如用户点“停止”时 API 先把数据库的 lease_epoch 加 1，半秒后 worker 才断流退牌记账；
+        或者旧 worker 被接管后刚退出正在读的流。允许用发起调用时的 lease.epoch 追加落库
+        （不改任何业务表），才能不漏记这些已经产生的真实调用开销。
+    """
+    with Session(engine) as session, session.begin():
+        session.add(
+            LLMCall(
+                attempt_id=lease.attempt_id,
+                lease_epoch=lease.epoch,
+                purpose=call.purpose,
+                step_no=call.step_no,
+                turn_retry=call.turn_retry,
+                http_retry=call.http_retry,
+                model=call.model,
+                started_at=call.started_at,
+                wait_ms=call.wait_ms,
+                first_token_ms=call.first_token_ms,
+                duration_ms=call.duration_ms,
+                prompt_tokens=call.prompt_tokens,
+                completion_tokens=call.completion_tokens,
+                status=call.status,
+            )
+        )
 
 
 def save_understanding(engine: Engine, lease: Lease, understood: Understanding) -> None:

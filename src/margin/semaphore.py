@@ -40,11 +40,14 @@ from .lease import LeaseLost
 from .llm.client import (
     TOTAL_TIMEOUT,
     ChatModel,
+    LLMCallRecord,
     LLMResponse,
     OnDelta,
+    build_llm_call_record,
     call_deadline,
     describe_error,
     is_retryable_before_output,
+    observe_llm_call,
 )
 
 log = logging.getLogger(__name__)
@@ -201,6 +204,7 @@ class GovernedChatModel:
         check_stop: Callable[[], Any] | None = None,
         verify_lease: Callable[[], bool] | None = None,
         on_waiting: Callable[[bool], None] | None = None,
+        on_call: Callable[[LLMCallRecord], None] | None = None,
     ) -> None:
         self.inner = inner
         self.model = model
@@ -210,6 +214,7 @@ class GovernedChatModel:
         self.check_stop = check_stop
         self.verify_lease = verify_lease
         self.on_waiting = on_waiting
+        self.on_call = on_call
         self._wait_lock = threading.Lock()
         # 主线程和理解线程可能同时在排队：只有最后一个排队超 2 秒的线程离开时才清掉前端提示
         self._notified_waiters = 0
@@ -293,10 +298,26 @@ class GovernedChatModel:
                 if should_clear and not self.lease_lost.is_set() and self.on_waiting is not None:
                     self.on_waiting(False)
 
-    def _call_once(self, fn: Callable[[], LLMResponse]) -> LLMResponse:
-        """单次尝试：抢名额 -> 核对租约 -> 发 HTTP 请求（退出流）-> finally 立刻归还名额。"""
+    def _emit_call(self, record: LLMCallRecord) -> None:
+        """尽力写调用账本：数据库短暂报错只记告警，绝不覆盖模型返回结果或原始异常。"""
+        assert self.on_call is not None
+        try:
+            self.on_call(record)
+        except Exception:
+            log.warning("写入模型 %s 调用账本失败，跳过本次记账", self.model, exc_info=True)
+
+    def _call_once(self, fn: Callable[[], LLMResponse], *, http_retry: int = 0) -> LLMResponse:
+        """单次尝试：抢名额 -> 核对租约 -> 发 HTTP 请求 -> 先归还 Redis 名额 -> 后尽力写调用账本。
+
+        为什么必须先 release 再写 llm_calls：
+            并发名额是跨进程稀缺资源；若在归还前写 PostgreSQL，数据库抖动会白白拖长名额占用。
+            同时完整保留失败退牌未确认时的 `_slot_not_released` 标记，防止在 Redis 断联时多抢名额。
+        """
+        wait_started = time.monotonic()
         token, acquired_at = self._acquire_slot()
-        released = False
+        wait_ms = max(0, int((acquired_at - wait_started) * 1000))
+        attempted_release = False
+        record: LLMCallRecord | None = None
         try:
             self._check_stopped()
             if self.verify_lease is not None and not self.verify_lease():
@@ -308,17 +329,48 @@ class GovernedChatModel:
             # 复核租约（网络查 PG）期间如果主线程恰好报错退出了，这里再看一眼，避免多发一次模型请求
             self._check_stopped()
             budget = float(getattr(self.inner, "total_timeout", TOTAL_TIMEOUT))
-            with call_deadline(acquired_at + budget, budget):
-                return fn()
+            started_at = datetime.now(UTC)
+            http_started = time.monotonic()
+            with call_deadline(acquired_at + budget, budget), observe_llm_call() as obs:
+                try:
+                    resp = fn()
+                except Exception as exc:
+                    duration_ms = max(0, int((time.monotonic() - http_started) * 1000))
+                    if self.on_call is not None and obs.dispatched is not False:
+                        record = build_llm_call_record(
+                            model=self.model,
+                            started_at=started_at,
+                            wait_ms=wait_ms,
+                            duration_ms=duration_ms,
+                            obs=obs,
+                            http_retry=http_retry,
+                            error=exc,
+                        )
+                    raise
+                duration_ms = max(0, int((time.monotonic() - http_started) * 1000))
+                if self.on_call is not None:
+                    record = build_llm_call_record(
+                        model=self.model,
+                        started_at=started_at,
+                        wait_ms=wait_ms,
+                        duration_ms=duration_ms,
+                        obs=obs,
+                        http_retry=http_retry,
+                        response=resp,
+                    )
+                return resp
         except Exception as exc:
+            attempted_release = True
             released = self.semaphore.release(self.model, token)
             if not released:
                 # 旧令牌没能确认从 Redis 删掉时，不再进入重试去抢第二张名额，避免一人占两坑
                 exc._slot_not_released = True  # type: ignore[attr-defined]
             raise
         finally:
-            if not released:
+            if not attempted_release:
                 self.semaphore.release(self.model, token)
+            if record is not None and self.on_call is not None:
+                self._emit_call(record)
 
     def _call_with_retry(
         self,
@@ -336,7 +388,7 @@ class GovernedChatModel:
 
             callback = tracked if on_delta is not None else None
             try:
-                return self._call_once(lambda cb=callback: invoke(cb))
+                return self._call_once(lambda cb=callback: invoke(cb), http_retry=retry_no)
             except Exception as exc:
                 if (
                     retry_no >= MAX_RETRIES

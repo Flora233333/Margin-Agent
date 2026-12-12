@@ -33,7 +33,7 @@ from typing import Any
 
 import httpx
 
-from ..llm import ChatModel, LLMIncompleteStream, LLMResponse, LLMTimeout
+from ..llm import ChatModel, LLMIncompleteStream, LLMResponse, LLMTimeout, llm_call_scope
 from .prompt import PROTOCOL_REPAIR_MESSAGE, initial_messages, note_message
 from .state import EpisodeState
 from .tools import ToolRegistry
@@ -113,7 +113,8 @@ def _call_turn_with_retry(
         # 只有调用方传了 on_delta 才开启流式回调，避免无意改变非流式调用的行为
         stream = stream_delta if on_delta is not None else None
         try:
-            response = llm.chat(messages, schemas, max_tokens, tool_choice, stream)
+            with llm_call_scope("harness", step_no=turn, turn_retry=retry):
+                response = llm.chat(messages, schemas, max_tokens, tool_choice, stream)
             # 非流式或流末尾拼 tool_calls 参数期间不走 on_delta，返回后先核对停止标志再执行工具
             _check_stop(should_stop)
             return response, time.monotonic() - started

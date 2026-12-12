@@ -29,7 +29,7 @@ from margin.dispatcher import (
 )
 from margin.live import make_redis
 from margin.llm import LLMTimeout, OpenAICompatibleClient
-from margin.models import Attempt, Outbox, Run
+from margin.models import Attempt, LLMCall, Outbox, Run
 from margin.semaphore import ModelSemaphore, SlotWaitTimeout
 from margin.worker import execute
 
@@ -1797,3 +1797,323 @@ def test_cancel_while_waiting_on_understanding_exits_fast_or_fires_stuck_kill_wh
     finally:
         release_save.set()
         t2.join(timeout=2.0)
+
+
+def test_worker_persists_llm_calls_across_understand_protocol_repair_retries_and_compose(
+    db, load, live_redis, monkeypatch
+):
+    """M5-2 全链路调用账本集成测试：
+    一道题同时经历后台理解（非流式）、无工具协议修复轮（不在 steps 里）、正常工具步、
+    同一步先遇 429（http_retry 0->1）再遇缺 [DONE] 断流触发单轮重做（turn_retry 0->1）、
+    以及撰写回答。核验全部 7 次真实 HTTP 请求的阶段、轮次、双层重试序号、TTFT 与 Token。"""
+    from margin import understand as understand_mod
+
+    monkeypatch.setattr(semaphore_mod, "RETRY_BASE_SECONDS", 0.01)
+    monkeypatch.setattr(semaphore_mod, "RETRY_JITTER_SECONDS", 0.0)
+    prefix = f"test:m5_ledger:{secrets.token_hex(4)}:"
+    sem = ModelSemaphore(live_redis, default_limit=2, prefix=prefix)
+    run_id = submit(db, "k-m5-full-ledger", answer_format=None)
+
+    def sse_body(delta_obj: dict, usage: dict | None = None, *, done: bool = True) -> bytes:
+        choice_chunk = {"choices": [{"index": 0, "delta": delta_obj, "finish_reason": None}]}
+        lines = [f"data: {json.dumps(choice_chunk, ensure_ascii=False)}\n\n"]
+        if usage is not None:
+            lines.append(f"data: {json.dumps({'choices': [], 'usage': usage})}\n\n")
+        if done:
+            lines.append("data: [DONE]\n\n")
+        return "".join(lines).encode()
+
+    def tool_delta(call_id: str, name: str, args: dict) -> dict:
+        return {
+            "reasoning": f"准备调用{name}",
+            "tool_calls": [
+                {
+                    "index": 0,
+                    "id": call_id,
+                    "type": "function",
+                    "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)},
+                }
+            ],
+        }
+
+    chat_calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal chat_calls
+        payload = json.loads(request.content)
+        sys_prompt = payload["messages"][0]["content"]
+        if sys_prompt == understand_mod.PROMPT:
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [{"message": {"content": UNDERSTOOD}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 42, "completion_tokens": 18},
+                },
+            )
+        if sys_prompt == compose.PROMPT:
+            return httpx.Response(
+                200,
+                content=sse_body(
+                    {"content": "甲公司2023年营业收入为120.50亿元。"},
+                    {"prompt_tokens": 95, "completion_tokens": 14},
+                ),
+                headers={"content-type": "text/event-stream"},
+            )
+
+        chat_calls += 1
+        if chat_calls == 1:
+            # turn=0：没调工具，触发协议修复空轮（不会写入 steps，但必须记入 llm_calls）
+            return httpx.Response(
+                200,
+                content=sse_body(
+                    {"content": "我先看一下"}, {"prompt_tokens": 200, "completion_tokens": 6}
+                ),
+                headers={"content-type": "text/event-stream"},
+            )
+        if chat_calls == 2:
+            # turn=1：正常调用 search_docs
+            return httpx.Response(
+                200,
+                content=sse_body(
+                    tool_delta("c1", "search_docs", {"query": "甲公司 2023 营业收入"}),
+                    {"prompt_tokens": 240, "completion_tokens": 22},
+                ),
+                headers={"content-type": "text/event-stream"},
+            )
+        if chat_calls == 3:
+            # turn=2, turn_retry=0, http_retry=0：网关 429
+            return httpx.Response(429, headers={"Retry-After": "0.01"})
+        if chat_calls == 4:
+            # turn=2, turn_retry=0, http_retry=1：吐出首字后未发 usage 与 [DONE] 断流
+            return httpx.Response(
+                200,
+                content=sse_body({"reasoning": "半截断流"}, usage=None, done=False),
+                headers={"content-type": "text/event-stream"},
+            )
+        # turn=2, turn_retry=1, http_retry=0：单轮原地重做成功 finalize
+        return httpx.Response(
+            200,
+            content=sse_body(
+                tool_delta("c2", "finalize", {"answers": ["120.5"]}),
+                {"prompt_tokens": 310, "completion_tokens": 20},
+            ),
+            headers={"content-type": "text/event-stream"},
+        )
+
+    def make_mock_client(model_name: str) -> OpenAICompatibleClient:
+        client = OpenAICompatibleClient("http://gateway/v1", model_name)
+        client.http = httpx.Client(
+            base_url="http://gateway/v1", transport=httpx.MockTransport(handler)
+        )
+        return client
+
+    try:
+        execute(db, load, make_mock_client, live_redis, 1, "worker-ledger", semaphore=sem)
+
+        detail = runs.get_run(db, OWNER, run_id)
+        assert detail["status"] == "completed"
+        assert [s["step_no"] for s in detail["attempts"][0]["steps"]] == [1, 2]
+
+        with Session(db) as session:
+            rows = session.scalars(
+                select(LLMCall)
+                .where(LLMCall.attempt_id == 1)
+                .order_by(LLMCall.started_at.asc(), LLMCall.id.asc())
+            ).all()
+
+        assert len(rows) == 7
+        assert all(r.lease_epoch == 1 and r.model == "DeepSeek" for r in rows)
+        by_purpose = [r for r in rows if r.purpose != "understand"]
+        und = [r for r in rows if r.purpose == "understand"]
+        assert len(und) == 1
+        assert (und[0].step_no, und[0].first_token_ms, und[0].prompt_tokens, und[0].status) == (
+            None, None, 42, "ok",
+        )
+        summary = [
+            (r.purpose, r.step_no, r.turn_retry, r.http_retry, r.status, r.prompt_tokens)
+            for r in by_purpose
+        ]
+        assert summary == [
+            ("harness", 0, 0, 0, "ok", 200),
+            ("harness", 1, 0, 0, "ok", 240),
+            ("harness", 2, 0, 0, "llm_http_429", None),
+            ("harness", 2, 0, 1, "LLMIncompleteStream", None),
+            ("harness", 2, 1, 0, "ok", 310),
+            ("compose", None, 0, 0, "ok", 95),
+        ]
+        # 断流的那次调用（http_retry=1）虽缺 usage，但已吐出首字，必须保留实测 TTFT
+        dropped = [r for r in by_purpose if r.status == "LLMIncompleteStream"][0]
+        assert dropped.first_token_ms is not None
+        assert live_redis.zcard(f"{prefix}DeepSeek") == 0
+    finally:
+        live_redis.delete(f"{prefix}DeepSeek")
+
+
+def test_late_llm_calls_still_append_after_cancel_takeover_and_parallel_understand_abort(
+    db, load, live_redis, monkeypatch
+):
+    """M5-2 失权后迟到记账（P1-1）：
+    1. 流式已出首字后用户点击停止（epoch 升到 2）：原 worker 断流退牌后仍能追加 epoch=1 失败调用；
+    2. 旧 worker 被新 worker 接管后迟到退出：旧 worker 不能改步骤，但能追加已发生的 epoch=1 调用；
+    3. 主线程报错快速退出、唤醒尚在读流的后台理解线程：主线程与后台理解两条调用均落库。"""
+    from margin import understand as understand_mod
+
+    monkeypatch.setattr(lease, "SUPERVISOR_EVERY_SECONDS", 0.03)
+    monkeypatch.setattr(lease, "RENEW_EVERY_SECONDS", 0.06)
+    prefix = f"test:m5_late:{secrets.token_hex(4)}:"
+    sem = ModelSemaphore(live_redis, default_limit=3, prefix=prefix)
+
+    # ---- 场景 1：已吐首字后用户点“停止” ----
+    # 预填标题关闭后台理解线程，确保 first_token_sent 100% 来自主循环的流式输出
+    run_cancel = submit(db, "k-m5-cancel-stream")
+    with Session(db) as session, session.begin():
+        session.execute(update(Run).where(Run.id == run_cancel).values(title="甲公司营收"))
+    first_token_sent = threading.Event()
+    release_cancel_stream = threading.Event()
+
+    class HoldAfterFirstToken(httpx.SyncByteStream):
+        def __iter__(self):
+            first = {
+                "choices": [{"index": 0, "delta": {"reasoning": "正在思考"}, "finish_reason": None}]
+            }
+            yield f"data: {json.dumps(first, ensure_ascii=False)}\n\n".encode()
+            first_token_sent.set()
+            release_cancel_stream.wait(timeout=3.0)
+
+    def cancel_client(model_name: str) -> OpenAICompatibleClient:
+        c = OpenAICompatibleClient("http://gateway/v1", model_name)
+        c.http = httpx.Client(
+            base_url="http://gateway/v1",
+            transport=httpx.MockTransport(
+                lambda _r: httpx.Response(
+                    200,
+                    stream=HoldAfterFirstToken(),
+                    headers={"content-type": "text/event-stream"},
+                )
+            ),
+        )
+        return c
+
+    t_cancel = threading.Thread(
+        target=execute,
+        args=(db, load, cancel_client, live_redis, 1, "worker-cancel"),
+        kwargs={"semaphore": sem},
+        daemon=True,
+    )
+    try:
+        t_cancel.start()
+        assert first_token_sent.wait(timeout=2.0)
+        assert runs.cancel_run(db, OWNER, run_cancel, attempt_no=1, live_redis=live_redis) == (
+            "cancelled", True,
+        )
+        release_cancel_stream.set()
+        t_cancel.join(timeout=2.0)
+        assert not t_cancel.is_alive()
+
+        with Session(db) as session:
+            att1 = session.get(Attempt, 1)
+            assert att1 is not None and att1.status == "cancelled" and att1.lease_epoch == 2
+            calls1 = session.scalars(
+                select(LLMCall).where(LLMCall.attempt_id == 1, LLMCall.purpose == "harness")
+            ).all()
+        assert len(calls1) == 1
+        assert calls1[0].lease_epoch == 1
+        assert calls1[0].status in ("LeaseLost", "LLMIncompleteStream")
+        assert calls1[0].first_token_ms is not None
+    finally:
+        release_cancel_stream.set()
+        t_cancel.join(timeout=2.0)
+
+    # ---- 场景 2：旧 worker 被新 worker 接管后迟到返回 ----
+    # 预填标题避免后台 save_understanding 并发续租干扰这里的接管时序（并行理解在场景 3 单独测）
+    monkeypatch.setattr(lease, "RENEW_EVERY_SECONDS", 2.0)
+    run_takeover = submit(db, "k-m5-takeover-ledger")
+    with Session(db) as session, session.begin():
+        session.execute(update(Run).where(Run.id == run_takeover).values(title="甲公司营收"))
+    old_in_llm = threading.Event()
+    unblock_old = threading.Event()
+
+    class SlowOldWorkerLLM:
+        def chat(self, messages, tools, max_tokens, tool_choice, on_delta=None):
+            old_in_llm.set()
+            unblock_old.wait(timeout=4.0)
+            return call("search_docs", query="旧worker不应写入步骤")
+
+        def complete(self, messages, max_tokens, on_delta=None):
+            return say(UNDERSTOOD)
+
+    t_old = threading.Thread(
+        target=execute,
+        args=(db, load, lambda _m: SlowOldWorkerLLM(), live_redis, 2, "worker-old"),
+        kwargs={"semaphore": sem},
+        daemon=True,
+    )
+    try:
+        t_old.start()
+        assert old_in_llm.wait(timeout=2.0)
+        # 模拟旧 worker 租约过期，新 worker 抢先接管（epoch=2）并完成全题
+        with Session(db) as session, session.begin():
+            session.execute(
+                update(Attempt)
+                .where(Attempt.id == 2)
+                .values(lease_until=func.now() - timedelta(seconds=10))
+            )
+        new_llm = FakeLLM(
+            [call("search_docs", query="甲公司"), call("finalize", answers=["120.5"])],
+            understand=UNDERSTOOD,
+            compose="接管完成回答",
+        )
+        execute(db, load, lambda _m: new_llm, live_redis, 2, "worker-new", semaphore=sem)
+        unblock_old.set()
+        t_old.join(timeout=2.0)
+        assert not t_old.is_alive()
+
+        detail_tk = runs.get_run(db, OWNER, run_takeover)
+        assert detail_tk["status"] == "completed"
+        first_arg = detail_tk["attempts"][0]["steps"][0]["arguments"]
+        assert first_arg == '{"query": "甲公司"}'
+        with Session(db) as session:
+            non_und_epochs = session.scalars(
+                select(LLMCall.lease_epoch)
+                .where(LLMCall.attempt_id == 2, LLMCall.purpose != "understand")
+                .order_by(LLMCall.id.asc())
+            ).all()
+        # 旧 worker 的 1 次主循环 + 新 worker 的 2 步主循环 + 1 次 compose
+        assert non_und_epochs.count(1) == 1 and non_und_epochs.count(2) == 3
+    finally:
+        unblock_old.set()
+        t_old.join(timeout=2.0)
+
+    # ---- 场景 3：主线程 401 秒败，后台理解线程正在响应途中迟到退出 ----
+    submit(db, "k-m5-parallel-fail", answer_format=None)
+    und_started = threading.Event()
+
+    def parallel_fail_handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        if payload["messages"][0]["content"] == understand_mod.PROMPT:
+            und_started.set()
+            time.sleep(0.08)
+            und_body = {"choices": [{"message": {"content": UNDERSTOOD}, "finish_reason": "stop"}]}
+            return httpx.Response(200, json=und_body)
+        und_started.wait(timeout=1.0)
+        return httpx.Response(401)
+
+    def fail_client(model_name: str) -> OpenAICompatibleClient:
+        c = OpenAICompatibleClient("http://gateway/v1", model_name)
+        c.http = httpx.Client(
+            base_url="http://gateway/v1", transport=httpx.MockTransport(parallel_fail_handler)
+        )
+        return c
+
+    try:
+        execute(db, load, fail_client, live_redis, 3, "worker-pfail", semaphore=sem)
+        with Session(db) as session:
+            calls3 = session.scalars(
+                select(LLMCall).where(LLMCall.attempt_id == 3).order_by(LLMCall.purpose.asc())
+            ).all()
+        assert [c.purpose for c in calls3] == ["harness", "understand"]
+        assert calls3[0].status == "llm_http_401"
+        assert calls3[1].status in ("LLMCallAborted", "ok")
+        assert live_redis.zcard(f"{prefix}DeepSeek") == 0
+    finally:
+        live_redis.delete(f"{prefix}DeepSeek")
