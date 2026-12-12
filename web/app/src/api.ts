@@ -37,6 +37,23 @@ export interface StepOut {
   llm_ms: number
 }
 
+export interface LLMCallOut {
+  id: number
+  lease_epoch: number
+  purpose: string
+  step_no: number | null
+  turn_retry: number
+  http_retry: number
+  model: string
+  started_at: string
+  wait_ms: number
+  first_token_ms: number | null
+  duration_ms: number
+  prompt_tokens: number | null
+  completion_tokens: number | null
+  status: string
+}
+
 export interface AttemptOut {
   attempt_no: number
   trigger: string
@@ -45,9 +62,12 @@ export interface AttemptOut {
   final: Record<string, unknown> | null
   violation: string | null
   error: string | null
+  created_at?: string
   started_at: string | null
   finished_at: string | null
+  takeover_count?: number
   steps: StepOut[]
+  llm_calls?: LLMCallOut[]
 }
 
 export interface RunDetail {
@@ -203,8 +223,9 @@ export function listRuns(): Promise<RunSummary[]> {
   return request('/runs')
 }
 
-export function getRun(runId: number): Promise<RunDetail> {
-  return request(`/runs/${runId}`)
+export function getRun(runId: number, options?: { includeSteps?: boolean }): Promise<RunDetail> {
+  const query = options?.includeSteps === false ? '?include_steps=false' : ''
+  return request(`/runs/${runId}${query}`)
 }
 
 export function regenerate(runId: number): Promise<{ attempt_no: number }> {

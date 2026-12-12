@@ -129,3 +129,175 @@ test('打开执行失败的题（做了几步后失败）：步骤留着，提�
   await expect(page.locator('.steps > .step')).toHaveCount(itemCount('failed_midway'))
   await expect(page.locator('.answer')).toHaveCount(0)
 })
+
+test('详情接口按 include_steps=false 瘦身拉取，账目行展示 Token 汇总并可展开调用明细且窄屏不横向溢出（M5-5）', async ({ page }) => {
+  const errors = collectErrors(page)
+  const runId = await replayId(page, 'num_short')
+  const seenIncludeSteps: (string | null)[] = []
+
+  await page.route((url) => url.pathname === `/api/runs/${runId}`, async (route) => {
+    const reqUrl = new URL(route.request().url())
+    seenIncludeSteps.push(reqUrl.searchParams.get('include_steps'))
+    const response = await route.fetch()
+    const detail = await response.json()
+    expect(detail.attempts[0].steps).toEqual([])
+    detail.attempts[0].llm_calls = [
+      {
+        id: 101,
+        lease_epoch: 1,
+        purpose: 'understand',
+        step_no: null,
+        turn_retry: 0,
+        http_retry: 0,
+        model: 'DeepSeek',
+        started_at: '2026-12-12T10:00:00Z',
+        wait_ms: 0,
+        first_token_ms: null,
+        duration_ms: 610,
+        prompt_tokens: 220,
+        completion_tokens: 48,
+        status: 'ok',
+      },
+      {
+        id: 102,
+        lease_epoch: 1,
+        purpose: 'harness',
+        step_no: 0,
+        turn_retry: 0,
+        http_retry: 0,
+        model: 'DeepSeek',
+        started_at: '2026-12-12T10:00:01Z',
+        wait_ms: 145,
+        first_token_ms: null,
+        duration_ms: 320,
+        prompt_tokens: null,
+        completion_tokens: null,
+        status: 'llm_http_429',
+      },
+      {
+        id: 103,
+        lease_epoch: 1,
+        purpose: 'harness',
+        step_no: 0,
+        turn_retry: 0,
+        http_retry: 1,
+        model: 'DeepSeek',
+        started_at: '2026-12-12T10:00:03Z',
+        wait_ms: 18,
+        first_token_ms: 410,
+        duration_ms: 1850,
+        prompt_tokens: 1980,
+        completion_tokens: 260,
+        status: 'ok',
+      },
+      {
+        id: 104,
+        lease_epoch: 1,
+        purpose: 'compose',
+        step_no: null,
+        turn_retry: 0,
+        http_retry: 0,
+        model: 'DeepSeek',
+        started_at: '2026-12-12T10:00:06Z',
+        wait_ms: 0,
+        first_token_ms: 290,
+        duration_ms: 1120,
+        prompt_tokens: 1300,
+        completion_tokens: 192,
+        status: 'ok',
+      },
+    ]
+    await route.fulfill({ response, json: detail })
+  })
+
+  await page.goto(`/runs/${runId}`)
+  await expect(page.locator('.answer-foot')).toBeVisible()
+  expect(seenIncludeSteps.length).toBeGreaterThan(0)
+  expect(seenIncludeSteps.every((v) => v === 'false')).toBe(true)
+  await expect(page.locator('.answer-foot .ledger')).toContainText('Token 3,500 入 / 500 出（3/4 笔）')
+
+  const toggleBtn = page.getByRole('button', { name: '调用明细 (4)' })
+  const table = page.locator('.call-ledger-table')
+  await expect(toggleBtn).toHaveAttribute('aria-expanded', 'false')
+  await expect(table).toBeHidden()
+
+  await toggleBtn.click()
+  await expect(toggleBtn).toHaveAttribute('aria-expanded', 'true')
+  await expect(table).toBeVisible()
+  await expect(table.locator('tbody tr')).toHaveCount(4)
+  await expect(table).toContainText('理解题目')
+  await expect(table).toContainText('第 0 步')
+  await expect(table).toContainText('重试 #1')
+  await expect(table).toContainText('HTTP 429')
+  await expect(table).toContainText('撰写回答')
+
+  for (const width of [900, 390]) {
+    await page.setViewportSize({ width, height: 840 })
+    await expect.poll(() => page.evaluate(() =>
+      document.documentElement.scrollWidth - window.innerWidth,
+    )).toBeLessThanOrEqual(1)
+  }
+  expect(errors).toEqual([])
+})
+
+test('失败卡片下方展示独立调用明细，点开时重新拉取兜住迟到落库的账单（M5-5）', async ({ page }) => {
+  const errors = collectErrors(page)
+  const runId = await replayId(page, 'failed_midway')
+  let lateRowCommitted = false
+
+  await page.route((url) => url.pathname === `/api/runs/${runId}`, async (route) => {
+    const response = await route.fetch()
+    const detail = await response.json()
+    const calls = [
+      {
+        id: 201,
+        lease_epoch: 1,
+        purpose: 'understand',
+        step_no: null,
+        turn_retry: 0,
+        http_retry: 0,
+        model: 'DeepSeek',
+        started_at: '2026-12-12T10:05:00Z',
+        wait_ms: 0,
+        first_token_ms: null,
+        duration_ms: 540,
+        prompt_tokens: 200,
+        completion_tokens: 40,
+        status: 'ok',
+      },
+    ]
+    if (lateRowCommitted) {
+      calls.push({
+        id: 202,
+        lease_epoch: 1,
+        purpose: 'harness',
+        step_no: 2,
+        turn_retry: 0,
+        http_retry: 2,
+        model: 'DeepSeek',
+        started_at: '2026-12-12T10:05:04Z',
+        wait_ms: 85,
+        first_token_ms: null,
+        duration_ms: 410,
+        prompt_tokens: null,
+        completion_tokens: null,
+        status: 'llm_http_429',
+      })
+    }
+    detail.attempts[0].llm_calls = calls
+    await route.fulfill({ response, json: detail })
+  })
+
+  await page.goto(`/runs/${runId}`)
+  await expect(page.locator('.failure')).toBeVisible()
+  const standalone = page.locator('.standalone-ledger')
+  await expect(standalone).toContainText('Token 200 入 / 40 出')
+  lateRowCommitted = true
+  await standalone.getByRole('button', { name: '调用明细 (1)' }).click()
+
+  await expect(standalone.getByRole('button', { name: '调用明细 (2)' })).toBeVisible()
+  await expect(standalone.locator('.call-ledger-table tbody tr')).toHaveCount(2)
+  await expect(standalone.locator('.call-ledger-table')).toContainText('HTTP 429')
+  await expect(standalone).toContainText('Token 200 入 / 40 出（1/2 笔）')
+  expect(errors).toEqual([])
+})

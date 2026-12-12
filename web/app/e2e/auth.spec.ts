@@ -142,7 +142,7 @@ test('切换账号后：上一账号迟到的历史列表不会写进新账号�
   })
   let interceptFirstDetail = true
 
-  await page.route(`**/api/runs/${devRunId}`, async (route) => {
+  await page.route((url) => url.pathname === `/api/runs/${devRunId}`, async (route) => {
     if (route.request().method() === 'GET' && interceptFirstDetail) {
       interceptFirstDetail = false
       mark401Intercepted()

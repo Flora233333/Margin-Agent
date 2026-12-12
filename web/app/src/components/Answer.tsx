@@ -16,11 +16,13 @@
  */
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { type AnswerFormat, FORMAT_LABEL } from '../api'
+import { type AnswerFormat, FORMAT_LABEL, type LLMCallOut } from '../api'
 import { paragraphsOf } from '../answerText'
 import { FOLD_DELAY_MS, FOLD_MS } from '../motion'
+import { formatTokenSummary } from '../callLedger'
 import type { Citation } from '../citations'
 import type { Attempt } from '../timeline'
+import { CallLedgerButton, CallLedgerPanel } from './CallLedger'
 import { Icon } from './Icons'
 
 // 模型停下来却没有交答案的原因（harness/loop.py 的停止条件）
@@ -42,6 +44,8 @@ interface Props {
   options: Record<string, string> | null
   model: string
   seconds: number | null // 这次执行的耗时（领取到结束）
+  calls?: LLMCallOut[] // 这次执行记录到的真实模型调用账单（M5-5）
+  onExpandCalls?: () => void // 展开明细时顺带刷新一次，兜住迟到几百毫秒落库的并行调用记录
   citations: Citation[] | null
   linked: number | null
   onCiteHover: (no: number | null) => void
@@ -225,6 +229,7 @@ export function Answer(props: Props) {
 
   // 只看挂载时：RunPage 在执行结束时才放这个组件，挂载那一刻就是“看着它结束”的那一刻
   const [animate] = useState(props.watched)
+  const [callsOpen, setCallsOpen] = useState(false)
   const [phase, setPhase] = useState<Phase>(animate ? 'folding' : 'text')
   useEffect(() => {
     if (phase === 'text') {
@@ -258,6 +263,15 @@ export function Answer(props: Props) {
   const unverified = attempt.written?.unverified ?? []
   const valid = new Set(citations.map((c) => c.no))
   const cite = { linked: props.linked, onCiteHover: props.onCiteHover, onCiteClick: props.onCiteClick }
+  const calls = props.calls ?? []
+  const tokenSummary = formatTokenSummary(calls)
+  const toggleCalls = () => {
+    const next = !callsOpen
+    setCallsOpen(next)
+    if (next) {
+      props.onExpandCalls?.()
+    }
+  }
   return (
     <section className={writing ? 'answer is-writing' : 'answer'}>
       {verdict}
@@ -291,15 +305,22 @@ export function Answer(props: Props) {
         <p className="answer-note">有 {unverified.length} 个数字没能在引用的原文里核对到：{unverified.join('、')}</p>
       )}
       {!writing && (
-        <div className="answer-foot">
-          <span className="ledger">
-            <span>{model}</span>
-            <span>{attempt.steps.length} 步</span>
-            <span>{citations.length} 处引用</span>
-            {props.seconds !== null && <span>{formatSeconds(props.seconds)}</span>}
-          </span>
-          <CopyButton text={plainText(attempt, format, citations)} />
-        </div>
+        <>
+          <div className="answer-foot">
+            <span className="ledger">
+              <span>{model}</span>
+              <span>{attempt.steps.length} 步</span>
+              <span>{citations.length} 处引用</span>
+              {props.seconds !== null && <span>{formatSeconds(props.seconds)}</span>}
+              {tokenSummary && <span>{tokenSummary}</span>}
+            </span>
+            <CopyButton text={plainText(attempt, format, citations)} />
+            {calls.length > 0 && (
+              <CallLedgerButton count={calls.length} open={callsOpen} onToggle={toggleCalls} />
+            )}
+          </div>
+          {calls.length > 0 && <CallLedgerPanel calls={calls} open={callsOpen} />}
+        </>
       )}
     </section>
   )

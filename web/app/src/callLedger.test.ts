@@ -1,0 +1,105 @@
+import { describe, expect, test } from 'vitest'
+import type { LLMCallOut } from './api'
+import {
+  formatCallMs,
+  formatCallStage,
+  formatCallStatus,
+  formatCallTokens,
+  formatTokenSummary,
+  summarizeCallTokens,
+} from './callLedger'
+
+function makeCall(overrides: Partial<LLMCallOut> = {}): LLMCallOut {
+  return {
+    id: 1,
+    lease_epoch: 1,
+    purpose: 'harness',
+    step_no: 0,
+    turn_retry: 0,
+    http_retry: 0,
+    model: 'DeepSeek',
+    started_at: '2026-12-12T10:00:00Z',
+    wait_ms: 0,
+    first_token_ms: 320,
+    duration_ms: 1450,
+    prompt_tokens: 1200,
+    completion_tokens: 180,
+    status: 'ok',
+    ...overrides,
+  }
+}
+
+describe('CallLedger Token 汇总', () => {
+  test('全部调用都有 usage 时直接展示总输入输出 Token，不加冗余笔数括号', () => {
+    const calls = [
+      makeCall({ id: 1, purpose: 'understand', prompt_tokens: 210, completion_tokens: 45 }),
+      makeCall({ id: 2, purpose: 'harness', prompt_tokens: 1800, completion_tokens: 320 }),
+    ]
+    expect(summarizeCallTokens(calls)).toEqual({
+      prompt: 2010,
+      completion: 365,
+      withUsage: 2,
+      totalCalls: 2,
+    })
+    expect(formatTokenSummary(calls)).toBe('Token 2,010 入 / 365 出')
+  })
+
+  test('存在断流或报错未返回 usage（null）的调用时，标注已覆盖笔数，不把 null 静默当 0', () => {
+    const calls = [
+      makeCall({ id: 1, prompt_tokens: 1200, completion_tokens: 100 }),
+      makeCall({ id: 2, prompt_tokens: null, completion_tokens: null, status: 'LLMIncompleteStream' }),
+      makeCall({ id: 3, prompt_tokens: 1300, completion_tokens: 200, turn_retry: 1 }),
+    ]
+    expect(formatTokenSummary(calls)).toBe('Token 2,500 入 / 300 出（2/3 笔）')
+  })
+
+  test('旧历史题无调用记录或全部调用都未拿到 usage 时返回 null，不在账目行显示假 0', () => {
+    expect(formatTokenSummary([])).toBeNull()
+    expect(
+      formatTokenSummary([
+        makeCall({ prompt_tokens: null, completion_tokens: null, status: 'llm_http_502' }),
+      ]),
+    ).toBeNull()
+  })
+})
+
+describe('CallLedger 单行格式化', () => {
+  test('阶段名称与单轮重做、HTTP 退避重试、断点接管角标对齐后端字段', () => {
+    expect(formatCallStage(makeCall({ purpose: 'understand', step_no: null }))).toEqual({
+      label: '理解题目',
+      badges: [],
+    })
+    expect(formatCallStage(makeCall({ purpose: 'compose', step_no: null }))).toEqual({
+      label: '撰写回答',
+      badges: [],
+    })
+    expect(
+      formatCallStage(
+        makeCall({
+          purpose: 'harness',
+          step_no: 3,
+          turn_retry: 1,
+          http_retry: 2,
+          lease_epoch: 2,
+        }),
+      ),
+    ).toEqual({
+      label: '第 3 步',
+      badges: ['单轮重做', '重试 #2', '接管 e2'],
+    })
+  })
+
+  test('耗时、空值与错误状态码格式化可读', () => {
+    expect(formatCallMs(null)).toBe('—')
+    expect(formatCallMs(0)).toBe('0 ms')
+    expect(formatCallMs(428)).toBe('428 ms')
+    expect(formatCallMs(1540)).toBe('1.54 s')
+    expect(formatCallTokens(makeCall({ prompt_tokens: null, completion_tokens: null }))).toBe('—')
+    expect(formatCallTokens(makeCall({ prompt_tokens: 3400, completion_tokens: 215 }))).toBe('3,400 / 215')
+    expect(formatCallStatus('ok')).toEqual({ text: '正常', ok: true })
+    expect(formatCallStatus('llm_http_429')).toEqual({ text: 'HTTP 429', ok: false })
+    expect(formatCallStatus('LLMIncompleteStream')).toEqual({ text: '流中断', ok: false })
+    expect(formatCallStatus('LLMTimeout')).toEqual({ text: '调用超时', ok: false })
+    expect(formatCallStatus('LLMCallAborted')).toEqual({ text: '已中止', ok: false })
+  })
+})

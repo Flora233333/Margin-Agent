@@ -198,3 +198,105 @@
 /* 结论行出场：从下方淡入，同时数字开始滚动（Answer.tsx） */
 .answer .verdict { animation: verdict-in 0.5s var(--ease) both; }
 @keyframes verdict-in { from { opacity: 0; transform: translateY(10px); } }
+
+/* 轻量开发者视图：底部可折叠模型调用明细表（M5-5） */
+.answer,
+.standalone-ledger,
+.call-ledger-collapse {
+  min-width: 0;
+}
+.call-ledger-btn {
+  font-family: var(--font-body);
+  font-size: var(--text-xs);
+  color: var(--ink-faint);
+  gap: 4px;
+}
+.call-ledger-btn .chev {
+  width: 13px;
+  height: 13px;
+  transition: transform 0.3s var(--ease);
+}
+.call-ledger-btn.is-open .chev {
+  transform: rotate(90deg);
+}
+.call-ledger-collapse {
+  visibility: visible;
+  transition:
+    grid-template-rows 0.35s var(--ease),
+    opacity 0.25s var(--ease),
+    visibility 0s linear 0s;
+}
+.call-ledger-collapse.is-closed {
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    grid-template-rows 0.35s var(--ease),
+    opacity 0.25s var(--ease),
+    visibility 0s linear 0.35s;
+}
+.call-ledger-wrap {
+  margin-top: var(--space-2);
+  overflow-x: auto;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  font-family: var(--font-body);
+  font-size: var(--text-xs);
+  line-height: 1.55;
+  color: var(--ink-soft);
+}
+.call-ledger-table {
+  width: 100%;
+  border-collapse: collapse;
+  white-space: nowrap;
+}
+.call-ledger-table th,
+.call-ledger-table td {
+  padding: 6px var(--space-3);
+  text-align: left;
+  border-bottom: 1px solid var(--rule);
+}
+.call-ledger-table th {
+  font-weight: 500;
+  color: var(--ink-faint);
+  background: var(--surface-2);
+}
+.call-ledger-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+.call-ledger-table td.num,
+.call-ledger-table th.num {
+  text-align: right;
+}
+.call-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--rule);
+  background: var(--surface-2);
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  color: var(--ink-soft);
+}
+.call-status {
+  font-family: var(--font-mono);
+}
+.call-status.is-ok {
+  color: var(--ok);
+}
+.call-status.is-err {
+  color: var(--danger);
+}
+.standalone-ledger-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  font-size: var(--text-xs);
+  color: var(--ink-faint);
+}
+:root[data-style="clean"] .standalone-ledger-bar .ledger {
+  flex-basis: auto;
+  margin-bottom: 0;
+}

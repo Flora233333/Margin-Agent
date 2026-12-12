@@ -197,11 +197,25 @@ function finished(event) {
   )
 }
 
+function normalizeAttempt(attempt, fallbackCreatedAt, includeSteps) {
+  return {
+    ...attempt,
+    created_at: attempt.created_at ?? fallbackCreatedAt,
+    takeover_count: attempt.takeover_count ?? 0,
+    steps: includeSteps ? attempt.steps : [],
+    llm_calls: attempt.llm_calls ?? [],
+  }
+}
+
 /** 题目详情：实时的题按已经发生的事件拼出当前的样子（标题理解完才有，执行没结束就没有结束时间） */
-function detailOf(run) {
+function detailOf(run, includeSteps = true) {
   const recorded = run.fixture.detail
   if (!run.live) {
-    return { ...recorded, id: run.id }
+    return {
+      ...recorded,
+      id: run.id,
+      attempts: recorded.attempts.map((a) => normalizeAttempt(a, recorded.created_at, includeSteps)),
+    }
   }
   const understood = run.published.find((e) => e.type === 'run_understood')?.data
   const terminalByAttempt = new Map(run.published.filter(finished).map((e) => [e.data.attempt_id, e.type]))
@@ -211,7 +225,7 @@ function detailOf(run) {
     const terminal = terminalByAttempt.get(id)
     if (terminal === 'attempt_cancelled') {
       const stepsDone = run.published.filter((e) => e.type === 'step' && e.data.attempt_id === id).length
-      return {
+      return normalizeAttempt({
         ...attempt,
         status: 'cancelled',
         final: null,
@@ -219,9 +233,10 @@ function detailOf(run) {
         error: null,
         finished_at: new Date().toISOString(),
         steps: attempt.steps.slice(0, stepsDone),
-      }
+      }, recorded.created_at, includeSteps)
     }
-    return terminal ? attempt : { ...attempt, status: 'running', final: null, finished_at: null }
+    const base = terminal ? attempt : { ...attempt, status: 'running', final: null, finished_at: null }
+    return normalizeAttempt(base, recorded.created_at, includeSteps)
   })
   const lastTerminal = [...terminalByAttempt.values()].at(-1)
   const settledStatus =
@@ -529,7 +544,8 @@ const server = createServer(async (request, response) => {
       return sendJson(response, 404, { detail: 'run 不存在' }) // 别人的题和不存在一样
     }
     if (request.method === 'GET' && !match[2]) {
-      return sendJson(response, 200, detailOf(run))
+      const includeSteps = url.searchParams.get('include_steps') !== 'false'
+      return sendJson(response, 200, detailOf(run, includeSteps))
     }
     if (request.method === 'POST' && match[2] === '/cancel') {
       const body = await readBody(request)

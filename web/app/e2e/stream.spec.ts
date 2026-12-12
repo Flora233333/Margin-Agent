@@ -180,6 +180,55 @@ test('执行失败：显示原因，不显示回答区', async ({ page }) => {
   await expect(page.locator('.answer')).toHaveCount(0)
 })
 
+test('执行结束后的首次账单拉取慢速成功、650ms 补刷失败时，仍保留首次成功返回的账单（M5-5）', async ({ page }) => {
+  let settledFetchCount = 0
+  await page.route((url) => /^\/api\/runs\/\d+$/.test(url.pathname), async (route) => {
+    const response = await route.fetch()
+    const detail = await response.json()
+    if (detail.status !== 'failed') {
+      await route.fulfill({ response, json: detail })
+      return
+    }
+    settledFetchCount += 1
+    if (settledFetchCount === 1) {
+      // 模拟首次终态拉取耗时 850ms（晚于 650ms 补刷发出之后才成功返回）
+      await new Promise((resolve) => setTimeout(resolve, 850))
+      detail.attempts[0].llm_calls = [
+        {
+          id: 301,
+          lease_epoch: 1,
+          purpose: 'harness',
+          step_no: 0,
+          turn_retry: 0,
+          http_retry: 0,
+          model: 'DeepSeek',
+          started_at: '2026-12-12T10:10:00Z',
+          wait_ms: 0,
+          first_token_ms: null,
+          duration_ms: 490,
+          prompt_tokens: 310,
+          completion_tokens: 25,
+          status: 'llm_http_500',
+        },
+      ]
+      await route.fulfill({ response, json: detail })
+      return
+    }
+    // 650ms 补刷请求遇到网络抖动 502，不能把前面慢速成功的请求作废
+    await route.fulfill({
+      status: 502,
+      contentType: 'application/json',
+      body: JSON.stringify({ detail: '网关瞬断' }),
+    })
+  })
+
+  await submit(page, 'failed')
+  await expect(page.locator('.failure')).toContainText('模型网关返回错误（HTTP 500）', { timeout: 15_000 })
+  await expect(page.locator('.standalone-ledger')).toContainText('Token 310 入 / 25 出')
+  await expect(page.locator('.standalone-ledger').getByRole('button', { name: '调用明细 (1)' })).toBeVisible()
+  expect(settledFetchCount).toBeGreaterThanOrEqual(2)
+})
+
 test('重新生成后的新来源首帧已定位，且不会继承上一轮引用的展开和闪烁', async ({ page }) => {
   await submit(page, 'regenerated')
   await waitSettled(page)

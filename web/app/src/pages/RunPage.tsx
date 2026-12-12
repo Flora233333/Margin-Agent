@@ -7,7 +7,7 @@
  * 都没有时标题用问题原句、格式按文本。
  */
 
-import { type RefObject, useEffect, useMemo, useRef, useState } from 'react'
+import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   type AnswerFormat,
   ApiError,
@@ -21,6 +21,7 @@ import {
 } from '../api'
 import { citationsOf, searchedDocsOf } from '../citations'
 import { Answer } from '../components/Answer'
+import { StandaloneCallLedger } from '../components/CallLedger'
 import { Composer } from '../components/Composer'
 import { Cancelled, Failure } from '../components/Failure'
 import { Icon } from '../components/Icons'
@@ -52,7 +53,8 @@ export function RunPage({ runId, runs, onCreated, onRunsChanged, onQuotaChanged 
 
   useEffect(() => {
     let current = true // 请求返回前用户已经切到别的题，就丢弃这次结果
-    getRun(runId).then(
+    // 步骤全部由下方 SSE 事件流补发，这里传 includeSteps: false 省去几百 KB 重复步骤 JSON
+    getRun(runId, { includeSteps: false }).then(
       (run) => current && setLoaded({ run }),
       (error: ApiError) => current && setLoaded({ error }),
     )
@@ -124,16 +126,54 @@ function RunView({ run, runs, openedAt, onCreated, onRunsChanged, onQuotaChanged
   const [cancelling, setCancelling] = useState(false)
   // 打开页面时题目还在执行：等它结束要刷新左侧列表的状态点。打开时已结束的题不用（列表本来就是对的）
   const watching = useRef(run.status === 'queued' || run.status === 'running')
-  // 每次执行的开始 / 结束时间（账目行的“耗时”）：事件里不带时间，用 GET /runs/{id} 的 started_at / finished_at。
-  // 打开页面时已经结束的执行直接有；看着它跑完的，结束时再取一次
+  // 每次执行的起止时间与模型调用账单（llm_calls）：事件流里不带它们，走瘦身版 GET /runs/{id}?include_steps=false。
+  // 用已成功应用的请求序号防止旧响应倒灌覆盖新结果（后发补刷失败时不丢弃先发成功响应），
+  // 并在刚进入终态时延迟 650ms 补刷一次，兜住取消/失败后 worker 迟到落库的最后一笔账单。
   const [times, setTimes] = useState(run.attempts)
+  const metaReqSeq = useRef(0)
+  const appliedMetaSeq = useRef(0)
+  const lastAutoRefreshAt = useRef(-Infinity)
+  const lateRefreshTimer = useRef<number | undefined>(undefined)
+  const refreshMeta = useCallback(() => {
+    const seq = ++metaReqSeq.current
+    const version = getSessionVersion()
+    getRun(run.id, { includeSteps: false }).then(
+      (r) => {
+        if (seq > appliedMetaSeq.current && getSessionVersion() === version) {
+          appliedMetaSeq.current = seq
+          setTimes(r.attempts)
+        }
+      },
+      () => {},
+    )
+  }, [run.id])
+  const refreshMetaWithLateFollowUp = useCallback(() => {
+    // 同一轮结束时 SSE onSettled 与下方终态监听可能在几毫秒内先后触发，100ms 内合并成一次请求
+    const now = performance.now()
+    if (now - lastAutoRefreshAt.current < 100) {
+      return
+    }
+    lastAutoRefreshAt.current = now
+    refreshMeta()
+    if (lateRefreshTimer.current !== undefined) {
+      window.clearTimeout(lateRefreshTimer.current)
+    }
+    lateRefreshTimer.current = window.setTimeout(refreshMeta, 650)
+  }, [refreshMeta])
+  useEffect(() => {
+    return () => {
+      if (lateRefreshTimer.current !== undefined) {
+        window.clearTimeout(lateRefreshTimer.current)
+      }
+    }
+  }, [])
   const { timeline, connection, caughtUp, reopen } = useRunStream(run.id, () => {
     // 执行中点重新生成得到的 409“还在执行中”在执行结束后过时清掉；429 配额提示仍然有效，予以保留
     setActionError((prev) => (prev.includes('还在执行中') ? '' : prev))
     if (watching.current) {
       watching.current = false
       onRunsChanged()
-      getRun(run.id).then((r) => setTimes(r.attempts), () => {}) // 取不到就不显示耗时
+      refreshMetaWithLateFollowUp()
     }
   })
   const thread = useRef<HTMLDivElement>(null)
@@ -202,7 +242,7 @@ function RunView({ run, runs, openedAt, onCreated, onRunsChanged, onQuotaChanged
     // 若另一标签页已开启了新一轮手动重新生成，当前页已关闭的事件流顺带重连跟上最新一轮
     if (!res.cancelled && (res.status === 'queued' || res.status === 'running')) {
       watching.current = true
-      getRun(run.id).then((r) => setTimes(r.attempts), () => {})
+      refreshMeta()
       reopen()
     }
   }
@@ -224,6 +264,30 @@ function RunView({ run, runs, openedAt, onCreated, onRunsChanged, onQuotaChanged
     setSettledEarly(new Set(done.map((a) => a.no)))
   }
   const watched = (attempt: Attempt) => settledEarly !== null && !settledEarly.has(attempt.no)
+  // 首次 GET 时就已经处于终态的执行（它们的耗时和账单已在初始 run.attempts 里）；
+  // 与上面管动画的 settledEarly 分开：哪怕第 1 次执行在首次 GET 之后、SSE caught_up 之前失败并切备用模型重试，
+  // 也能立即触发一次账单拉取，不必等第 2 次执行跑完才能看第 1 次的调用明细
+  const [initialSettled] = useState(
+    () =>
+      new Set(
+        run.attempts
+          .filter((a) => a.status === 'completed' || a.status === 'failed' || a.status === 'cancelled')
+          .map((a) => a.attempt_no),
+      ),
+  )
+  const watchedSettledKey = timeline.attempts
+    .filter(
+      (a) =>
+        !initialSettled.has(a.no) &&
+        (a.status === 'completed' || a.status === 'failed' || a.status === 'cancelled'),
+    )
+    .map((a) => `${a.no}:${a.status}`)
+    .join(',')
+  useEffect(() => {
+    if (watchedSettledKey) {
+      refreshMetaWithLateFollowUp()
+    }
+  }, [watchedSettledKey, refreshMetaWithLateFollowUp])
   // 打开时就已结束、补发还没到它的结束事件的执行，先不显示：这时它处在“执行中”，显示出来过程区会展开、
   // 标题会转圈、页面会跟着往下滚。以前看不出来，只是因为补发几乎同时到达、浏览器来不及画；
   // 网络慢、补发分几批到达时会闪一下（M2 review Q11）。等它的结束事件到了再整个显示，一开始就是收着的
@@ -340,13 +404,21 @@ function RunView({ run, runs, openedAt, onCreated, onRunsChanged, onQuotaChanged
                   atUserLimit={isLatest && atUserLimit}
                 />
                 {attempt.status === 'failed' && (
-                  <Failure
-                    error={attempt.error}
-                    steps={attempt.steps.length}
-                    retrying={attempt.willRetry}
-                  />
+                  <>
+                    <Failure
+                      error={attempt.error}
+                      steps={attempt.steps.length}
+                      retrying={attempt.willRetry}
+                    />
+                    <StandaloneCallLedger calls={meta?.llm_calls ?? []} onExpand={refreshMeta} />
+                  </>
                 )}
-                {attempt.status === 'cancelled' && <Cancelled steps={attempt.steps.length} />}
+                {attempt.status === 'cancelled' && (
+                  <>
+                    <Cancelled steps={attempt.steps.length} />
+                    <StandaloneCallLedger calls={meta?.llm_calls ?? []} onExpand={refreshMeta} />
+                  </>
+                )}
                 {/* 撰写完（执行结束）才显示回答：先结论、再逐字出现的正文（Answer.tsx） */}
                 {attempt.status === 'completed' && (
                   <Answer
@@ -358,6 +430,8 @@ function RunView({ run, runs, openedAt, onCreated, onRunsChanged, onQuotaChanged
                     options={run.options}
                     model={attemptModel}
                     seconds={secondsOf(meta)}
+                    calls={meta?.llm_calls}
+                    onExpandCalls={refreshMeta}
                     citations={isLatest ? citations : null}
                     linked={linked}
                     onCiteHover={setLinked}

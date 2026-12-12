@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { bumpSession, describeError, getMe, setUnauthorizedHandler } from './api'
+import { bumpSession, describeError, getMe, getRun, setUnauthorizedHandler } from './api'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -58,5 +58,25 @@ describe('sessionVersion', () => {
     )
     await expect(freshReq).rejects.toMatchObject({ status: 401 })
     expect(unauthorizedCount).toBe(1)
+  })
+})
+
+describe('getRun', () => {
+  test('默认拉完整详情；传 includeSteps: false 时附带查询参数省去重复步骤载荷', async () => {
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ id: 42, attempts: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      ),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    await getRun(42)
+    await getRun(42, { includeSteps: false })
+
+    expect(fetchMock).toHaveBeenNthCalledWith(1, '/api/runs/42', undefined)
+    expect(fetchMock).toHaveBeenNthCalledWith(2, '/api/runs/42?include_steps=false', undefined)
   })
 })
