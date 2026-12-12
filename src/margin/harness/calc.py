@@ -74,7 +74,10 @@ def evaluate(expression: str, variables: dict[str, str]) -> Decimal:
         if isinstance(node, ast.Expression):
             return visit(node.body)
         if isinstance(node, ast.Constant) and type(node.value) in (int, float):
-            return Decimal(str(node.value))
+            # ast.parse 会先把小数字面量解析成二进制 float（如 100000000000000.01 变成 .02）；
+            # 直接从原表达式截取原始数字文本构造 Decimal，避免大额小数在进入 Decimal 前丢失精度。
+            literal = ast.get_source_segment(expression, node)
+            return Decimal(literal if literal is not None else str(node.value))
         if isinstance(node, ast.Name):
             if node.id not in variables:
                 raise ValueError(f"unknown variable: {node.id}")

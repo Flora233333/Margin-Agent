@@ -26,6 +26,13 @@ def test_compute_returns_unrounded_exact_value():
     assert result["result_exact"] == "0.3333333333333333"
 
 
+def test_compute_preserves_large_decimal_literal_precision():
+    """大额小数不先经二进制 float 截断：100万亿零1分减100万亿必须精确得 0.01 而非 0.02。"""
+    result = compute("100000000000000.01 - 100000000000000", {}, precision=2)
+    assert result["result"] == "0.01"
+    assert result["result_exact"] == "0.01"
+
+
 @pytest.mark.parametrize(
     "expression",
     ["__import__('os').system('dir')", "open('x')", "10 % 3", "1 if 1 else 2", "[1, 2][0]"],

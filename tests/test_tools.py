@@ -80,6 +80,21 @@ def test_cite_tolerates_whitespace_but_not_paraphrase(make_registry):
     assert paraphrased["detail"]["suggested_quote"]  # 给出可照抄的原文建议
 
 
+def test_cite_normalized_preserves_decimal_minus_and_percent_semantics():
+    """金融引文第 3 级匹配：忽略千分位逗号和普通标点，但绝不能吞掉小数点、负号和百分号。"""
+    from margin.harness.citation import match_citation
+
+    rev = "2023年实现营业收入为12.5亿元，毛利率为3.5%，净利润为−1,200.50万元。"
+    # 千分位逗号差异与 Unicode 减号 vs ASCII 负号：仍能正常匹配并回指原文切片
+    ok = match_citation(rev, [rev], "净利润为 -1200.50 万元")
+    assert (ok.accepted, ok.level, ok.matched_text) == (True, "normalized", "净利润为−1,200.50万元")
+
+    # 小数点漏写（12.5 -> 125）、负号丢失（-1200.50 -> 1200.50）、百分号丢失（3.5% -> 3.5）一律拒绝
+    assert match_citation(rev, [rev], "营业收入为125亿元").accepted is False
+    assert match_citation(rev, [rev], "净利润为1200.50万元").accepted is False
+    assert match_citation(rev, [rev], "毛利率为3.5，净利润").accepted is False
+
+
 def test_find_in_block_returns_context_around_keyword(make_registry):
     registry = make_registry()
     run(registry, "search_docs", query="甲公司 2023 营业收入")

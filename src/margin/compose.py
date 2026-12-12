@@ -9,7 +9,8 @@ Harness 交出的只是短答案（例如 1204.63），页面要的是设计稿�
 
 模型写完后由代码校验，再写库：
     - 不存在的 [n] 删掉（只留下右侧真有那张卡片的编号）；
-    - 回答里的数字要能在问题、引用原文、计算结果、提交的答案里找到，找不到的记为“未核实数字”，
+    - 回答里的数字要能在问题、引用原文或计算结果里核对到（含常见会计单位换算，
+      不把模型自己交的短答案当证据），找不到的记为“未核实数字”，
       存下来、页面上轻提示（不删：可能只是换了写法，例如“二〇二二年”）。
 工作笔记是模型自己写的，里面的数字没经过 cite 校验，所以给模型看、但不算出处。
 
@@ -22,6 +23,7 @@ import json
 import logging
 import re
 from collections.abc import Callable
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +32,7 @@ from sqlalchemy.exc import OperationalError
 
 from .citations import CitationNumbers
 from .harness import Step
+from .harness.answers import round_half_up
 from .lease import AttemptDeadlineExceeded, LeaseLost
 from .llm import ChatModel, LLMCallAborted, describe_error
 from .semaphore import SlotWaitCancelled
@@ -42,7 +45,16 @@ CONTEXT_CHARS = 60  # 引用原文前后各带多少字，让模型知道这个�
 
 TABLE_RULE = re.compile(r"\|(\s*:?-+:?\s*\|)+")  # 表格的分隔行，例如 | --- | --- |
 CITE = re.compile(r"\[(\d+)\]")
-NUMBER = re.compile(r"\d[\d,，]*(?:\.\d+)?")
+# 提取完整数字（含非数字后的负号，如“-120万元”，同时避免把“2024-12-31”里的“-12”拆成负数）
+NUMBER = re.compile(r"(?<![\d.])[−–－-]?\d[\d,，]*(?:\.\d+)?")
+# 财报表格常见会计单位换算倍率（千元 / 万元 / 百万元 / 元 <-> 亿元，不含 10 倍以防小数点错位漏检）
+UNIT_SCALES = (
+    Decimal("1000"),
+    Decimal("10000"),
+    Decimal("100000"),
+    Decimal("1000000"),
+    Decimal("100000000"),
+)
 
 
 def citations_of(steps: list[Step]) -> list[dict[str, Any]]:
@@ -140,26 +152,77 @@ def render(question: str, final: dict[str, Any], citations: list[dict[str, Any]]
 
 
 def _plain(number: str) -> str:
+    for sign in ("−", "–", "－"):
+        number = number.replace(sign, "-")
     return number.replace(",", "").replace("，", "")
+
+
+def _to_decimal(token: str) -> Decimal | None:
+    try:
+        return Decimal(token)
+    except InvalidOperation:
+        return None
+
+
+def _grounded_numbers(sources: list[str]) -> tuple[set[str], set[Decimal]]:
+    """从客观证据（问题、引用原文、计算结果）提取已核实数字集合及其常见会计单位换算值。
+
+    不用字符串子串包含（否则原文 120.50 会放行写错的 20.50、-120 会放行 120）；
+    也不把模型在 finalize 自交的短答案放进证据源（否则模型算错交了 125 就能给自己写的 125 作证）。
+    """
+    tokens: set[str] = set()
+    values: set[Decimal] = set()
+    for src in sources:
+        for raw in NUMBER.findall(src):
+            plain = _plain(raw)
+            tokens.add(plain)
+            val = _to_decimal(plain)
+            if val is None:
+                continue
+            values.add(val)
+            for digits in (0, 1, 2):
+                rounded = round_half_up(val, digits)
+                if rounded != 0 or val == 0:
+                    values.add(rounded)
+            candidates = [val / s for s in UNIT_SCALES] + [val * s for s in UNIT_SCALES]
+            if abs(val) <= 10:
+                candidates.append(val * Decimal("100"))  # 小数比率转百分比（如 0.124 -> 12.4%）
+            for scaled in candidates:
+                values.add(scaled)
+                for digits in (1, 2):
+                    rounded = round_half_up(scaled, digits)
+                    if rounded != 0:
+                        values.add(rounded)
+    return tokens, values
 
 
 def check(text: str, question: str, final: dict[str, Any], citations: list[dict[str, Any]],
           computations: list[str]) -> dict[str, Any]:
     """校验回答：删掉不存在的 [n]，找出没有出处的数字。返回存库的 {text, citations, unverified}。"""
+    del final  # 短答案本身是待解释结论，不作为核验数字出处的客观证据源
     total = len(citations)
     invalid = {n for n in CITE.findall(text) if not 1 <= int(n) <= total}
     if invalid:
         log.warning("回答里有不存在的引用编号 %s，已删除", sorted(invalid, key=int))
     text = CITE.sub(lambda m: m.group(0) if 1 <= int(m.group(1)) <= total else "", text)
 
-    # 出处：问题、引用原文和前后文、计算、提交的答案。去掉千分位逗号再比较（1,204.63 = 1204.63）
-    sources = [question, *final.get("submitted", []), *final.get("raw", []), *computations]
+    # 出处只认客观材料：问题、引用原文和前后文、确定性计算结果。去掉千分位逗号再按完整数值比对
+    sources = [question, *computations]
     for c in citations:
         sources += [c["before"], c["match"], c["after"]]
-    haystack = _plain(" ".join(sources))
+    grounded_tokens, grounded_values = _grounded_numbers(sources)
     numbers = {_plain(n) for n in NUMBER.findall(CITE.sub("", text))}
-    return {"text": text.strip(), "citations": sorted({int(n) for n in CITE.findall(text)}),
-            "unverified": sorted(n for n in numbers if n not in haystack)}
+    unverified = sorted(
+        n
+        for n in numbers
+        if n not in grounded_tokens
+        and ((val := _to_decimal(n)) is None or val not in grounded_values)
+    )
+    return {
+        "text": text.strip(),
+        "citations": sorted({int(n) for n in CITE.findall(text)}),
+        "unverified": unverified,
+    }
 
 
 def compose(llm: ChatModel, question: str, final: dict[str, Any], steps: list[Step],

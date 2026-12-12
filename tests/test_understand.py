@@ -26,3 +26,30 @@ def test_unusable_reply_falls_back_instead_of_failing():
     understood = understand(llm, QUESTION)
 
     assert (understood.title, understood.answer_format) == (QUESTION[:20], "text")
+
+
+def test_wait_understood_propagates_inner_timeout_error_without_busy_spin():
+    """后台理解 Future 自身抛内建 TimeoutError 结束时，_wait_understood 必须单次即抛出不空转。"""
+    from concurrent.futures import Future
+
+    import pytest
+
+    from margin.worker import _wait_understood
+
+    class DummyKeeper:
+        def __init__(self) -> None:
+            self.checks = 0
+
+        def check_stop(self) -> bool:
+            self.checks += 1
+            if self.checks > 3:
+                raise AssertionError("_wait_understood 陷入了 TimeoutError 忙循环")
+            return False
+
+    fut: Future[tuple[str, str | None]] = Future()
+    fut.set_exception(TimeoutError("db socket timed out"))
+    keeper = DummyKeeper()
+
+    with pytest.raises(TimeoutError, match="db socket timed out"):
+        _wait_understood(fut, keeper)  # type: ignore[arg-type]
+    assert keeper.checks == 1

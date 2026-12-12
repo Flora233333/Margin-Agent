@@ -17,7 +17,7 @@ import re
 import socket
 import threading
 from collections.abc import Callable
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from functools import cache
 from typing import Any
 
@@ -156,13 +156,16 @@ def _understand(
 
 
 def _wait_understood(understood: Future[Guess], keeper: lease.LeaseKeeper) -> Guess:
-    """等待后台理解题目的结果；一旦监督者发出停止信号（取消/失权/满 20 分钟），立即中断等待。"""
+    """等待后台理解题目的结果；一旦监督者发出停止信号（取消/失权/满 20 分钟），立即中断等待。
+
+    先用 wait() 判断 Future 是否已完成，再在异常捕获外单独调 result()：
+    避免后台任务自身抛出内建 TimeoutError 时被误当成“0.05s 还没等完”而在循环里高速空转占满 CPU。
+    """
     while True:
         keeper.check_stop()
-        try:
-            return understood.result(timeout=0.05)
-        except TimeoutError:
-            continue
+        done, _ = wait((understood,), timeout=0.05)
+        if done:
+            return understood.result()
 
 
 class _SupervisedLLM:

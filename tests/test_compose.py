@@ -41,3 +41,24 @@ def test_cited_table_row_comes_with_its_header():
     [citation] = citations_of(steps)
 
     assert citation["before"] == header + "…\n"  # 中间隔着的“正常贷款率”一行写成 …
+
+
+def test_number_check_rejects_substrings_sign_flips_and_self_certified_answers():
+    """数字核验按完整带符号数值对比客观证据：不能用 120.50 子串放行 20.50、不能把 -120 放行成 120，
+    也不能让模型用自己在 finalize 里错交的 125.00 给正文里的 125 自证清白。"""
+    cites = [
+        {
+            "no": 1,
+            "doc_id": "d1",
+            "block_id": "b1",
+            "match": "营业收入120.50亿元，子公司营业收入12.5亿元，净利润-120万元",
+            "before": "",
+            "after": "",
+        }
+    ]
+    wrong_final = {"name": "finalize", "submitted": ["125.00"], "raw": ["125"]}
+    text = "营业收入20.50亿元[1]，子公司营业收入125亿元[1]，净利润120万元[1]。"
+
+    written = check(text, "业绩情况如何？", wrong_final, cites, [])
+
+    assert written["unverified"] == ["120", "125", "20.50"]

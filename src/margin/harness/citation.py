@@ -20,6 +20,8 @@ import unicodedata
 from dataclasses import dataclass
 
 MIN_QUOTE_CHARS = 6
+# PDF 提取和手写输入常见的各类负号/减号，normalized 匹配时统一成半角 '-'
+MINUS_SIGNS = {"-", "−", "–", "－"}
 
 
 @dataclass
@@ -37,19 +39,42 @@ def _project(text: str, level: str) -> tuple[str, list[int]]:
     """把文本按匹配级别做变换，同时记录变换后每个字符对应原文的哪个位置。
 
     有了这张位置映射表，就能在“变换后的文本”里查找，再换算回原文的起止位置。
+    normalized 级别忽略普通标点与千分位逗号（如 12,046.50 == 12046.50），但保留会改变金融数值
+    语义的符号：数字间的小数点（12.5 != 125）、数字前的负号（-120 != 120）与数字后的百分/千分号。
     """
-    chars: list[str] = []
-    positions: list[int] = []
+    if level != "normalized":
+        chars = [char for char in text if not char.isspace()]
+        positions = [index for index, char in enumerate(text) if not char.isspace()]
+        return "".join(chars), positions
+
+    # 先去掉空白并展开全角字符（如 ％ -> %、１ -> 1），方便根据相邻字符判断符号是否属于数字
+    items: list[tuple[str, int]] = []
     for index, char in enumerate(text):
         if char.isspace():
             continue
-        if level == "normalized":
-            for c in unicodedata.normalize("NFKC", char).casefold():
-                if unicodedata.category(c)[0] in {"L", "N"}:  # 只保留字母和数字
-                    chars.append(c)
-                    positions.append(index)
-        else:
-            chars.append(char)
+        if char in MINUS_SIGNS:
+            items.append(("-", index))
+            continue
+        for c in unicodedata.normalize("NFKC", char).casefold():
+            if not c.isspace():
+                items.append((c, index))
+
+    chars: list[str] = []
+    positions: list[int] = []
+    for i, (c, index) in enumerate(items):
+        prev_is_digit = i > 0 and items[i - 1][0].isdigit()
+        next_is_digit = i + 1 < len(items) and items[i + 1][0].isdigit()
+        if c == "." and prev_is_digit and next_is_digit:
+            chars.append(".")
+            positions.append(index)
+        elif c == "-" and next_is_digit:
+            chars.append("-")
+            positions.append(index)
+        elif c in {"%", "‰"} and prev_is_digit:
+            chars.append(c)
+            positions.append(index)
+        elif unicodedata.category(c)[0] in {"L", "N"}:
+            chars.append(c)
             positions.append(index)
     return "".join(chars), positions
 
