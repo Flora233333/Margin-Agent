@@ -99,6 +99,23 @@ def _spans(text: str, quote: str, level: str) -> list[tuple[int, int]]:
     ]
 
 
+def _cuts_number(text: str, start: int, end: int) -> bool:
+    """即便逐字命中，也不能从负号后起引，或在小数点、百分号前截断。"""
+    if text[start].isdigit():
+        left = text[:start].rstrip()
+        if left and (left[-1] in MINUS_SIGNS or left[-1].isdigit()):
+            return True
+        if len(left) >= 2 and left[-1] in ".．,，" and left[-2].isdigit():
+            return True
+    if text[end - 1].isdigit():
+        right = text[end:].lstrip()
+        if right and (right[0] in "%％‰" or right[0].isdigit()):
+            return True
+        if len(right) >= 2 and right[0] in ".．,，" and right[1].isdigit():
+            return True
+    return False
+
+
 def _suggest(text: str, quote: str) -> str | None:
     """找原文里和 quote 最长的公共片段，作为修正建议。"""
     matcher = difflib.SequenceMatcher(None, text, quote, autojunk=False)
@@ -122,6 +139,8 @@ def match_citation(block_text: str, visible_texts: list[str], quote: str) -> Cit
         if len(spans) > 1:
             return CitationMatch(False, "quote_ambiguous", level, None, None, None, None)
         start, end = spans[0]
+        if _cuts_number(block_text, start, end):
+            continue
         matched = block_text[start:end]
         # 可见性：模型看到过的片段里必须也能找到这段原文。
         if not any(_spans(fragment, matched, level) for fragment in visible_texts):

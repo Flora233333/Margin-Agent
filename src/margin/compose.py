@@ -23,7 +23,7 @@ import json
 import logging
 import re
 from collections.abc import Callable
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, localcontext
 from pathlib import Path
 from typing import Any
 
@@ -46,15 +46,12 @@ CONTEXT_CHARS = 60  # 引用原文前后各带多少字，让模型知道这个�
 TABLE_RULE = re.compile(r"\|(\s*:?-+:?\s*\|)+")  # 表格的分隔行，例如 | --- | --- |
 CITE = re.compile(r"\[(\d+)\]")
 # 提取完整数字（含非数字后的负号，如“-120万元”，同时避免把“2024-12-31”里的“-12”拆成负数）
-NUMBER = re.compile(r"(?<![\d.])[−–－-]?\d[\d,，]*(?:\.\d+)?")
-# 财报表格常见会计单位换算倍率（千元 / 万元 / 百万元 / 元 <-> 亿元，不含 10 倍以防小数点错位漏检）
-UNIT_SCALES = (
-    Decimal("1000"),
-    Decimal("10000"),
-    Decimal("100000"),
-    Decimal("1000000"),
-    Decimal("100000000"),
+NUMBER = re.compile(
+    r"(?<![\d.])([−–－-]?(?:\d{1,3}(?:[,，]\d{3})+|\d+)(?:\.\d+)?)"
+    r"\s*(亿元|百万元|万元|千元|元|[%％‰年月日])?"
 )
+# 用相对“元”的十进制位数换算，只有明确标注金额单位时才移动小数点。
+MONEY_PLACES = {"元": 0, "千元": 3, "万元": 4, "百万元": 6, "亿元": 8}
 
 
 def citations_of(steps: list[Step]) -> list[dict[str, Any]]:
@@ -157,43 +154,29 @@ def _plain(number: str) -> str:
     return number.replace(",", "").replace("，", "")
 
 
-def _to_decimal(token: str) -> Decimal | None:
-    try:
-        return Decimal(token)
-    except InvalidOperation:
-        return None
-
-
-def _grounded_numbers(sources: list[str]) -> tuple[set[str], set[Decimal]]:
-    """从客观证据（问题、引用原文、计算结果）提取已核实数字集合及其常见会计单位换算值。
-
-    不用字符串子串包含（否则原文 120.50 会放行写错的 20.50、-120 会放行 120）；
-    也不把模型在 finalize 自交的短答案放进证据源（否则模型算错交了 125 就能给自己写的 125 作证）。
-    """
-    tokens: set[str] = set()
-    values: set[Decimal] = set()
+def _grounded_numbers(sources: list[str]) -> set[tuple[Decimal, str]]:
+    """保留数值和单位的对应关系，防止同一金额随意放大、百分比给金额作证。"""
+    values = set()
     for src in sources:
-        for raw in NUMBER.findall(src):
-            plain = _plain(raw)
-            tokens.add(plain)
-            val = _to_decimal(plain)
-            if val is None:
-                continue
-            values.add(val)
-            for digits in (0, 1, 2):
-                rounded = round_half_up(val, digits)
-                if rounded != 0 or val == 0:
-                    values.add(rounded)
-            candidates = [val / s for s in UNIT_SCALES] + [val * s for s in UNIT_SCALES]
-            if abs(val) <= 10:
-                candidates.append(val * Decimal("100"))  # 小数比率转百分比（如 0.124 -> 12.4%）
-            for scaled in candidates:
-                values.add(scaled)
-                for digits in (1, 2):
-                    rounded = round_half_up(scaled, digits)
-                    if rounded != 0:
-                        values.add(rounded)
-    return tokens, values
+        for raw, unit in NUMBER.findall(src):
+            val = Decimal(_plain(raw))
+            unit = unit.replace("％", "%")
+            # 流水号可能超过 Decimal 默认的 28 位。局部留出换算及两位小数的空间。
+            with localcontext() as ctx:
+                ctx.prec = max(ctx.prec, len(raw) + 8 + 2)
+                candidates = {unit: val}
+                if unit in MONEY_PLACES:
+                    for target, places in MONEY_PLACES.items():
+                        candidates[target] = val.scaleb(MONEY_PLACES[unit] - places)
+                elif not unit and abs(val) <= 1:
+                    candidates["%"] = val * 100
+                for target, amount in candidates.items():
+                    values.add((amount, target))
+                    for digits in (0, 1, 2):
+                        rounded = round_half_up(amount, digits)
+                        if rounded != 0:
+                            values.add((rounded, target))
+    return values
 
 
 def check(text: str, question: str, final: dict[str, Any], citations: list[dict[str, Any]],
@@ -209,19 +192,20 @@ def check(text: str, question: str, final: dict[str, Any], citations: list[dict[
     # 出处只认客观材料：问题、引用原文和前后文、确定性计算结果。去掉千分位逗号再按完整数值比对
     sources = [question, *computations]
     for c in citations:
-        sources += [c["before"], c["match"], c["after"]]
-    grounded_tokens, grounded_values = _grounded_numbers(sources)
-    numbers = {_plain(n) for n in NUMBER.findall(CITE.sub("", text))}
-    unverified = sorted(
-        n
-        for n in numbers
-        if n not in grounded_tokens
-        and ((val := _to_decimal(n)) is None or val not in grounded_values)
-    )
+        # 引文可能刚好在数字后结束，紧邻的单位仍属于同一个数值。
+        sources.append(c["before"] + c["match"] + c["after"])
+    grounded = _grounded_numbers(sources)
+    unverified = set()
+    for raw, unit in NUMBER.findall(CITE.sub("", text)):
+        plain = _plain(raw)
+        value = Decimal(plain)
+        # 表格和计算结果常没有单位，只允许原数值直接核对。
+        if (value, unit.replace("％", "%")) not in grounded and (value, "") not in grounded:
+            unverified.add(plain)
     return {
         "text": text.strip(),
         "citations": sorted({int(n) for n in CITE.findall(text)}),
-        "unverified": unverified,
+        "unverified": sorted(unverified),
     }
 
 

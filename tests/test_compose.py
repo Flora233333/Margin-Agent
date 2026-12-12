@@ -4,7 +4,7 @@ from margin.compose import check, citations_of
 from margin.harness import Step
 
 CITATIONS = [{"no": 1, "doc_id": "gs_2022", "block_id": "gs_2022_b0042",
-              "match": "营业收入 | 12,046,275.40", "before": "合并利润表 ", "after": " |"}]
+              "match": "营业收入 | 12,046,275.40", "before": "合并利润表 ", "after": "万元 |"}]
 FINAL = {"name": "finalize", "submitted": ["1204.63"], "raw": ["1204.63"]}
 
 
@@ -62,3 +62,17 @@ def test_number_check_rejects_substrings_sign_flips_and_self_certified_answers()
     written = check(text, "业绩情况如何？", wrong_final, cites, [])
 
     assert written["unverified"] == ["120", "125", "20.50"]
+
+
+def test_number_check_only_converts_between_compatible_units():
+    """只按原文里的金额单位换算，不能把同单位放大、比率当金额或给无单位数字猜倍率。"""
+    source = "营收12.5亿元，利润12万元，毛利率3.5%，表内金额 | 87654 |"
+    text = "营收12500亿元，利润12亿元，毛利率3.5亿元，表内金额8.77亿元。"
+    assert check(text, source, FINAL, [], [])["unverified"] == ["12", "12500", "3.5", "8.77"]
+    correct = "营收125000万元，利润120000元，毛利率3.50％。"
+    assert check(correct, source, FINAL, [], [])["unverified"] == []
+
+
+def test_long_identifiers_do_not_break_rounding_or_hide_other_numbers():
+    source = "流水号1234567890123456789，编号123456789012345678901234567890，营收12.55万元"
+    assert check("营收12.6万元，利润88万元", source, FINAL, [], [])["unverified"] == ["88"]

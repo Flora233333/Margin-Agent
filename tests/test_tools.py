@@ -95,6 +95,16 @@ def test_cite_normalized_preserves_decimal_minus_and_percent_semantics():
     assert match_citation(rev, [rev], "毛利率为3.5，净利润").accepted is False
 
 
+def test_cite_cannot_cut_a_number_at_either_end_of_a_quote():
+    from margin.harness.citation import match_citation
+
+    text = "净利润为− 120.50万元，毛利率为3.5%，营业收入为120.50亿元"
+    for quote in ("120.50万元", "120.50 万元", "毛利率为3.5", "营业收入为120", "20.50亿元"):
+        assert not match_citation(text, [text], quote).accepted
+    assert match_citation(text, [text], "−120.50万元").accepted
+    assert match_citation(text, [text], "毛利率为3.5%").accepted
+
+
 def test_find_in_block_returns_context_around_keyword(make_registry):
     registry = make_registry()
     run(registry, "search_docs", query="甲公司 2023 营业收入")
