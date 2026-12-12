@@ -272,17 +272,6 @@ function RunView({ run, runs, openedAt, onCreated, onRunsChanged, onQuotaChanged
     }
   }, [understood, onRunsChanged])
 
-  // 后台第 2 层整次自动重试（trigger='retry'）同样扣减 1 次每小时配额：
-  // 从 0 起算（防首次提交后极快触发自动重试、GET /runs/{id} 已含 retry 导致漏刷侧栏配额）
-  const seenRetries = useRef(0)
-  const liveRetries = timeline.attempts.filter((a) => a.trigger === 'retry').length
-  useEffect(() => {
-    if (liveRetries > seenRetries.current) {
-      seenRetries.current = liveRetries
-      onQuotaChanged()
-    }
-  }, [liveRetries, onQuotaChanged])
-
   const currentModel =
     (timeline.attempts.length >= run.attempts.length
       ? timeline.attempts.at(-1)?.model

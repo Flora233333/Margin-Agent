@@ -25,7 +25,7 @@ import redis
 from celery import Celery
 from sqlalchemy import Engine
 
-from . import lease, runs
+from . import lease
 from .assembly import build_llm, build_retriever
 from .citations import CitationNumbers
 from .compose import compose
@@ -298,7 +298,6 @@ def execute(
     semaphore: ModelSemaphore | None = None,
     on_stuck_kill: Callable[[], None] | None = None,
     fallback_model: str = "",
-    hourly_limit: int = runs.DEFAULT_HOURLY_LIMIT,
 ) -> None:
     """执行一个 attempt。拆成普通函数（而不是直接写在 Celery 任务里），测试可以直接调用。
 
@@ -444,7 +443,6 @@ def execute(
                         held,
                         error,
                         retry_model=retry_model,
-                        hourly_limit=hourly_limit,
                     )
                 if retried:
                     log.warning(
@@ -474,5 +472,4 @@ def execute_attempt(attempt_id: int) -> None:
         worker_id(),
         semaphore=_semaphore(),
         fallback_model=settings.llm_fallback_model,
-        hourly_limit=settings.hourly_submission_limit,
     )

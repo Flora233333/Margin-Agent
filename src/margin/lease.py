@@ -37,11 +37,8 @@ from .harness import Step
 from .models import Attempt, Outbox, Run
 from .models import Step as StepRow
 from .runs import (
-    DEFAULT_HOURLY_LIMIT,
     _enqueue_attempt,
-    _lock_user,
     add_event,
-    has_quota_in_window,
     notify_outbox,
 )
 
@@ -351,17 +348,14 @@ def fail(
     error: str,
     *,
     retry_model: str | None = None,
-    hourly_limit: int = DEFAULT_HOURLY_LIMIT,
 ) -> bool:
-    """执行出错（网关报错、超时……），清空中间断点；满足条件且配额未满时同事务发起 1 次自动重试。
+    """执行出错（网关报错、超时……），清空中间断点；满足条件时在同一事务内免费发起 1 次自动重试。
 
-    返回 True 表示已在同一事务内新建了 trigger='retry' 的下一次执行（占用 1 次每小时配额）；
-    返回 False 表示不重试（非临时模型故障、已是自动重试、已超 20 分钟、或本小时 20 次配额已用满）。
-    全局无死锁加锁顺序：User (FOR NO KEY UPDATE) -> Attempt -> Run -> Outbox。
+    返回 True 表示已在同一事务内新建了 trigger='retry' 的下一次执行（系统自动兜底不额外扣配额）；
+    返回 False 表示不重试（非临时模型故障、已是自动重试轮、或已超 20 分钟整次上限）。
+    全局无死锁加锁顺序：Attempt -> Run -> Outbox。
     """
     with Session(engine) as session, session.begin():
-        if retry_model is not None:
-            _lock_user(session, lease.owner_id)
         attempt = session.execute(
             select(Attempt)
             .where(
@@ -381,11 +375,7 @@ def fail(
         )
         if not within_deadline:
             error = "deadline_exceeded"
-        will_retry = (
-            retry_model is not None
-            and within_deadline
-            and has_quota_in_window(session, lease.owner_id, hourly_limit, now)
-        )
+        will_retry = retry_model is not None and within_deadline
 
         attempt.status = "failed"
         attempt.error = error

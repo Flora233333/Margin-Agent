@@ -107,6 +107,49 @@ figcaption { font-size: 13px; color: var(--muted); margin-top: 4px; }
 .small { font-size: 13px; color: var(--muted); }
 .theme { position: fixed; top: 12px; right: 12px; font-size: 13px; border: 1px solid var(--border);
   background: var(--card); color: var(--fg); border-radius: 8px; padding: 4px 10px; cursor: pointer; z-index: 20; }
+
+/* 交互式链路动图舞台 */
+.anim-box { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin: 16px 0 24px; box-shadow: 0 2px 10px rgba(0,0,0,.03); }
+.anim-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.anim-tab { border: 1px solid var(--border); background: var(--code-bg); color: var(--fg); border-radius: 8px;
+  padding: 6px 12px; font-size: 13.5px; font-weight: 600; cursor: pointer; transition: all .15s; }
+.anim-tab:hover { border-color: var(--disp); }
+.anim-tab.active { background: var(--disp-bg); color: var(--disp); border-color: var(--disp); }
+.anim-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 8px 10px; background: var(--code-bg); border-radius: 8px; margin-bottom: 12px; }
+.anim-btns { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.anim-btn { border: 1px solid var(--border); background: var(--card); color: var(--fg); border-radius: 6px;
+  padding: 4px 10px; font-size: 13px; cursor: pointer; font-weight: 600; }
+.anim-btn:hover { border-color: var(--disp); color: var(--disp); }
+.anim-btn.primary { background: var(--disp); color: #fff; border-color: var(--disp); }
+.anim-dots { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.anim-dot { width: 26px; height: 26px; border-radius: 50%; border: 1px solid var(--border); background: var(--card);
+  color: var(--muted); font-size: 12px; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+.anim-dot.active { background: var(--disp); color: #fff; border-color: var(--disp); transform: scale(1.08); }
+.anim-dot.done { border-color: var(--disp); color: var(--disp); }
+.anim-stage-wrap { width: 100%; overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); }
+.anim-svg { display: block; width: 100%; min-width: 780px; height: auto; user-select: none; }
+.anim-svg .node-rect { fill: var(--card); stroke: var(--border); stroke-width: 1.5; transition: stroke .2s, stroke-width .2s, filter .2s; }
+.anim-svg .sub-rect { fill: var(--code-bg); stroke: var(--border); stroke-width: 1.2; transition: stroke .2s, fill .2s; }
+.anim-svg .node-active { stroke-width: 2.6; filter: drop-shadow(0 0 6px rgba(37,99,235,.22)); }
+.anim-svg .node-warn { stroke: var(--warn) !important; stroke-width: 2.6; fill: var(--warn-bg) !important; }
+.anim-svg .node-ok { stroke: var(--worker) !important; stroke-width: 2.4; }
+.anim-svg .node-pg { stroke: var(--pg) !important; stroke-width: 2.6; }
+.anim-svg .node-mq { stroke: var(--mq) !important; stroke-width: 2.5; }
+.anim-svg .node-disp { stroke: var(--disp) !important; stroke-width: 2.5; }
+.anim-svg .node-web { stroke: var(--web) !important; stroke-width: 2.5; }
+.anim-svg .ntitle { font-size: 13px; font-weight: 700; fill: var(--fg); }
+.anim-svg .nsub { font-size: 11.5px; font-family: "Cascadia Code", Consolas, monospace; fill: var(--muted); }
+.anim-svg .nsub.hi { fill: var(--fg); font-weight: 600; }
+.anim-svg .nsub.bad { fill: var(--warn); font-weight: 700; }
+.anim-svg .nsub.good { fill: var(--worker); font-weight: 700; }
+.anim-svg .beam-track { fill: none; stroke-width: 2.4; stroke-dasharray: 6 5; animation: beamDash .7s linear infinite; opacity: .88; }
+@keyframes beamDash { to { stroke-dashoffset: -22; } }
+.anim-svg .pill-bg { fill: var(--card); stroke-width: 1.4; rx: 6; ry: 6; }
+.anim-svg .pill-txt { font-size: 11.5px; font-weight: 700; font-family: "Cascadia Code", Consolas, "PingFang SC", sans-serif; }
+.anim-caption { margin-top: 12px; padding: 12px 15px; border-radius: 8px; background: var(--code-bg); border-left: 4px solid var(--disp); }
+.anim-caption .step-head { font-weight: 700; font-size: 15px; margin-bottom: 4px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.anim-caption .step-desc { font-size: 14px; margin: 0; line-height: 1.7; }
 </style>
 </head>
 <body>
@@ -114,19 +157,19 @@ figcaption { font-size: 13px; color: var(--muted); margin-top: 4px; }
 <main>
 
 <h1>M4 阶段报告：可靠性（断点接管、超时监督、分级重试与用户取消）</h1>
-<p class="sub">2026-12-11 完成，待作者 review。提交 <code>32ad108</code> … M4-8（8 个）。方案见 PLAN §5.2 与 §7 M4、<a href="03_架构对齐与租约方案.md">03_架构对齐与租约方案.md</a>；实现时的取舍见 D34 和第八节。
+<p class="sub">2026-12-12 作者 review 完成，D34 定稿。提交 <code>32ad108</code> … M4-11。方案见 PLAN §5.2 与 §7 M4、<a href="03_架构对齐与租约方案.md">03_架构对齐与租约方案.md</a>；实现时的取舍见 D34 和第八节。
 逐个提交的代码说明、数据流、测试地图和每个实验的完整记录在 <a href="02_代码导读/M4_可靠性.md">代码导读 M4</a>。
 实验截图保存在本地 <code>.cache/m4-experiments/</code>（不进仓库，换台电脑打开本页图片会缺）。</p>
 
 <div class="card lead">
-<b>一句话：</b>M1.6 和 M3b 解决了“消息不丢”和“多用户不挤爆网关”，M4 解决<b>执行中途出事怎么办</b>——每完成一步就把笔记压缩后的干净断点快照写进 <code>attempts.checkpoint</code>；worker 崩溃或主线程死锁（由 5 秒监督者识别停续租、冻满 60 秒 <code>os._exit(1)</code> 自杀）后，另一个 worker 从最后一步断点零重复无缝接管（最多接管 3 次，防毒任务死循环）；单轮模型卡住先原地重做 1 次，主循环仍因上游临时故障失败则在同一 PG 事务内切换到备用模型（<code>GLM</code>）自动重跑 1 次并扣 1 次每小时配额；用户随时点顶栏“停止”可在亚秒级掐断流并立即退还 Redis 模型并发名额。7 大故障注入集成测试与真容器实验 C1～C5 全部一次通过。
+<b>一句话：</b>M1.6 和 M3b 解决了“消息不丢”和“多用户不挤爆网关”，M4 解决<b>执行中途出事怎么办</b>——每完成一步就把笔记压缩后的干净断点快照写进 <code>attempts.checkpoint</code>；worker 崩溃或主线程死锁（由 5 秒监督者识别停续租、冻满 60 秒 <code>os._exit(1)</code> 自杀）后，另一个 worker 从最后一步断点零重复无缝接管（最多接管 3 次，防毒任务死循环）；单轮模型卡住先原地重做 1 次，主循环仍因上游临时故障失败则在同一 PG 事务内切换到备用模型（<code>GLM</code>）免费自动重跑 1 次（作者 review 后定稿免扣每小时配额，取舍 57）；用户随时点顶栏“停止”可在亚秒级掐断流并立即退还 Redis 模型并发名额。7 大故障注入集成测试与真容器实验 C1～C5 全部一次通过。
 </div>
 
 <div class="stats">
-  <div class="stat"><b>8</b><span>个提交（断点 1 + 接管 1 + 监督/断流 1 + 自动重试 1 + 取消 1 + 7 故障总检 + 实验 + 收尾）</span></div>
+  <div class="stat"><b>11</b><span>个提交（M4-1～M4-8 + M4-9 强退补强 + M4-10 证据与精度修复 + M4-11 免扣配额定稿）</span></div>
   <div class="stat"><b>5 / 5</b><span>个真容器 + 真实网关演练一次通过（C1～C5，无业务代码修复提交）</span></div>
   <div class="stat"><b>7 / 7</b><span>类架构级故障注入场景全绿（对齐 <code>review/03 §6</code>）</span></div>
-  <div class="stat"><b>+42</b><span>个新增自动化测试（后端单元 +11、集成 +27、前端 +4，全仓共 <b>300</b> 个）</span></div>
+  <div class="stat"><b>+45</b><span>个新增自动化测试（后端单元 +15、集成 +26、前端 +4，全仓共 <b>303</b> 个）</span></div>
   <div class="stat"><b>1 + 8</b><span>轮 Codex 6.2-Sol XHigh 只读审查（开工方案 + M4-1～M4-8 逐阶段）</span></div>
   <div class="stat"><b>11</b><span>条执行中的取舍等你确认（54～64）</span></div>
 </div>
@@ -134,7 +177,7 @@ figcaption { font-size: 13px; color: var(--muted); margin-top: 4px; }
 <div class="card toc">
   <div><a href="#why">一、为什么做</a></div>
   <div><a href="#what">二、改了什么（按提交）</a></div>
-  <div><a href="#flow">三、四条可靠性主干怎么走</a></div>
+  <div><a href="#anim"><b>★ 三、交互式链路动图与四条主干</b></a></div>
   <div><a href="#ui">四、前端多了什么</a></div>
   <div><a href="#exp">五、真容器故障演练 C1～C5</a></div>
   <div><a href="#codex">六、分阶段 Codex 审查汇报</a></div>
@@ -215,13 +258,144 @@ figcaption { font-size: 13px; color: var(--muted); margin-top: 4px; }
   在全套 8 容器 + 真实学校网关（<code>DeepSeek</code> 主用 + <code>GLM</code> 备用）+ 真浏览器上保持生产原始 90s 租约与 60s 自杀宽限跑完 C1～C5，全部一次通过，无业务代码修复提交。</div>
 </div>
 <div class="card commit">
-  <div class="id">M4-8</div>
+  <div class="id">dbb3e6b<br>M4-8</div>
   <div><b>收尾文档与交互式阶段报告</b><br>
   导读总览、STATUS“M4 记录”与取舍 54～64、PLAN §7 打勾、DECISIONS D34、README、监督总表、运行链路与本报告。</div>
 </div>
+<div class="card commit">
+  <div class="id">0e09631<br>M4-9</div>
+  <div><b>补齐等待后台理解题目时的取消快退与无阶段名强退兜底</b> <span class="tag t-worker">Worker</span> <span class="tag t-pg">Lease</span><br>
+  主线程用 <code>_wait_understood</code> 可中断等待后台理解结果（取消/失权立即跳出不进撰写）；<code>LeaseKeeper</code> 触发停止后不再依赖处于命名 <code>phase</code>，停留满 60s 未退出即执行 <code>os._exit(1)</code> 回收槽位。</div>
+</div>
 
 <!-- ============================================================ -->
-<h2 id="flow">三、四条可靠性主干怎么走</h2>
+<h2 id="flow">三、四条可靠性主干怎么走（交互式动图演示）</h2>
+
+<div class="anim-box" id="anim">
+  <div class="anim-tabs" id="anim-tabs">
+    <button type="button" class="anim-tab active" data-sc="retry">① 三级容错 &amp; lease.fail 切备用模型 (GLM)</button>
+    <button type="button" class="anim-tab" data-sc="cancel">② 用户点“停止”取消 &amp; 0.5s 断流退牌</button>
+    <button type="button" class="anim-tab" data-sc="takeover">③ 断点覆盖、监督自杀 &amp; Outbox 四态接管</button>
+    <button type="button" class="anim-tab" data-sc="understand">④ 为什么标题先请求，主线思维链却先出来？</button>
+  </div>
+  <div class="anim-bar">
+    <div class="anim-btns">
+      <button type="button" class="anim-btn primary" id="anim-play">⏸ 暂停自动播放</button>
+      <button type="button" class="anim-btn" id="anim-prev">◀ 上一步</button>
+      <button type="button" class="anim-btn" id="anim-next">下一步 ▶</button>
+      <button type="button" class="anim-btn" id="anim-reset">↺ 重头播放</button>
+    </div>
+    <div class="anim-dots" id="anim-dots"></div>
+  </div>
+  <div class="anim-stage-wrap">
+    <svg class="anim-svg" id="anim-svg" viewBox="0 0 980 422" aria-label="M4 交互式消息流转动图">
+      <defs>
+        <marker id="arr-disp" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="var(--disp)"/></marker>
+        <marker id="arr-worker" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="var(--worker)"/></marker>
+        <marker id="arr-pg" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="var(--pg)"/></marker>
+        <marker id="arr-mq" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="var(--mq)"/></marker>
+        <marker id="arr-web" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="var(--web)"/></marker>
+        <marker id="arr-warn" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="var(--warn)"/></marker>
+        <clipPath id="clip-mq"><rect x="794" y="18" width="166" height="124" rx="8"/></clipPath>
+        <clipPath id="clip-wmain"><rect x="278" y="282" width="134" height="104" rx="6"/></clipPath>
+        <clipPath id="clip-wkeep"><rect x="423" y="282" width="134" height="104" rx="6"/></clipPath>
+        <clipPath id="clip-wund"><rect x="568" y="282" width="134" height="104" rx="6"/></clipPath>
+      </defs>
+
+      <!-- 上排 4 个节点 -->
+      <g id="node-browser">
+        <rect class="node-rect" id="rect-browser" x="16" y="16" width="208" height="128" rx="10"/>
+        <text class="ntitle" x="28" y="39">🌐 浏览器前端 (RunPage)</text>
+        <text class="nsub" id="st-browser-1" x="28" y="64">标题: 待生成…</text>
+        <text class="nsub" id="st-browser-2" x="28" y="87">过程区: 等待事件流</text>
+        <text class="nsub" id="st-browser-3" x="28" y="110">侧栏配额: 1 / 20 次</text>
+      </g>
+
+      <g id="node-api">
+        <rect class="node-rect" id="rect-api" x="262" y="16" width="186" height="128" rx="10"/>
+        <text class="ntitle" x="274" y="39">⚡ FastAPI 接口层</text>
+        <text class="nsub" id="st-api-1" x="274" y="64">SSE: GET /runs/{id}/events</text>
+        <text class="nsub" id="st-api-2" x="274" y="87">快照: REPEATABLE READ</text>
+        <text class="nsub" id="st-api-3" x="274" y="110">控制: POST /cancel · /auth/me</text>
+      </g>
+
+      <g id="node-pg">
+        <rect class="node-rect" id="rect-pg" x="486" y="12" width="268" height="136" rx="10"/>
+        <text class="ntitle" x="498" y="36">🐘 PostgreSQL（唯一事实源）</text>
+        <text class="nsub" id="st-pg-1" x="498" y="61">attempts: #1 running (ep=1)</text>
+        <text class="nsub" id="st-pg-2" x="498" y="84">checkpoint: NULL</text>
+        <text class="nsub" id="st-pg-3" x="498" y="107">outbox: claimed | steps: 0 行</text>
+        <text class="nsub" id="st-pg-4" x="498" y="130">锁序: User → Attempt → Run → Outbox</text>
+      </g>
+
+      <g id="node-mq" clip-path="url(#clip-mq)">
+        <rect class="node-rect" id="rect-mq" x="792" y="16" width="172" height="128" rx="10"/>
+        <text class="ntitle" x="804" y="39">📬 Dispatcher + MQ</text>
+        <text class="nsub" id="st-mq-1" x="804" y="64">巡检: 每 10s 查过期租约</text>
+        <text class="nsub" id="st-mq-2" x="804" y="87">派单: 逐条小事务确认</text>
+        <text class="nsub" id="st-mq-3" x="804" y="110">空位: 剔除过期死租约</text>
+      </g>
+
+      <!-- 下排 3 个节点（中间 Worker 展开内部 3 条线程） -->
+      <g id="node-redis">
+        <rect class="node-rect" id="rect-redis" x="16" y="250" width="214" height="146" rx="10"/>
+        <text class="ntitle" x="28" y="274">🔴 Redis（信号量 + 实时流）</text>
+        <text class="nsub" id="st-redis-1" x="28" y="300">model_slots: 0 / 5 (TTL 210s)</text>
+        <text class="nsub" id="st-redis-2" x="28" y="324">run:{id}:live 思考片段 (retry)</text>
+        <text class="nsub" id="st-redis-3" x="28" y="348">attempt:{id}:stop (300s 短期键)</text>
+        <text class="nsub" id="st-redis-4" x="28" y="372">run:{id}:stop 取消加速频道</text>
+      </g>
+
+      <g id="node-worker">
+        <rect class="node-rect" id="rect-worker" x="264" y="244" width="452" height="156" rx="10"/>
+        <text class="ntitle" id="st-worker-title" x="276" y="267">⚙️ Worker 子进程（Celery prefork）</text>
+
+        <rect class="sub-rect" id="rect-wmain" x="276" y="280" width="138" height="108" rx="8"/>
+        <g clip-path="url(#clip-wmain)">
+          <text class="ntitle" style="font-size:12px" x="284" y="299">① 主线程 (Harness)</text>
+          <text class="nsub" id="st-wmain-1" x="284" y="322">run_episode 循环</text>
+          <text class="nsub" id="st-wmain-2" x="284" y="344">底层: selectors(0.5s)</text>
+          <text class="nsub" id="st-wmain-3" x="284" y="366">本线程轮询标志自断</text>
+        </g>
+
+        <rect class="sub-rect" id="rect-wkeep" x="421" y="280" width="138" height="108" rx="8"/>
+        <g clip-path="url(#clip-wkeep)">
+          <text class="ntitle" style="font-size:12px" x="429" y="299">② 监督者 LeaseKeeper</text>
+          <text class="nsub" id="st-wkeep-1" x="429" y="322">5s查预算 · 15s续租</text>
+          <text class="nsub" id="st-wkeep-2" x="429" y="344">_watch_stop 订取消</text>
+          <text class="nsub" id="st-wkeep-3" x="429" y="366">stop_reason = None</text>
+        </g>
+
+        <rect class="sub-rect" id="rect-wund" x="566" y="280" width="138" height="108" rx="8"/>
+        <g clip-path="url(#clip-wund)">
+          <text class="ntitle" style="font-size:12px" x="574" y="299">③ 标题线 _understand</text>
+          <text class="nsub" id="st-wund-1" x="574" y="322">ThreadPool 子线程</text>
+          <text class="nsub" id="st-wund-2" x="574" y="344">非流式 complete()</text>
+          <text class="nsub" id="st-wund-3" x="574" y="366">憋完思考+JSON落库</text>
+        </g>
+      </g>
+
+      <g id="node-gateway">
+        <rect class="node-rect" id="rect-gateway" x="750" y="250" width="214" height="146" rx="10"/>
+        <text class="ntitle" x="762" y="274">🧠 模型网关 (HTTPS)</text>
+        <text class="nsub" id="st-gw-1" x="762" y="300">主用: DeepSeek</text>
+        <text class="nsub" id="st-gw-2" x="762" y="324">备用: GLM (自动切换)</text>
+        <text class="nsub" id="st-gw-3" x="762" y="348">流式 SSE: 逐字推思考</text>
+        <text class="nsub" id="st-gw-4" x="762" y="372">非流式: 等整包 JSON</text>
+      </g>
+
+      <!-- 动态连线、飞行光球与悬浮标签层 -->
+      <g id="anim-beams"></g>
+    </svg>
+  </div>
+  <div class="anim-caption">
+    <div class="step-head">
+      <span class="tag t-disp" id="anim-badge">步骤 1 / 6</span>
+      <span id="anim-step-title">加载中…</span>
+    </div>
+    <p class="step-desc" id="anim-step-desc"></p>
+  </div>
+</div>
 
 <h3>1. 断点接管、Outbox 四态、规则 3a 与 3 次封顶（<code>worker_lost</code>）</h3>
 
@@ -291,7 +465,7 @@ GovernedChatModel 先在 Redis 等模型并发名额（最长 600s，不计阶�
 <tr><td><b>工具级</b>（M4-3）</td><td>向量检索（Embedding + pgvector）超 30s 或临时 <code>408/429/500/502/503/504</code></td><td><code>embed_query</code> 带截止 + 借连接后将剩余预算设入事务内 <code>SET LOCAL statement_timeout</code> 抛 <code>RetrievalTimeout</code> → 转 <code>tool_timeout</code></td><td>模型收到工具超时提示换词再查，用户无感、不扣配额</td></tr>
 <tr><td><b>第 1 层</b>（M3b）</td><td>未进 <code>200</code> 正文流前的 <code>429 / 502 / 503</code> 或建连失败</td><td>先退还 Redis 名额，按 <code>Retry-After</code> 或 <code>1/2/4s+抖动</code> 重试最多 3 次</td><td>用户无感、不扣配额</td></tr>
 <tr><td><b>单轮重做</b>（M4-1）</td><td>单轮流式卡满 <code>60s</code> 读超时、<code>180s</code> 总截止或流缺 <code>[DONE]</code></td><td>发空片段 <code>retry=1</code> 清空前端半截旧思考，在同轮起点用干净上下文原地重做 <b>1 次</b></td><td>旧半截思考被干净替换，不重复拼接、不扣配额</td></tr>
-<tr><td><b>第 2 层</b>（M4-4）</td><td>首次提交或手动重新生成的主循环经上述重试后仍因上游临时错误失败</td><td><code>lease.fail</code> 同事务锁 <code>User</code> 行核实配额余量，写 <code>attempt_failed(will_retry=true)</code> 并新建 <code>trigger="retry"</code> 切换到备用模型（如 <code>GLM</code>）重跑 <b>1 次</b></td><td>同条 SSE 流不断线展开 <code>第 2 次执行（自动重试 · GLM）</code>；<b>扣 1 次每小时配额</b>（已满 <code>20/20</code> 则不越界重试）</td></tr>
+<tr><td><b>第 2 层</b>（M4-4 / M4-11）</td><td>首次提交或手动重新生成的主循环经上述重试后仍因上游临时错误失败</td><td><code>lease.fail</code> 同事务写 <code>attempt_failed(will_retry=true)</code> 并新建 <code>trigger="retry"</code> 切换到备用模型（如 <code>GLM</code>）重跑 <b>1 次</b></td><td>同条 SSE 流不断线展开 <code>第 2 次执行（自动重试 · GLM）</code>；<b>系统兜底免扣每小时配额</b>（<code>Attempt.trigger != 'retry'</code>，首次提交那 1 次照常计入不退）</td></tr>
 </table>
 </div>
 
@@ -573,13 +747,13 @@ t = +374.32s  宿主机轮询观测到终态（PG 于到期 47.5ms 后的 12:15:
 </div>
 
 <div class="tcard">
-<div class="check"><input type="checkbox" id="t57"><label for="t57"><b>57. 第 2 层整次自动重试（<code>trigger="retry"</code>）同事务切备用模型并扣减 1 次每小时配额（满 <code>20/20</code> 不越界重试）</b> <span class="tag t-pg">PG</span> <span class="tag t-web">前端</span></label></div>
+<div class="check"><input type="checkbox" id="t57"><label for="t57"><b>57. 第 2 层整次自动重试（<code>trigger="retry"</code>）同事务切备用模型且免扣用户每小时配额（首次提交那 1 次照常计入不退）</b> <span class="tag t-pg">PG</span> <span class="tag t-web">前端</span></label></div>
 <dl class="kv">
-  <dt>这是什么</dt><dd>按你开工前拍板落地：主循环遇上游临时故障触发整次自动重跑时，切换到 <code>MARGIN_LLM_FALLBACK_MODEL</code>（本地配 <code>GLM</code>）并计入 <code>20/小时</code> 配额。</dd>
-  <dt>我选了</dt><dd>在 <code>lease.fail</code> 同一 PG 事务内先锁 <code>User</code> 行检查 <code>has_quota_in_window</code>：未满 20 次则原子标旧 <code>Attempt</code> 失败（<code>will_retry=true</code>）并新建 <code>Attempt(trigger='retry', model=备用模型)</code>，自然计 1 次配额，前端收到 <code>retry</code> 实时刷新侧栏配额；已满 <code>20/20</code> 则 <code>will_retry=false</code> 直接落定失败。</dd>
-  <dt>另一种</dt><dd>系统自动重试免扣用户配额。</dd>
-  <dt>代价</dt><dd>上游网关抖动时用户会多消耗 1 次本小时额度（但换来了备用模型自动兜底跑完，且严格守住 20 次总账不超发）。</dd>
-  <dt>我的建议</dt><dd><b>同意（按你拍板执行，实验 C4 两组均已实测验证）。</b></dd>
+  <dt>这是什么</dt><dd>主循环遇上游网关临时故障触发整次自动重跑时，切换到 <code>MARGIN_LLM_FALLBACK_MODEL</code>（本地配 <code>GLM</code>）要不要额外扣用户 <code>20/小时</code> 的额度。</dd>
+  <dt>最终定稿</dt><dd>初版按开工前约定扣 1 次配额（实验 C4 已验证）；<b>作者 2026-12-12 review 后拍板改为免扣（M4-11）</b>：配额查询过滤 <code>Attempt.trigger != 'retry'</code>，让平台自动切备用模型兜底全程免费（哪怕刚交完第 20 题满额时遇 <code>502</code> 也能免费兜底 1 次），而首次交题扣的那 1 次在彻底失败时不退回（防网关宕机时退回 <code>0/20</code> 导致防刷限流失效）。</dd>
+  <dt>另一种</dt><dd>自动重试也额外扣 1 次用户每小时配额。</dd>
+  <dt>代价</dt><dd>上游主模型故障期单次提交最多消耗 2 轮模型算力（受每题最多自动重试 1 次严格封顶）。</dd>
+  <dt>结论</dt><dd><b>已按作者 review 决定改为免扣并定稿（D34）。</b></dd>
 </dl>
 </div>
 
@@ -719,6 +893,669 @@ t = +374.32s  宿主机轮询观测到终态（PG 于到期 47.5ms 后的 12:15:
     root.dataset.theme = dark ? 'light' : 'dark';
     try { localStorage.setItem('m4-report-theme', root.dataset.theme); } catch (e) {}
   });
+})();
+
+// 交互式链路动图演示（4 大场景：三级重试切备用模型 / 用户取消断流退牌 / 断点覆盖与监督自杀接管 / 标题子线程 vs 主线流式）
+(function flowAnimator() {
+  const NS = 'http://www.w3.org/2000/svg';
+  const COLORS = {
+    disp: 'var(--disp)',
+    worker: 'var(--worker)',
+    pg: 'var(--pg)',
+    mq: 'var(--mq)',
+    web: 'var(--web)',
+    warn: 'var(--warn)'
+  };
+  const ANCHORS = {
+    browser: { r: [224, 80], b: [120, 144] },
+    api:     { l: [262, 80], r: [448, 80], b: [355, 144], bl: [315, 144] },
+    pg:      { l: [486, 80], r: [754, 80], bl: [555, 148], b: [620, 148], br: [690, 148] },
+    mq:      { l: [792, 80], b: [878, 144], bl: [825, 144] },
+    redis:   { t: [123, 250], tr: [195, 250], r: [230, 326] },
+    wmain:   { t: [345, 280], l: [276, 334], r: [414, 334] },
+    wkeep:   { t: [490, 280], l: [421, 334], r: [559, 334] },
+    wund:    { t: [635, 280], l: [566, 334], r: [704, 334] },
+    worker:  { t: [490, 244], r: [716, 315], l: [264, 326] },
+    gateway: { t: [857, 250], l: [750, 312], ll: [750, 356] }
+  };
+
+  function pickRoute(from, to) {
+    const key = from + '->' + to;
+    const map = {
+      'browser->api':   [[224, 72], [243, 60], [262, 72]],
+      'api->browser':   [[262, 92], [243, 104], [224, 92]],
+      'api->pg':        [[448, 72], [467, 60], [486, 72]],
+      'pg->api':        [[486, 92], [467, 104], [448, 92]],
+      'pg->mq':         [[754, 72], [773, 60], [792, 72]],
+      'mq->pg':         [[792, 92], [773, 104], [754, 92]],
+      'api->redis':     [[315, 144], [210, 198], [145, 250]],
+      'redis->api':     [[145, 250], [230, 192], [335, 144]],
+      'redis->browser': [[120, 250], [92, 196], [110, 144]],
+      'wmain->redis':   [[276, 334], [253, 334], [230, 334]],
+      'redis->wmain':   [[230, 316], [253, 316], [276, 316]],
+      'redis->wkeep':   [[205, 250], [345, 195], [475, 280]],
+      'wkeep->pg':      [[490, 280], [520, 200], [585, 148]],
+      'pg->wkeep':      [[605, 148], [555, 208], [505, 280]],
+      'wkeep->wmain':   [[421, 334], [417, 315], [414, 334]],
+      'wmain->pg':      [[345, 280], [445, 192], [555, 148]],
+      'pg->wmain':      [[555, 148], [435, 205], [345, 280]],
+      'wund->pg':       [[635, 280], [645, 210], [655, 148]],
+      'mq->wmain':      [[835, 144], [610, 202], [360, 280]],
+      'wmain->gateway': [[375, 280], [565, 202], [750, 304]],
+      'gateway->wmain': [[750, 322], [565, 222], [360, 280]],
+      'wund->gateway':  [[704, 326], [727, 316], [750, 326]],
+      'gateway->wund':  [[750, 352], [727, 362], [704, 352]],
+      'wund->wmain':    [[566, 358], [490, 398], [414, 358]]
+    };
+    if (map[key]) return map[key];
+    const a = (ANCHORS[from] && (ANCHORS[from].t || ANCHORS[from].r)) || [300, 200];
+    const b = (ANCHORS[to] && (ANCHORS[to].b || ANCHORS[to].l)) || [600, 200];
+    return [a, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2 - 24], b];
+  }
+
+  const SCENARIOS = {
+    retry: {
+      steps: [
+        {
+          title: '第 1 层（响应头前退避）：未进 200 正文流前遇 429 / 502 / 503',
+          desc: '所有经 GovernedChatModel 的调用（主线、理解标题、写回答）在网关还没返回 HTTP 200 开始推流之前，若遇 429/502/503 或建连失败：一个字都没生成，立刻 ZREM 退还 Redis 并发牌，按 Retry-After 或 1s/2s/4s 退避重试最多 3 次（用户无感、不扣配额）。',
+          hl: { wmain: 'node-ok', gateway: 'node-warn', redis: 'node-mq' },
+          texts: {
+            'browser-1': ['标题: 招商银行 2025 营收', ''],
+            'browser-2': ['过程区: 准备第 1 轮推理…', ''],
+            'browser-3': ['侧栏配额: 1 / 20 次', 'hi'],
+            'pg-1': ['attempts: #1 running (DeepSeek)', 'hi'],
+            'pg-2': ['checkpoint: 已存 step 0 快照', ''],
+            'pg-3': ['outbox: claimed | steps: 1 行', ''],
+            'redis-1': ['model_slots:DeepSeek 借出→即退', 'hi'],
+            'wmain-1': ['请求网关遇 502 (未进200流)', 'bad'],
+            'wmain-2': ['先退 Redis 牌 → 退避重试3次', 'hi'],
+            'wmain-3': ['第 1 层不扣配额', 'good'],
+            'gw-1': ['DeepSeek: 返回 HTTP 502!', 'bad'],
+            'gw-2': ['备用 GLM: 待命', '']
+          },
+          beams: [
+            { from: 'wmain', to: 'gateway', color: 'warn', label: '① 请求网关 → 502 (未进200流)', ly: -52 },
+            { from: 'wmain', to: 'redis', color: 'mq', label: '② ZREM 退牌后退避 1/2/4s', lx: -20, ly: 62 }
+          ]
+        },
+        {
+          title: '单轮原地重做（M4-1）：已进 200 流吐字中途卡满 60s 读超时 / 缺 [DONE]',
+          desc: '若已跨过 200 响应头吐了一半思考（如“我先算增速…”），随后网关静默卡满 60s 读超时或断流缺 [DONE]：退回旧牌后，先发一条 retry=1 空片段通知前端扔掉半截旧思考，在同轮干净起点原地重做 1 次（同样不扣配额）。',
+          hl: { wmain: 'node-ok', redis: 'node-mq', browser: 'node-web', gateway: 'node-warn' },
+          texts: {
+            'browser-2': ['收到 retry=1 → 清空旧半截思考!', 'good'],
+            'redis-2': ['PUBLISH live (turn=1, retry=1)', 'hi'],
+            'wmain-1': ['流中途 60s 超时 / 残流', 'bad'],
+            'wmain-2': ['同轮干净上下文重做 1 次', 'good'],
+            'wmain-3': ['retry: 0 → 1 切换前端缓冲', 'hi'],
+            'gw-1': ['DeepSeek: 吐半截后静默超时', 'bad']
+          },
+          beams: [
+            { from: 'gateway', to: 'wmain', color: 'warn', label: '① 60s 读超时 / 缺 [DONE]', lx: 45, ly: -52 },
+            { from: 'wmain', to: 'redis', color: 'mq', label: '② 发 retry=1 空片段', lx: -15, ly: 62 },
+            { from: 'redis', to: 'browser', color: 'web', label: '③ 前端换缓冲不拼残句', lx: 18, ly: 0 }
+          ]
+        },
+        {
+          title: '主循环仍失败 → worker 捕获异常，调 lease.fail(retry_model="GLM")',
+          desc: '如果 DeepSeek 渠道彻底挂了（走满第 1 层重试仍 502，或单轮重做 1 次后第 2 次仍超时），run_episode 抛出异常进入 worker.execute 的 except：核对当前是首次 submit/regenerate 且属上游临时故障（is_retryable_for_attempt），把备用模型 retry_model="GLM" 传给 lease.fail()。',
+          hl: { wmain: 'node-warn', pg: 'node-pg' },
+          texts: {
+            'wmain-1': ['主循环抛 502 / 超时', 'bad'],
+            'wmain-2': ['核验: 首次交题 & 临时错', 'hi'],
+            'wmain-3': ['调 lease.fail(切 GLM)', 'hi'],
+            'pg-1': ['准备执行 lease.fail 同事务切换', 'hi']
+          },
+          beams: [
+            { from: 'wmain', to: 'pg', color: 'pg', label: 'lease.fail(error, retry_model="GLM")', ly: -6 }
+          ]
+        },
+        {
+          title: 'lease.fail 同一个 PG 事务：结旧账 + 免费开 GLM 新单（自动重试免扣配额）',
+          desc: 'lease.fail 在同一个数据库事务内按 Attempt → Run → Outbox 加锁：① 将 Attempt#1 标 failed、checkpoint=NULL、Outbox#1=cancelled，写 attempt_failed(will_retry=true)；② 紧接着新建 Attempt#2(trigger="retry", model="GLM") + Outbox#2(pending)，写 attempt_queued(GLM)，一次性 COMMIT！（配额统计过滤 trigger != "retry"，系统兜底免扣用户配额，保持 1/20 不变。）',
+          hl: { pg: 'node-pg' },
+          texts: {
+            'pg-1': ['#1 failed + 新建 #2 pending (GLM)', 'good'],
+            'pg-2': ['checkpoint: 清空为 NULL', 'hi'],
+            'pg-3': ['Outbox#1=cancelled | #2=pending', 'hi'],
+            'pg-4': ['trigger="retry" 免扣配额 COMMIT!', 'good']
+          },
+          beams: []
+        },
+        {
+          title: '前端同条 SSE 不断流展开「自动重试 · GLM」+ 唤醒 Dispatcher',
+          desc: '因为旧失败和新排队在同一事务提交，API 的 SSE 流一口气推给浏览器两条事件：前端看到 will_retry=true 绝不关流，旧卡片提示“已自动发起重试。”，下方无刷新展开「第 2 次执行（自动重试 · GLM）」，侧栏配额保持 1 / 20 不多扣；PG NOTIFY 同时叫醒 Dispatcher。',
+          hl: { pg: 'node-pg', api: 'node-disp', browser: 'node-web', mq: 'node-mq' },
+          texts: {
+            'browser-2': ['展开: 第2次执行 (自动重试·GLM)', 'good'],
+            'browser-3': ['自动重试免扣 → 保持 1 / 20 次', 'good'],
+            'api-1': ['SSE 连推 failed + queued 不断流', 'hi'],
+            'mq-2': ['收到 NOTIFY 派发 #2', 'hi']
+          },
+          beams: [
+            { from: 'pg', to: 'api', color: 'pg', label: '② will_retry=true + queued(GLM)', lx: 10, ly: 70 },
+            { from: 'api', to: 'browser', color: 'web', label: '③ 同条 SSE 不断流 (免扣保持1/20)', lx: -45, ly: 70 },
+            { from: 'pg', to: 'mq', color: 'mq', label: '① NOTIFY outbox', lx: 15, ly: 98 }
+          ]
+        },
+        {
+          title: 'Dispatcher 派发 Attempt #2 → Worker 全程改调备用模型 GLM 跑完交卷',
+          desc: 'Dispatcher 将 Outbox#2 投递至 RabbitMQ（pending → sent），Worker 认领（sent → claimed），看到 held.model == "GLM"，改向 model_slots:GLM 借牌调用学校网关 GLM 完整跑通并 lease.finish(completed)。',
+          hl: { mq: 'node-mq', wmain: 'node-ok', gateway: 'node-ok', browser: 'node-ok' },
+          texts: {
+            'pg-1': ['attempts: #2 completed (GLM)', 'good'],
+            'pg-3': ['Outbox#2: sent → claimed → cancelled', 'good'],
+            'redis-1': ['model_slots:GLM 独立信号量池', 'good'],
+            'wmain-1': ['claim #2 → 切用 GLM', 'good'],
+            'wmain-2': ['跑完步骤 + compose', 'good'],
+            'gw-1': ['DeepSeek: 已跳过', ''],
+            'gw-2': ['备用 GLM: 200 OK 正常输出回答!', 'good'],
+            'browser-2': ['渲染完整带引用回答 (GLM)', 'good']
+          },
+          beams: [
+            { from: 'mq', to: 'wmain', color: 'mq', label: '① 投递并认领 Attempt #2', lx: 40, ly: -32 },
+            { from: 'wmain', to: 'gateway', color: 'worker', label: '② 改调备用模型 GLM 跑通', lx: 20, ly: -40 }
+          ]
+        }
+      ]
+    },
+
+    cancel: {
+      steps: [
+        {
+          title: '取消前现场：Worker 握着 Redis 模型并发牌，网关静默思考中',
+          desc: 'Worker 主线程刚借走 1 张 DeepSeek 并发令牌（剩余寿命 209s），发出流式请求后网关正静默思考尚未吐字。此时主线程底层并没有死等 60s，而是停在 _recv_interruptible 的 selectors.select(0.5s) 时间片上，每 0.5s 醒来瞄一眼停止标志。',
+          hl: { wmain: 'node-ok', redis: 'node-mq', gateway: 'node-web' },
+          texts: {
+            'browser-1': ['标题: 宁德时代 2025 业绩', ''],
+            'browser-2': ['过程区: 思考中… [顶栏显示“停止”]', 'hi'],
+            'browser-3': ['侧栏配额: 2 / 20 次 (已扣)', ''],
+            'pg-1': ['attempts: #1 running (epoch=1)', 'hi'],
+            'pg-2': ['checkpoint: step 0 快照', ''],
+            'pg-3': ['outbox: claimed | status=running', ''],
+            'redis-1': ['model_slots:DeepSeek = 1/5 (209s)', 'hi'],
+            'redis-3': ['attempt:1:stop = (未设置)', ''],
+            'wmain-1': ['持牌等待网关首包/流式块', 'hi'],
+            'wmain-2': ['底层: selector.select(0.5s)', 'good'],
+            'wkeep-2': ['_watch_stop 已订阅 run:42:stop', 'hi'],
+            'wkeep-3': ['stop_reason = None', '']
+          },
+          beams: [
+            { from: 'wmain', to: 'gateway', color: 'web', label: 'HTTPS 流保持中 (网关静默思考)', ly: -46 }
+          ]
+        },
+        {
+          title: '用户点顶栏“停止” → API runs.cancel_run 在 PG 落锤（epoch + 1）',
+          desc: '浏览器发 POST /runs/42/cancel {"attempt_no": 1}。runs.cancel_run 按 Attempt → Run → Outbox 加锁（若遇并发自动重试会循环重锁一并取消，但绝不误杀另一标签页新开的手动 regenerate）：把 Attempt 和 Run 置为 cancelled、lease_epoch 从 1 升到 2、checkpoint 清为 NULL、Outbox 置为 cancelled，写入 attempt_cancelled 事件（已扣配额不退还）。',
+          hl: { browser: 'node-web', api: 'node-disp', pg: 'node-pg' },
+          texts: {
+            'browser-2': ['点击“停止” → POST /cancel', 'hi'],
+            'api-3': ['runs.cancel_run(attempt_no=1)', 'hi'],
+            'pg-1': ['attempts: #1 cancelled (epoch=2!)', 'bad'],
+            'pg-2': ['checkpoint: 清空为 NULL', 'hi'],
+            'pg-3': ['outbox: cancelled | 写取消事件', 'hi']
+          },
+          beams: [
+            { from: 'browser', to: 'api', color: 'web', label: '① POST /runs/42/cancel {attempt_no:1}', lx: -55, ly: 100 },
+            { from: 'api', to: 'pg', color: 'pg', label: '② 置 cancelled · epoch 1→2 · Outbox=cancelled', lx: 85, ly: 100 }
+          ]
+        },
+        {
+          title: '双路并发通知：① SSE 推前端收起关流；② API 向 Redis 写短期键 + 发广播',
+          desc: 'PG 事务提交后立刻分两路：① SSE 收到 attempt_cancelled 推给浏览器，页面收拢为“思考与检索 · 1 步 · 已取消”并关闭 SSE；② API 调 live.publish_stop，先写 SET attempt:1:stop "1" EX 300（补齐刚 claim 还没 subscribe 的几毫秒窗口），再 PUBLISH run:42:stop 广播。',
+          hl: { api: 'node-disp', browser: 'node-ok', redis: 'node-mq' },
+          texts: {
+            'browser-2': ['收起: 已取消 (“已停止这次执行”)', 'good'],
+            'browser-3': ['配额保持 2 / 20 (不退配额)', ''],
+            'api-1': ['推 attempt_cancelled 后关闭 SSE', 'good'],
+            'redis-3': ['SET attempt:1:stop EX 300', 'hi'],
+            'redis-4': ['PUBLISH run:42:stop "1"', 'hi']
+          },
+          beams: [
+            { from: 'api', to: 'browser', color: 'web', label: '① SSE: attempt_cancelled 收起关流', lx: -55, ly: 72 },
+            { from: 'api', to: 'redis', color: 'mq', label: '② SETEX 300s 短期键 + PUBLISH stop', lx: 85, ly: 6 }
+          ]
+        },
+        {
+          title: '监督者收广播 → 仍向 PG renew() 核实唯一事实源 → 置内存标志位',
+          desc: 'Worker 的 _watch_stop 子线程毫秒级收到 Redis 广播，拍醒 LeaseKeeper 监督线程去 PG 调一次 lease.renew() 核实。PG 见 status=cancelled 且 epoch 已变成 2，返回 False！监督者无权跨线程硬掐主线程，只把内存标志置为 stop_reason="lease_lost"（并置 stop_waiting 叫停排队线程）。',
+          hl: { redis: 'node-mq', wkeep: 'node-warn', pg: 'node-pg' },
+          texts: {
+            'wkeep-1': ['被唤醒 → 调 PG renew() 返回 False!', 'bad'],
+            'wkeep-2': ['绝不跨线程硬关主线程 SSLSocket', 'hi'],
+            'wkeep-3': ['置标志 stop_reason="lease_lost"!', 'bad']
+          },
+          beams: [
+            { from: 'redis', to: 'wkeep', color: 'mq', label: '① 毫秒级拍醒 _watch_stop', lx: -35, ly: -20 },
+            { from: 'wkeep', to: 'pg', color: 'pg', label: '② renew() 核实 → 返回 False', lx: 55, ly: -12 }
+          ]
+        },
+        {
+          title: '主线程 0.5s 读片自己醒来 → 本线程安全断流 + 当场 ZREM 退还 Redis 名额',
+          desc: '主线程底层的 selector.select(0.5s) 最多半秒醒来，调 _check_abort() → keeper.check_stop() 看到标志位，在主线程自己抛出 LeaseLost，干净退出 with http.stream 关闭 TLS 连接，外层 GovernedChatModel 的 finally 当场执行 ZREM 把 DeepSeek 令牌退回 Redis（1/5 → 0/5，不用干等 209s TTL）！',
+          hl: { wmain: 'node-ok', redis: 'node-ok', gateway: 'node-old' },
+          texts: {
+            'wmain-1': ['0.5s 醒来见标志 → 抛 LeaseLost', 'good'],
+            'wmain-2': ['本线程干净关闭 HTTPS 连接', 'good'],
+            'wmain-3': ['finally 立即归还并发令牌!', 'good'],
+            'redis-1': ['ZREM 成功! model_slots = 0 / 5', 'good'],
+            'gw-3': ['TCP/TLS 连接已由客户端关闭', '']
+          },
+          beams: [
+            { from: 'wkeep', to: 'wmain', color: 'warn', label: '① 0.5s 轮询读到标志', lx: 10, ly: -102 },
+            { from: 'wmain', to: 'redis', color: 'worker', label: '② ZREM 立即退还模型名额 (0/5)', lx: -15, ly: 66 }
+          ]
+        }
+      ]
+    },
+
+    takeover: {
+      steps: [
+        {
+          title: '认领签收：Outbox 由 pending → sent → claimed（「唤醒信已签收」）',
+          desc: '新题入库时 Outbox 为 pending；Dispatcher 发往 RabbitMQ 后标为 sent（消息在途未认领）；Worker A 调 lease.claim() 抢到 epoch=1 的同一事务里，把 Outbox 标为 claimed——明确区分“已签收在干活”和“刚补发还在 MQ 飞”。',
+          hl: { mq: 'node-mq', wmain: 'node-ok', pg: 'node-pg' },
+          texts: {
+            'worker-title': ['⚙️ Worker A 子进程 (PID 28, epoch=1)', ''],
+            'pg-1': ['attempts: #1 running (epoch=1)', 'good'],
+            'pg-2': ['checkpoint: NULL (刚起步)', ''],
+            'pg-3': ['outbox: sent → claimed (已签收)', 'good'],
+            'mq-2': ['派单完成: pending → sent', ''],
+            'wmain-1': ['lease.claim() 拿到 epoch=1', 'good'],
+            'wkeep-3': ['stop_reason = None (正常续租)', '']
+          },
+          beams: [
+            { from: 'mq', to: 'wmain', color: 'mq', label: '① MQ 唤醒 Worker A', lx: 95, ly: -28 },
+            { from: 'wmain', to: 'pg', color: 'pg', label: '② claim(): Outbox 标为 claimed', lx: -75, ly: -6 }
+          ]
+        },
+        {
+          title: '每步落库：steps 表「追加一行流水」，attempts.checkpoint「整份覆盖最新存档」',
+          desc: '每跑完一步（做完 write_note 笔记压缩和停止判定后），commit_step 在同一事务里：① 往 steps 表 INSERT 追加一行历史步骤；② 用最新全量快照直接 UPDATE 覆盖 attempts.checkpoint 单列（旧快照被覆盖，因已做笔记压缩体积很小），同时把租约顺延 90s。',
+          hl: { wmain: 'node-ok', pg: 'node-pg' },
+          texts: {
+            'pg-1': ['attempts: #1 running (last_step=1)', 'good'],
+            'pg-2': ['checkpoint: 整份覆盖为 step 1 快照!', 'good'],
+            'pg-3': ['outbox: claimed | steps: 追加第 0,1 行', 'hi'],
+            'wmain-1': ['完成 step 0, 1 + 笔记压缩', 'good'],
+            'wmain-2': ['commit_step 同事务写步+覆盖断点', 'hi'],
+            'browser-2': ['过程区: 已展示第 0, 1 步及引用 [1]', 'good']
+          },
+          beams: [
+            { from: 'wmain', to: 'pg', color: 'worker', label: 'INSERT step + OVERWRITE attempts.checkpoint', ly: -8 }
+          ]
+        },
+        {
+          title: '主线程死锁超预算 → 监督者只「举旗 + 停续租」，不跨线程硬掐',
+          desc: '假设第 2 步检索工具死锁挂住，心跳线程本身还活着。LeaseKeeper 每 5s 查阶段预算（加载300s / 持牌后LLM 195s / 检索35s / 普通工具60s / DB 30s）：满 35s 发现超预算，立刻置 stop_reason="phase_timeout" 和 stopped_renewing 切断续租（封死旁路续命），让租约自然走向过期。',
+          hl: { wmain: 'node-warn', wkeep: 'node-warn' },
+          texts: {
+            'wmain-1': ['卡死在 tool:search_in_document!', 'bad'],
+            'wmain-2': ['死同步阻塞，未能响应标志位', 'bad'],
+            'wkeep-1': ['5s巡检: 耗时 > 35s 阶段超预算!', 'bad'],
+            'wkeep-2': ['stopped_renewing.set() 停止续租!', 'bad'],
+            'wkeep-3': ['stop_reason = "phase_timeout"', 'bad']
+          },
+          beams: [
+            { from: 'wkeep', to: 'wmain', color: 'warn', label: '置标志 + 停续租 (倒计时 60s 强退)', ly: -102 }
+          ]
+        },
+        {
+          title: '冻满 60s 仍未退出 → 监督者调 os._exit(1) 自杀，Celery 秒补新子进程',
+          desc: '举旗停租后，如果主线程在原地足足冻满 60 秒（STUCK_GRACE_SECONDS）还没退出来，监督者行使最后兜底权：直接调 os._exit(1) 终结整个僵死子进程 PID 28，Celery 主进程 37ms 内自动拉起健康替补子进程 Worker B，绝不占坑傻等 25 分钟。',
+          hl: { worker: 'node-warn', wkeep: 'node-warn' },
+          texts: {
+            'worker-title': ['⚙️ PID 28 os._exit(1) 自杀 → Celery 补起 PID 618', ''],
+            'wmain-1': ['僵死满 60.0s → 子进程强制终结', 'bad'],
+            'wkeep-1': ['满 60s 触发 os._exit(1) 回收坑位!', 'bad']
+          },
+          beams: []
+        },
+        {
+          title: '90s 租约到期：requeue_expired_leases 重置 Outbox: claimed → pending → sent',
+          desc: '停租前最后一次 90s 租约到期后，Dispatcher 巡检见 epoch=1 < 4（最多接管 3 次，满 4 代则判 worker_lost）：保持 running 与 epoch=1（留规则 3a 自愈窗口），把 Outbox 从 claimed 改回 pending；同时 free_slots 剔除过期死租约腾出空位，立即发 MQ 变为 sent。',
+          hl: { pg: 'node-pg', mq: 'node-mq' },
+          texts: {
+            'pg-1': ['attempts: 租约已过期 (epoch仍为1)', 'hi'],
+            'pg-2': ['checkpoint: 完好保留 step 1 快照', 'good'],
+            'pg-3': ['outbox: claimed → pending → sent', 'hi'],
+            'mq-1': ['巡检见 epoch<4 → 重置 Outbox', 'hi'],
+            'mq-3': ['free_slots 剔除死租约，立即派单!', 'good']
+          },
+          beams: [
+            { from: 'mq', to: 'pg', color: 'pg', label: '① 巡检重置 Outbox: claimed → pending', lx: -25, ly: 70 },
+            { from: 'pg', to: 'mq', color: 'mq', label: '② 独立小事务派单 → Outbox: sent', lx: 15, ly: 138 }
+          ]
+        },
+        {
+          title: 'Worker B 接管（epoch 1→2）：读回 checkpoint 从 step 2 零重复续跑至完成',
+          desc: '替补进程 Worker B 调 lease.claim()：原子将 epoch 升至 2（彻底挡死旧进程）、Outbox 标回 claimed，读出 step 1 的 checkpoint 和历史步骤还原引用编号 [1]，直接从 step 2 往下跑完并 lease.finish——最终清空 checkpoint=NULL，并把 Outbox 收口标为 cancelled（封存信件）。',
+          hl: { wmain: 'node-ok', pg: 'node-ok', browser: 'node-ok' },
+          texts: {
+            'worker-title': ['⚙️ Worker B 子进程 (PID 618, epoch=2 接管)', ''],
+            'pg-1': ['attempts: #1 completed (epoch=2)', 'good'],
+            'pg-2': ['checkpoint: 终态清空为 NULL!', 'good'],
+            'pg-3': ['outbox: claimed → 终态收口 cancelled', 'good'],
+            'wmain-1': ['回放步骤还原引用 [1]，跳过 0,1 步', 'good'],
+            'wmain-2': ['直接从 step 2 续跑 + compose 完成!', 'good'],
+            'wkeep-1': ['新监督者正常护航', 'good'],
+            'wkeep-3': ['stop_reason = None', ''],
+            'browser-2': ['同轮平滑续接 step 2..N 直至完成!', 'good']
+          },
+          beams: [
+            { from: 'mq', to: 'wmain', color: 'mq', label: '① Worker B 领接管消息', lx: 105, ly: -28 },
+            { from: 'wmain', to: 'pg', color: 'worker', label: '② epoch 1→2 读断点续跑 → 清 NULL', lx: -85, ly: -6 }
+          ]
+        }
+      ]
+    },
+
+    understand: {
+      steps: [
+        {
+          title: 't = 0.01s 真相：代码里其实是「标题子线程 _understand」先提交请求的！',
+          desc: '看 worker.py 第 357 行：Worker 刚 claim 到任务，先把 _understand 丢进 ThreadPoolExecutor 子线程调 llm.complete()（非流式，不传 on_delta）；随后主线程才去 load() 语料，再进第 382 行 run_episode 调 llm.chat(on_delta=publish)（流式）。只要并发牌没满，标题线比主线更早出发！',
+          hl: { wund: 'node-pg', wmain: 'node-ok', gateway: 'node-web' },
+          texts: {
+            'browser-1': ['标题: 查一下美的集团的业绩 (原句)', ''],
+            'browser-2': ['过程区: 刚启动…', ''],
+            'wund-1': ['① t=0.01s 先出发! 借 1 张并发牌', 'hi'],
+            'wund-2': ['调 llm.complete (无 on_delta 非流式)', 'hi'],
+            'wmain-1': ['② t=0.05s 加载语料后发第 0 轮', 'hi'],
+            'wmain-2': ['调 llm.chat (带 on_delta 流式直播)', 'good'],
+            'redis-1': ['model_slots: 两条线程各占 1 张牌 (2/5)', 'hi']
+          },
+          beams: [
+            { from: 'wund', to: 'gateway', color: 'pg', label: '① 先发! 非流式 complete(分析标题)', lx: -15, ly: 84 },
+            { from: 'wmain', to: 'gateway', color: 'worker', label: '② 后发! 流式 chat(主线第0步, on_delta)', ly: -52 }
+          ]
+        },
+        {
+          title: 't = 0.8s ～ 4.5s 视觉差根源：主线「首字即直播」，标题线「暗自想完 CoT + 憋完整 JSON」',
+          desc: '两条线调的是同一个推理模型（如 DeepSeek）：① 主线走 SSE 流式，0.8s 吐出第 1 个思考字就经 Redis 直播上屏，你马上看到一大段思维链哗哗往外冒；② 标题子线程虽然先发，但模型在后台也要先暗自想一段思维链再写 JSON，且因是非流式，没全部写完前前端一个字都收不到！',
+          hl: { wmain: 'node-ok', redis: 'node-mq', browser: 'node-web', wund: 'node-pg' },
+          texts: {
+            'browser-1': ['标题: 仍显示原问题 (后台还在憋整包)', ''],
+            'browser-2': ['思维链哗哗直播中: “先查2025年报…”', 'good'],
+            'wmain-1': ['每收到 1 个 token 立即发 Redis!', 'good'],
+            'wund-1': ['模型内部也在想 CoT + 拼 JSON…', 'hi'],
+            'wund-3': ['非流式等待整包完成 (已耗时 3.5s)', 'hi'],
+            'gw-3': ['主线流: data: {"reasoning":"先查…"}', 'good'],
+            'gw-4': ['标题线: 内部生成中，未返回响应体', '']
+          },
+          beams: [
+            { from: 'gateway', to: 'wmain', color: 'worker', label: '① SSE 逐字流 (0.8s 首字即达)', lx: 30, ly: -52 },
+            { from: 'wmain', to: 'redis', color: 'mq', label: '② PUBLISH live delta', lx: -10, ly: 66 },
+            { from: 'redis', to: 'browser', color: 'web', label: '③ 主线思维链先出来一大段!', lx: 25, ly: 0 }
+          ]
+        },
+        {
+          title: 't ≈ 5.7s（实测中位数）：标题 JSON 终于生成完 → 落库 PG → 顶栏与左栏标题啪一下更新',
+          desc: '约 5.7 秒时，_understand 拿到完整回复，正则提取并校验 {"title":"美的集团业绩情况","label":"…（亿元）","answer_format":"text"}，调 save_understanding 写进 PG runs 表并发出 run_understood 事件——此时主线第 0 步早就直播了好几百字思维链，所以你才总觉得标题“慢半拍”！（注：重新生成或接管时已有标题，不再重复跑。）',
+          hl: { wund: 'node-ok', pg: 'node-pg', api: 'node-disp', browser: 'node-ok' },
+          texts: {
+            'browser-1': ['标题更新: 「美的集团业绩情况」!', 'good'],
+            'wund-1': ['5.7s 拿到完整 JSON 并校验通过!', 'good'],
+            'wund-3': ['save_understanding 写库发事件', 'good'],
+            'pg-1': ['runs.title / guessed_format 已写入', 'good'],
+            'redis-1': ['标题线程退牌: model_slots 2/5 → 1/5', 'good']
+          },
+          beams: [
+            { from: 'gateway', to: 'wund', color: 'pg', label: '① 5.7s 返回完整 JSON', lx: -10, ly: 52 },
+            { from: 'wund', to: 'pg', color: 'pg', label: '② save_understanding 写库', lx: 40, ly: -6 },
+            { from: 'pg', to: 'api', color: 'disp', label: '③ NOTIFY 标题事件', lx: 20, ly: 72 },
+            { from: 'api', to: 'browser', color: 'web', label: '④ SSE 推新标题上屏!', lx: -55, ly: 72 }
+          ]
+        },
+        {
+          title: '主线跑到 finalize 交卷汇合（含 M4-9 取消快退与强退保护）',
+          desc: '主线跑完十几步（1～2 分钟）调 finalize 时才需要标题线程猜出的 answer_format，此时 5.7s 的标题线程老早就跑完等在那了，零等待直接取结果；万一高并发下标题线程还在排队等牌，主线程用 suspend_phase() 暂停工具计时并通过 _wait_understood 每 0.05s 检查取消信号，点停止也能秒退不卡死。',
+          hl: { wmain: 'node-ok', wund: 'node-ok' },
+          texts: {
+            'wmain-1': ['finalize 调 wait_guess() 取格式', 'good'],
+            'wmain-2': ['suspend_phase + _wait_understood', 'good'],
+            'wmain-3': ['取消时 0.05s 秒退，死锁 60s 强退', 'good'],
+            'wund-1': ['Future 已完成，0ms 直接返回格式', 'good']
+          },
+          beams: [
+            { from: 'wund', to: 'wmain', color: 'worker', label: '返回 (answer_format, label) 供 finalize 校验', ly: 24 }
+          ]
+        }
+      ]
+    }
+  };
+
+  const DEFAULT_TEXTS = {
+    'worker-title': '⚙️ Worker 子进程（Celery prefork）',
+    'browser-1': '标题: 待生成…',
+    'browser-2': '过程区: 等待事件流',
+    'browser-3': '侧栏配额: 1 / 20 次',
+    'api-1': 'SSE: GET /runs/{id}/events',
+    'api-2': '快照: REPEATABLE READ',
+    'api-3': '控制: POST /cancel · /auth/me',
+    'pg-1': 'attempts: #1 running (ep=1)',
+    'pg-2': 'checkpoint: NULL',
+    'pg-3': 'outbox: claimed | steps: 0 行',
+    'pg-4': '锁序: User → Attempt → Run → Outbox',
+    'mq-1': '巡检: 每 10s 查过期租约',
+    'mq-2': '派单: 逐条小事务确认',
+    'mq-3': '空位: 剔除过期死租约',
+    'redis-1': 'model_slots: 0 / 5 (TTL 210s)',
+    'redis-2': 'run:{id}:live 思考片段 (retry)',
+    'redis-3': 'attempt:{id}:stop (300s 短期键)',
+    'redis-4': 'run:{id}:stop 取消加速频道',
+    'wmain-1': 'run_episode 循环',
+    'wmain-2': '底层: selectors(0.5s)',
+    'wmain-3': '本线程轮询标志自断',
+    'wkeep-1': '5s查预算 · 15s续租',
+    'wkeep-2': '_watch_stop 订取消',
+    'wkeep-3': 'stop_reason = None',
+    'wund-1': 'ThreadPool 子线程',
+    'wund-2': '非流式 complete()',
+    'wund-3': '憋完思考+JSON落库',
+    'gw-1': '主用: DeepSeek',
+    'gw-2': '备用: GLM (自动切换)',
+    'gw-3': '流式 SSE: 逐字推思考',
+    'gw-4': '非流式: 等整包 JSON'
+  };
+
+  const RECTS = ['browser', 'api', 'pg', 'mq', 'redis', 'worker', 'wmain', 'wkeep', 'wund', 'gateway'];
+  const beamsLayer = document.getElementById('anim-beams');
+  const dotsWrap = document.getElementById('anim-dots');
+  const playBtn = document.getElementById('anim-play');
+  const badgeEl = document.getElementById('anim-badge');
+  const titleEl = document.getElementById('anim-step-title');
+  const descEl = document.getElementById('anim-step-desc');
+
+  let curSc = 'retry';
+  let curIdx = 0;
+  let playing = true;
+  let stepTimer = null;
+  let rafId = null;
+  let activeOrbs = [];
+
+  function estWidth(str) {
+    let w = 18;
+    for (let i = 0; i < str.length; i++) {
+      w += str.charCodeAt(i) > 255 ? 12.2 : 7.1;
+    }
+    return Math.ceil(w);
+  }
+
+  function renderStep() {
+    const sc = SCENARIOS[curSc];
+    const step = sc.steps[curIdx];
+
+    // 1. 累积到当前帧的节点文字状态（像真实状态机一样连续演进）
+    const merged = {};
+    Object.keys(DEFAULT_TEXTS).forEach((k) => { merged[k] = [DEFAULT_TEXTS[k], '']; });
+    for (let i = 0; i <= curIdx; i++) {
+      const t = sc.steps[i].texts || {};
+      Object.keys(t).forEach((k) => {
+        merged[k] = [t[k][0], i === curIdx ? (t[k][1] || '') : ''];
+      });
+    }
+    const MAX_W = { browser: 186, api: 164, pg: 246, mq: 150, redis: 192, wmain: 122, wkeep: 122, wund: 122, gw: 192 };
+    Object.keys(merged).forEach((k) => {
+      const el = document.getElementById('st-' + k);
+      if (!el) return;
+      el.textContent = merged[k][0];
+      const lim = MAX_W[k.split('-')[0]];
+      if (lim && estWidth(merged[k][0]) - 18 > lim) {
+        el.setAttribute('textLength', String(lim));
+        el.setAttribute('lengthAdjust', 'spacingAndGlyphs');
+      } else {
+        el.removeAttribute('textLength');
+        el.removeAttribute('lengthAdjust');
+      }
+      if (k === 'worker-title') return;
+      el.setAttribute('class', 'nsub' + (merged[k][1] ? ' ' + merged[k][1] : ''));
+    });
+
+    // 2. 节点边框高亮
+    RECTS.forEach((r) => {
+      const el = document.getElementById('rect-' + r);
+      if (!el) return;
+      const base = (r === 'wmain' || r === 'wkeep' || r === 'wund') ? 'sub-rect' : 'node-rect';
+      const hl = (step.hl && step.hl[r]) ? ' node-active ' + step.hl[r] : '';
+      el.setAttribute('class', base + hl);
+    });
+
+    // 3. 说明区与步骤圆点
+    badgeEl.textContent = '步骤 ' + (curIdx + 1) + ' / ' + sc.steps.length;
+    titleEl.textContent = step.title;
+    descEl.textContent = step.desc;
+
+    dotsWrap.innerHTML = '';
+    sc.steps.forEach((_, idx) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'anim-dot' + (idx === curIdx ? ' active' : (idx < curIdx ? ' done' : ''));
+      b.textContent = String(idx + 1);
+      b.title = sc.steps[idx].title;
+      b.addEventListener('click', () => {
+        setPlaying(false);
+        curIdx = idx;
+        renderStep();
+      });
+      dotsWrap.appendChild(b);
+    });
+
+    // 4. 构建 SVG 曲线轨迹、运动光球与胶囊标签
+    beamsLayer.innerHTML = '';
+    activeOrbs = [];
+    (step.beams || []).forEach((bm, bIdx) => {
+      const pts = pickRoute(bm.from, bm.to);
+      const d = 'M ' + pts[0][0] + ' ' + pts[0][1] + ' Q ' + pts[1][0] + ' ' + pts[1][1] + ' ' + pts[2][0] + ' ' + pts[2][1];
+      const col = COLORS[bm.color] || COLORS.disp;
+
+      const path = document.createElementNS(NS, 'path');
+      path.setAttribute('d', d);
+      path.setAttribute('class', 'beam-track');
+      path.setAttribute('stroke', col);
+      path.setAttribute('marker-end', 'url(#arr-' + (COLORS[bm.color] ? bm.color : 'disp') + ')');
+      beamsLayer.appendChild(path);
+
+      const orb = document.createElementNS(NS, 'circle');
+      orb.setAttribute('r', '5.5');
+      orb.setAttribute('fill', col);
+      orb.style.filter = 'drop-shadow(0 0 5px ' + col + ')';
+      beamsLayer.appendChild(orb);
+
+      const len = path.getTotalLength();
+      const mid = path.getPointAtLength(len * 0.5);
+      const pw = estWidth(bm.label);
+      const ph = 22;
+      const px = Math.max(8, Math.min(972 - pw, mid.x - pw / 2 + (bm.lx || 0)));
+      const py = Math.max(4, Math.min(398, mid.y - ph / 2 + (bm.ly || 0)));
+
+      const gPill = document.createElementNS(NS, 'g');
+      const rect = document.createElementNS(NS, 'rect');
+      rect.setAttribute('class', 'pill-bg');
+      rect.setAttribute('x', String(px));
+      rect.setAttribute('y', String(py));
+      rect.setAttribute('width', String(pw));
+      rect.setAttribute('height', String(ph));
+      rect.setAttribute('stroke', col);
+      const txt = document.createElementNS(NS, 'text');
+      txt.setAttribute('class', 'pill-txt');
+      txt.setAttribute('x', String(px + pw / 2));
+      txt.setAttribute('y', String(py + 15));
+      txt.setAttribute('text-anchor', 'middle');
+      txt.setAttribute('fill', col);
+      txt.textContent = bm.label;
+      gPill.appendChild(rect);
+      gPill.appendChild(txt);
+      beamsLayer.appendChild(gPill);
+
+      activeOrbs.push({ path, orb, len, offset: bIdx * 0.22 });
+    });
+  }
+
+  function tickOrbs(ts) {
+    for (let i = 0; i < activeOrbs.length; i++) {
+      const item = activeOrbs[i];
+      if (!item.len) continue;
+      const p = ((ts / 1450) + item.offset) % 1;
+      const pt = item.path.getPointAtLength(p * item.len);
+      item.orb.setAttribute('cx', String(pt.x));
+      item.orb.setAttribute('cy', String(pt.y));
+    }
+    rafId = requestAnimationFrame(tickOrbs);
+  }
+
+  function scheduleNext() {
+    clearTimeout(stepTimer);
+    if (!playing) return;
+    stepTimer = setTimeout(() => {
+      const sc = SCENARIOS[curSc];
+      curIdx = (curIdx + 1) % sc.steps.length;
+      renderStep();
+      scheduleNext();
+    }, 4500);
+  }
+
+  function setPlaying(next) {
+    playing = next;
+    playBtn.textContent = playing ? '⏸ 暂停自动播放' : '▶ 继续自动播放';
+    playBtn.classList.toggle('primary', playing);
+    scheduleNext();
+  }
+
+  document.querySelectorAll('#anim-tabs .anim-tab').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#anim-tabs .anim-tab').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      curSc = btn.dataset.sc;
+      curIdx = 0;
+      renderStep();
+      scheduleNext();
+    });
+  });
+
+  playBtn.addEventListener('click', () => setPlaying(!playing));
+  document.getElementById('anim-prev').addEventListener('click', () => {
+    setPlaying(false);
+    const len = SCENARIOS[curSc].steps.length;
+    curIdx = (curIdx - 1 + len) % len;
+    renderStep();
+  });
+  document.getElementById('anim-next').addEventListener('click', () => {
+    setPlaying(false);
+    const len = SCENARIOS[curSc].steps.length;
+    curIdx = (curIdx + 1) % len;
+    renderStep();
+  });
+  document.getElementById('anim-reset').addEventListener('click', () => {
+    curIdx = 0;
+    renderStep();
+    setPlaying(true);
+  });
+
+  renderStep();
+  scheduleNext();
+  if (!rafId) rafId = requestAnimationFrame(tickOrbs);
 })();
 </script>
 </body>

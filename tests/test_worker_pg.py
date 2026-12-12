@@ -1088,12 +1088,12 @@ def test_attempt_reaching_twenty_minute_cap_aborts_immediately_as_deadline_excee
 # ---- M4-4：第 2 层整次执行自动重试（切备用模型 + 计入配额 + 满额不越限）----
 
 
-def test_turn_timeout_retries_once_then_switches_to_fallback_model_and_deducts_quota(
+def test_turn_timeout_retries_once_then_switches_to_fallback_model_without_charging_quota(
     db, load, live_redis
 ):
     """故障注入 #4：DeepSeek 完成第 0 步后，第 1 轮连续两次 180s 超时（单轮重做 1 次仍超时）->
     Attempt 1 判 failed(will_retry=True) 并在同事务新建 Attempt 2（trigger='retry', model='GLM'），
-    同时扣减 1 次每小时提交配额（已用配额从 1 变成 2）；Attempt 2 切到 GLM 从头跑通完成作答。"""
+    系统自动兜底不额外扣减每小时配额（已用配额始终保持 1）；Attempt 2 切到 GLM 从头跑通完成作答。"""
     run_id = submit(db)
     published: list[int] = []
     assert dispatch_once(db, published.append, CAPACITY) == 1
@@ -1125,10 +1125,9 @@ def test_turn_timeout_retries_once_then_switches_to_fallback_model_and_deducts_q
         1,
         "worker-a",
         fallback_model="GLM",
-        hourly_limit=20,
     )
 
-    # Attempt 1 完成了 1 步后失败，同一事务已新建 Attempt 2（GLM），且每小时配额同步 +1
+    # Attempt 1 完成了 1 步后失败，同一事务已新建 Attempt 2（GLM），且每小时已用配额保持为 1
     mid = runs.get_run(db, OWNER, run_id)
     assert mid["status"] == "queued"
     assert [(a["attempt_no"], a["trigger"], a["model"], a["status"]) for a in mid["attempts"]] == [
@@ -1136,7 +1135,7 @@ def test_turn_timeout_retries_once_then_switches_to_fallback_model_and_deducts_q
         (2, "retry", "GLM", "pending"),
     ]
     assert len(deepseek.requests) == 3  # turn 0 一次 + turn 1 首次与单轮重做共两次
-    assert runs.count_recent_attempts(db, OWNER) == 2
+    assert runs.count_recent_attempts(db, OWNER) == 1
 
     # dispatcher 派发新入队的 Attempt 2，worker 用 GLM 从头顺利跑完
     assert dispatch_once(db, published.append, CAPACITY) == 1
@@ -1149,13 +1148,13 @@ def test_turn_timeout_retries_once_then_switches_to_fallback_model_and_deducts_q
         2,
         "worker-b",
         fallback_model="GLM",
-        hourly_limit=20,
     )
 
     final_detail = runs.get_run(db, OWNER, run_id)
     assert final_detail["status"] == "completed"
     assert models_requested == ["DeepSeek", "GLM"]
     assert final_detail["attempts"][1]["final"]["submitted"] == ["120.50"]
+    assert runs.count_recent_attempts(db, OWNER) == 1
 
     events, _ = runs.events_after(db, OWNER, run_id, 0)
     failed_ev = next(e for e in events if e.type == "attempt_failed")
@@ -1167,15 +1166,17 @@ def test_turn_timeout_retries_once_then_switches_to_fallback_model_and_deducts_q
     ]
 
 
-def test_auto_retry_stops_when_hourly_quota_is_full_or_error_is_permanent(
+def test_auto_retry_is_free_at_full_quota_never_refunds_first_attempt_and_skips_permanent(
     db, load, live_redis
 ):
-    """配额封顶与非临时错误保护：
-    1. 用户本小时配额刚好用满（例如 1/1 或 20/20）时，这道题即使遇到 502 也不再越限派生自动重试，
-       will_retry 为 False，已用配额严守上限绝不变成 2/1；
-    2. 配额充足时，遇到 401 鉴权错、600s 等牌超时（SlotWaitTimeout）或未确认退牌异常也不重试。"""
-    # 1) 配额已满（hourly_limit=1，提交这 1 道后即为 1/1 满额）
-    capped_run = submit(db, "k-cap")
+    """系统自动重试免扣配额与非临时错误保护（取舍 57）：
+    1. 用户刚交完最后一格配额（如 1/1 满额）时若遇网关 502，系统仍免费触发 1 次 GLM 自动重试；
+       若 GLM 也失败，不再套娃第 3 次，且首次提交已扣的那 1 次配额不退回（仍为 1/1，新交题拦 429）；
+    2. 遇到 401 鉴权错、600s 等牌超时（SlotWaitTimeout）或未确认退牌异常绝不触发自动重试。"""
+    # 1) 用户刚用满 1/1 配额，这第 1 道题遇持续 502 -> 仍免费派生 GLM 重试；GLM 再败后配额仍为 1
+    capped_run, _ = runs.create_run(
+        db, OWNER, "k-cap", "Q", None, "num", "DeepSeek", hourly_limit=1
+    )
     assert runs.count_recent_attempts(db, OWNER) == 1
     execute(
         db,
@@ -1185,85 +1186,50 @@ def test_auto_retry_stops_when_hourly_quota_is_full_or_error_is_permanent(
         1,
         "worker-a",
         fallback_model="GLM",
-        hourly_limit=1,
     )
-    capped_detail = runs.get_run(db, OWNER, capped_run)
-    assert (capped_detail["status"], len(capped_detail["attempts"])) == ("failed", 1)
-    assert runs.count_recent_attempts(db, OWNER) == 1  # 严守 1/1，绝不超发
-    capped_events, _ = runs.events_after(db, OWNER, capped_run, 0)
-    capped_fail = next(e for e in capped_events if e.type == "attempt_failed")
-    assert capped_fail.payload["will_retry"] is False
+    mid_detail = runs.get_run(db, OWNER, capped_run)
+    assert (mid_detail["status"], len(mid_detail["attempts"])) == ("queued", 2)
+    assert runs.count_recent_attempts(db, OWNER) == 1  # 自动重试免扣，不涨成 2
 
-    # 2) 配额充足（hourly_limit=20），但错误属于 401 / 等牌超时 / 未确认退牌
+    # 备用模型 GLM 也遇 502 失败：落定 failed（不套娃），首次提交那 1 次也不退回 0（新交题仍 429）
+    execute(
+        db,
+        load,
+        lambda _m: BrokenGateway(),
+        live_redis,
+        2,
+        "worker-b",
+        fallback_model="GLM",
+    )
+    settled_detail = runs.get_run(db, OWNER, capped_run)
+    assert (settled_detail["status"], len(settled_detail["attempts"])) == ("failed", 2)
+    assert runs.count_recent_attempts(db, OWNER) == 1
+    with pytest.raises(runs.QuotaExceeded):
+        runs.create_run(db, OWNER, "k-over", "Q2", None, "num", "DeepSeek", hourly_limit=1)
+
+    # 2) 错误属于 401 / 等牌超时 / 未确认退牌：一律不触发自动重试
     unreleased_timeout = LLMTimeout("180s cap with unknown slot state")
     unreleased_timeout._slot_not_released = True  # type: ignore[attr-defined]
-    for idx, permanent_exc in enumerate(
+    for attempt_id, permanent_exc in enumerate(
         [gateway_error(401), SlotWaitTimeout("queued 600s"), unreleased_timeout],
-        start=2,
+        start=3,
     ):
-        rid = submit(db, f"k-perm-{idx}")
+        rid = submit(db, f"k-perm-{attempt_id}")
         llm = FakeLLM([permanent_exc])
         execute(
             db,
             load,
             lambda _m, cur=llm: cur,
             live_redis,
-            idx,
+            attempt_id,
             "worker-a",
             fallback_model="GLM",
-            hourly_limit=20,
         )
         detail = runs.get_run(db, OWNER, rid)
         assert (detail["status"], len(detail["attempts"])) == ("failed", 1)
         evs, _ = runs.events_after(db, OWNER, rid, 0)
         fail_ev = next(e for e in evs if e.type == "attempt_failed")
         assert fail_ev.payload["will_retry"] is False
-
-
-def test_concurrent_auto_retries_compete_for_last_quota_slot_without_overflow(
-    db, load, live_redis
-):
-    """同一用户的两道运行中题目同时遇 502，争抢本小时最后一格配额（hourly_limit=3，已用 2/3）：
-    _lock_user 串行化后只允许 1 道新建自动重试（达 3/3），另 1 道落定 failed(will_retry=False)。"""
-    r1 = submit(db, "k-race-1")
-    r2 = submit(db, "k-race-2")
-    assert runs.count_recent_attempts(db, OWNER) == 2
-
-    barrier = threading.Barrier(2)
-
-    class Synchronized502:
-        def chat(self, messages, tools, max_tokens, tool_choice, on_delta=None):
-            barrier.wait(timeout=3.0)
-            raise gateway_error(502)
-
-    threads = [
-        threading.Thread(
-            target=execute,
-            args=(
-                db,
-                load,
-                lambda _m: Synchronized502(),
-                live_redis,
-                attempt_id,
-                f"worker-{attempt_id}",
-            ),
-            kwargs={"fallback_model": "GLM", "hourly_limit": 3},
-            daemon=True,
-        )
-        for attempt_id in (1, 2)
-    ]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join(timeout=5.0)
-        assert not t.is_alive()
-
-    assert runs.count_recent_attempts(db, OWNER) == 3  # 严守 3/3，绝不穿限到 4/3
-    statuses = sorted(
-        (runs.get_run(db, OWNER, rid)["status"], len(runs.get_run(db, OWNER, rid)["attempts"]))
-        for rid in (r1, r2)
-    )
-    assert statuses == [("failed", 1), ("queued", 2)]
 
 
 # ---- M4-5：用户点击“停止”取消（8 种时机零后续模型调用、0.5s 断流退牌与取消后重新生成）----

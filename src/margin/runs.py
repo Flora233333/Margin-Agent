@@ -124,8 +124,10 @@ def _lock_user(session: Session, owner_id: int) -> None:
 
 
 def _check_quota(session: Session, owner_id: int, hourly_limit: int) -> datetime:
-    """检查该用户近 1 小时新建的 attempt 数是否已满，未满返回数据库当前墙钟时刻。
+    """检查该用户近 1 小时主动提交/重生成的 attempt 数是否已满，未满返回数据库当前墙钟时刻。
 
+    系统因上游网关临时故障自动发起的第 2 层重试（trigger='retry'）免扣用户配额（取舍 57）；
+    用户首次提交（submit）和手动重新生成（regenerate）无论后续成败或取消均计入 1 次配额。
     时间取 clock_timestamp() 而不是 now()：PG 的 now() 返回的是“事务刚开始那一刻”的固定时间；
     如果刚才在 _lock_user 等了一会儿锁，now() 就偏早了。先单独取出常量再传进 WHERE，
     PG 才能走 ix_attempts_created_at 的 B+ 树范围索引（直接在 WHERE 里写 clock_timestamp()
@@ -137,7 +139,11 @@ def _check_quota(session: Session, owner_id: int, hourly_limit: int) -> datetime
     recent = session.scalars(
         select(Attempt.created_at)
         .join(Run, Run.id == Attempt.run_id)
-        .where(Run.owner_id == owner_id, Attempt.created_at > now - QUOTA_WINDOW)
+        .where(
+            Run.owner_id == owner_id,
+            Attempt.trigger != "retry",
+            Attempt.created_at > now - QUOTA_WINDOW,
+        )
         .order_by(Attempt.created_at.asc())
     ).all()
     if len(recent) >= hourly_limit:
@@ -150,25 +156,8 @@ def _check_quota(session: Session, owner_id: int, hourly_limit: int) -> datetime
     return now
 
 
-def has_quota_in_window(
-    session: Session, owner_id: int, hourly_limit: int, now: datetime
-) -> bool:
-    """在已锁住用户行的事务内，判断近 1 小时新建的 attempt 数是否仍有余量（M4-4 自动重试查验）。"""
-    utc_now = now.astimezone(UTC)
-    used = (
-        session.scalar(
-            select(func.count())
-            .select_from(Attempt)
-            .join(Run, Run.id == Attempt.run_id)
-            .where(Run.owner_id == owner_id, Attempt.created_at > utc_now - QUOTA_WINDOW)
-        )
-        or 0
-    )
-    return used < hourly_limit
-
-
 def count_recent_attempts(engine: Engine, owner_id: int) -> int:
-    """统计这个用户最近 1 小时已用的提交次数（给 /auth/me 和侧栏配额条展示用）。
+    """统计这个用户最近 1 小时已用的主动提交次数（排除系统自动重试，给 /auth/me 和侧栏配额条用）。
 
     这里是独立只读会话、前面没有等锁，now() 就是当前时刻，且在 PG 中是 STABLE，可直接走时间索引。
     """
@@ -180,6 +169,7 @@ def count_recent_attempts(engine: Engine, owner_id: int) -> int:
                 .join(Run, Run.id == Attempt.run_id)
                 .where(
                     Run.owner_id == owner_id,
+                    Attempt.trigger != "retry",
                     Attempt.created_at > func.now() - QUOTA_WINDOW,
                 )
             )
