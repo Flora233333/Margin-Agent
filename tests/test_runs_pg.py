@@ -254,3 +254,85 @@ def test_other_users_run_is_not_visible(db):
     submit(db)
     with pytest.raises(runs.RunNotFound):
         runs.get_run(db, 999, 1)
+
+
+def test_idempotency_checks_model_and_get_run_orders_calls_counts_takeovers_and_omits_steps(db):
+    """M5-3 数据查询与幂等契约：
+    1. 同幂等键换模型抛 IdempotencyConflict；
+    2. llm_calls 按 (started_at, id) 排序，解决后台理解与主循环落库自增 id 乱序；
+    3. takeover_count 统计真实接管次数（后续取消导致 lease_epoch+1 不会虚增接管数）；
+    4. include_steps=False 省去 steps 查询返回空列表，保留 created_at 与 llm_calls。"""
+    from datetime import UTC, datetime, timedelta
+
+    from margin.llm import LLMCallRecord
+
+    run_id, created = runs.create_run(db, OWNER, "k-m5-3", "甲公司营收？", None, "num", "DeepSeek")
+    assert created is True
+    assert runs.create_run(db, OWNER, "k-m5-3", "甲公司营收？", None, "num", "DeepSeek") == (
+        run_id, False,
+    )
+    with pytest.raises(runs.IdempotencyConflict):
+        runs.create_run(db, OWNER, "k-m5-3", "甲公司营收？", None, "num", "C3")
+
+    first_lease = lease.claim(db, 1, "worker-a")
+    assert first_lease is not None and first_lease.epoch == 1
+    lease.commit_step(db, first_lease, make_step(0))
+
+    # 先落库的是较晚发起的 understand，后落库的是较早发起的 harness：查询必须按 started_at 排正
+    t_early = datetime(2026, 12, 12, 12, 0, 0, tzinfo=UTC)
+    t_late = t_early + timedelta(milliseconds=120)
+    lease.record_llm_call(
+        db,
+        first_lease,
+        LLMCallRecord(
+            purpose="understand",
+            step_no=None,
+            turn_retry=0,
+            http_retry=0,
+            model="DeepSeek",
+            started_at=t_late,
+            wait_ms=0,
+            first_token_ms=None,
+            duration_ms=80,
+            prompt_tokens=40,
+            completion_tokens=15,
+            status="ok",
+        ),
+    )
+    lease.record_llm_call(
+        db,
+        first_lease,
+        LLMCallRecord(
+            purpose="harness",
+            step_no=0,
+            turn_retry=0,
+            http_retry=0,
+            model="DeepSeek",
+            started_at=t_early,
+            wait_ms=15,
+            first_token_ms=35,
+            duration_ms=420,
+            prompt_tokens=300,
+            completion_tokens=28,
+            status="ok",
+        ),
+    )
+
+    # 过期后被 worker-b 接管 1 次（epoch=2），随后用户取消（epoch 升到 3）：真实接管数仍应为 1
+    with db.begin() as conn:
+        conn.execute(
+            text("UPDATE attempts SET lease_until = now() - interval '10 seconds' WHERE id = 1")
+        )
+    second_lease = lease.claim(db, 1, "worker-b")
+    assert second_lease is not None and second_lease.epoch == 2
+    assert runs.cancel_run(db, OWNER, run_id) == ("cancelled", True)
+
+    slim = runs.get_run(db, OWNER, run_id, include_steps=False)["attempts"][0]
+    assert slim["steps"] == []
+    assert slim["created_at"] is not None
+    assert slim["takeover_count"] == 1
+    assert [c["purpose"] for c in slim["llm_calls"]] == ["harness", "understand"]
+
+    full = runs.get_run(db, OWNER, run_id, include_steps=True)["attempts"][0]
+    assert len(full["steps"]) == 1
+    assert len(full["llm_calls"]) == 2

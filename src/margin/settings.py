@@ -77,6 +77,14 @@ class Settings(BaseSettings):
     # 每个用户最多同时有几道题在执行或已派发在途（超出部分留在 outbox 排队，不拒绝提交）
     user_max_active_runs: PositiveInt = 3
 
+    def allowed_models(self) -> set[str]:
+        """允许在 POST /runs 选用的模型白名单（默认主模型 + 非空备用模型 + 已配置自训模型）。"""
+        models = {self.llm_model.strip(), *self.local_models.keys()}
+        fallback = self.llm_fallback_model.strip()
+        if fallback:
+            models.add(fallback)
+        return {m for m in models if m}
+
 
 @cache
 def get_settings() -> Settings:

@@ -7,15 +7,16 @@
 from __future__ import annotations
 
 import math
+from collections import Counter, defaultdict
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import redis
 from sqlalchemy import Engine, func, select, text, update
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from . import live
-from .models import Attempt, Event, Outbox, Run, Step
+from .models import Attempt, Event, LLMCall, Outbox, Run, Step
 
 OUTBOX_CHANNEL = "outbox"  # LISTEN / NOTIFY 的频道名：有新的 outbox 待投递
 RUN_EVENTS_CHANNEL = "run_events"  # 频道名：某个 run 有新事件（附带 run_id），见 event_hub.py
@@ -205,7 +206,8 @@ def create_run(
                 existing.options,
                 existing.answer_format,
                 existing.require_citation,
-            ) != (question, options, answer_format, require_citation):
+                existing.model,
+            ) != (question, options, answer_format, require_citation, model):
                 raise IdempotencyConflict
             return existing.id, False
 
@@ -347,36 +349,111 @@ def list_runs(engine: Engine, owner_id: int, limit: int) -> list[dict[str, Any]]
         return [row._asdict() for row in rows]
 
 
-def get_run(engine: Engine, owner_id: int, run_id: int) -> dict[str, Any]:
-    """一道题的完整记录：题目、状态、每次执行及其每一步。"""
+def get_run(
+    engine: Engine, owner_id: int, run_id: int, *, include_steps: bool = True
+) -> dict[str, Any]:
+    """一道题的完整记录：题目、状态、每次执行及其调用账本（可选省去大体积的 steps）。
+
+    三个查询细节（M5-3）：
+        1. 用 REPEATABLE READ 只读快照让 Run、Attempt、Step、LLMCall 与事件计数看到同一时刻状态；
+        2. defer(Attempt.checkpoint) 不把可能几十 KB 的断点 JSONB 从 PG 读进 API 内存；
+        3. include_steps=False 时跳过 steps 表查询，steps 返回空列表（保持响应结构统一）。
+    """
     with Session(engine) as session:
+        session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
         run = session.execute(
             select(Run).where(Run.id == run_id, Run.owner_id == owner_id)
         ).scalar_one_or_none()
         if run is None:
             raise RunNotFound
         attempts = session.execute(
-            select(Attempt).where(Attempt.run_id == run_id).order_by(Attempt.attempt_no)
+            select(Attempt)
+            .options(defer(Attempt.checkpoint))
+            .where(Attempt.run_id == run_id)
+            .order_by(Attempt.attempt_no)
         ).scalars().all()
-        steps = session.execute(
-            select(Step).where(Step.attempt_id.in_([a.id for a in attempts]))
-            .order_by(Step.attempt_id, Step.step_no)
-        ).scalars().all()
+        attempt_ids = [a.id for a in attempts]
+
+        steps_by_attempt: dict[int, list[dict[str, Any]]] = defaultdict(list)
+        if include_steps and attempt_ids:
+            steps = session.execute(
+                select(Step)
+                .where(Step.attempt_id.in_(attempt_ids))
+                .order_by(Step.attempt_id, Step.step_no)
+            ).scalars().all()
+            for s in steps:
+                steps_by_attempt[s.attempt_id].append(
+                    {
+                        "step_no": s.step_no,
+                        "tool_name": s.tool_name,
+                        "arguments": s.arguments,
+                        "result": s.result,
+                        "reasoning": s.reasoning,
+                        "llm_ms": s.llm_ms,
+                    }
+                )
+
+        calls_by_attempt: dict[int, list[dict[str, Any]]] = defaultdict(list)
+        if attempt_ids:
+            calls = session.execute(
+                select(LLMCall)
+                .where(LLMCall.attempt_id.in_(attempt_ids))
+                .order_by(LLMCall.attempt_id.asc(), LLMCall.started_at.asc(), LLMCall.id.asc())
+            ).scalars().all()
+            for c in calls:
+                calls_by_attempt[c.attempt_id].append(
+                    {
+                        "id": c.id,
+                        "lease_epoch": c.lease_epoch,
+                        "purpose": c.purpose,
+                        "step_no": c.step_no,
+                        "turn_retry": c.turn_retry,
+                        "http_retry": c.http_retry,
+                        "model": c.model,
+                        "started_at": c.started_at,
+                        "wait_ms": c.wait_ms,
+                        "first_token_ms": c.first_token_ms,
+                        "duration_ms": c.duration_ms,
+                        "prompt_tokens": c.prompt_tokens,
+                        "completion_tokens": c.completion_tokens,
+                        "status": c.status,
+                    }
+                )
+
+        # 精确接管次数：每次真实认领都会写 attempt_started 事件（取消/巡检判死也会使 lease_epoch+1，
+        # 所以不能简单用 lease_epoch - 1 充当接管次数）
+        started_payloads = session.scalars(
+            select(Event.payload).where(Event.run_id == run_id, Event.type == "attempt_started")
+        ).all()
+        started_counts: Counter[int] = Counter(p["attempt_id"] for p in started_payloads)
+
         return {
-            "id": run.id, "question": run.question, "title": run.title,
-            "answer_label": run.answer_label, "options": run.options,
-            "answer_format": run.answer_format, "guessed_format": run.guessed_format,
-            "model": run.model, "status": run.status,
+            "id": run.id,
+            "question": run.question,
+            "title": run.title,
+            "answer_label": run.answer_label,
+            "options": run.options,
+            "answer_format": run.answer_format,
+            "guessed_format": run.guessed_format,
+            "model": run.model,
+            "status": run.status,
             "created_at": run.created_at,
             "attempts": [
-                {"attempt_no": a.attempt_no, "trigger": a.trigger, "model": a.model,
-                 "status": a.status, "final": a.final, "violation": a.violation, "error": a.error,
-                 "started_at": a.started_at, "finished_at": a.finished_at,
-                 "steps": [
-                     {"step_no": s.step_no, "tool_name": s.tool_name, "arguments": s.arguments,
-                      "result": s.result, "reasoning": s.reasoning, "llm_ms": s.llm_ms}
-                     for s in steps if s.attempt_id == a.id
-                 ]}
+                {
+                    "attempt_no": a.attempt_no,
+                    "trigger": a.trigger,
+                    "model": a.model,
+                    "status": a.status,
+                    "final": a.final,
+                    "violation": a.violation,
+                    "error": a.error,
+                    "created_at": a.created_at,
+                    "started_at": a.started_at,
+                    "finished_at": a.finished_at,
+                    "takeover_count": max(0, started_counts[a.id] - 1),
+                    "steps": steps_by_attempt[a.id],
+                    "llm_calls": calls_by_attempt[a.id],
+                }
                 for a in attempts
             ],
         }

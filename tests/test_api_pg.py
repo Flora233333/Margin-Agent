@@ -236,3 +236,76 @@ def test_cancel_endpoint_closes_sse_protects_newer_regenerate_and_cancels_spawne
     cascade = client.post("/runs/1/cancel", json={"attempt_no": 2})
     assert cascade.json() == {"status": "cancelled", "cancelled": True}
     assert client.get("/runs/1").json()["attempts"][2]["status"] == "cancelled"
+
+
+def test_post_runs_validates_model_allowlist_and_get_run_supports_include_steps_false(
+    client, db, monkeypatch
+):
+    """M5-3 HTTP 模型白名单与详情瘦身：
+    1. 未传 model 用默认模型；传白名单内模型（如自训 C3、备用 GLM）写进 run 和 attempt；
+    2. 传未配置的未知模型返回 422 且不建 run；同幂等键换模型返回 409；
+    3. ?include_steps=false 省去 steps，保留 created_at、takeover_count 和 llm_calls。"""
+    from datetime import UTC, datetime
+
+    from margin.llm import LLMCallRecord
+    from margin.settings import get_settings
+
+    base = get_settings()
+    custom = base.model_copy(
+        update={
+            "llm_model": "DeepSeek",
+            "llm_fallback_model": "GLM",
+            "local_models": {"C3": ["http://127.0.0.1:18080/v1"]},
+        }
+    )
+    monkeypatch.setattr(api, "get_settings", lambda: custom)
+
+    bad = submit(client, key="k-bad-model", body={**QUESTION, "model": "Unknown-70B"})
+    assert bad.status_code == 422
+    assert client.get("/runs/1").status_code == 404
+
+    ok = submit(client, key="k-c3", body={**QUESTION, "model": "C3"})
+    assert (ok.status_code, ok.json()) == (202, {"run_id": 1})
+    assert submit(client, key="k-c3", body={**QUESTION, "model": "C3"}).status_code == 202
+    assert submit(client, key="k-c3", body={**QUESTION, "model": "GLM"}).status_code == 409
+
+    held = lease.claim(db, 1, "worker-c3")
+    assert held is not None and held.model == "C3"
+    step = Step(0, "检索", "search_docs", '{"query": "甲公司"}', {"ok": True, "data": {}}, 0.8)
+    lease.commit_step(db, held, step)
+    lease.record_llm_call(
+        db,
+        held,
+        LLMCallRecord(
+            purpose="harness",
+            step_no=0,
+            turn_retry=0,
+            http_retry=0,
+            model="C3",
+            started_at=datetime(2026, 12, 12, 14, 0, tzinfo=UTC),
+            wait_ms=4,
+            first_token_ms=28,
+            duration_ms=310,
+            prompt_tokens=512,
+            completion_tokens=44,
+            status="ok",
+        ),
+    )
+
+    slim = client.get("/runs/1?include_steps=false").json()
+    assert slim["model"] == "C3"
+    att_slim = slim["attempts"][0]
+    assert att_slim["model"] == "C3"
+    assert att_slim["steps"] == []
+    assert att_slim["created_at"] is not None
+    assert att_slim["takeover_count"] == 0
+    assert len(att_slim["llm_calls"]) == 1
+    assert att_slim["llm_calls"][0]["prompt_tokens"] == 512
+
+    full = client.get("/runs/1").json()
+    assert len(full["attempts"][0]["steps"]) == 1
+    assert len(full["attempts"][0]["llm_calls"]) == 1
+
+    default_res = submit(client, key="k-default-model")
+    assert default_res.status_code == 202
+    assert client.get(f"/runs/{default_res.json()['run_id']}").json()["model"] == "DeepSeek"

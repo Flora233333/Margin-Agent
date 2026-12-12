@@ -170,6 +170,8 @@ class RunCreate(BaseModel):
     answer_format: Literal["num", "pct", "tf", "mcq", "multi", "date", "rank", "text"] | None = None
     # 没有引用就交答案时提醒一次（PLAN §5.8 ②）；评测回放、自训模型对照实验传 false，规则和以前一样
     require_citation: bool = True
+    # 评测回放可指定白名单内的模型（如 DeepSeek / C3）；页面默认不传，走 settings.llm_model
+    model: str | None = Field(default=None, min_length=1, max_length=64)
 
 
 class LoginBody(BaseModel):
@@ -212,6 +214,23 @@ class StepOut(BaseModel):
     llm_ms: int
 
 
+class LLMCallOut(BaseModel):
+    id: int
+    lease_epoch: int
+    purpose: str
+    step_no: int | None
+    turn_retry: int
+    http_retry: int
+    model: str
+    started_at: datetime
+    wait_ms: int
+    first_token_ms: int | None
+    duration_ms: int
+    prompt_tokens: int | None
+    completion_tokens: int | None
+    status: str
+
+
 class AttemptOut(BaseModel):
     attempt_no: int
     trigger: str
@@ -220,9 +239,12 @@ class AttemptOut(BaseModel):
     final: dict[str, Any] | None
     violation: str | None
     error: str | None
+    created_at: datetime
     started_at: datetime | None
     finished_at: datetime | None
+    takeover_count: int = 0
     steps: list[StepOut]
+    llm_calls: list[LLMCallOut] = Field(default_factory=list)
 
 
 class RunSummary(BaseModel):
@@ -344,6 +366,9 @@ def create_run(
     请求头写作 Idempotency-Key，FastAPI 会把参数名 idempotency_key 自动对应过去。
     """
     settings = get_settings()
+    chosen_model = settings.llm_model.strip() if body.model is None else body.model
+    if chosen_model not in settings.allowed_models():
+        raise HTTPException(422, f"模型不在允许列表中：{chosen_model}")
     run_id, _ = runs.create_run(
         db,
         user.id,
@@ -351,7 +376,7 @@ def create_run(
         body.question,
         body.options,
         body.answer_format,
-        settings.llm_model,
+        chosen_model,
         require_citation=body.require_citation,
         hourly_limit=settings.hourly_submission_limit,
     )
@@ -365,8 +390,14 @@ def list_runs(db: DB, user: User) -> list[RunSummary]:
 
 
 @app.get("/runs/{run_id}")
-def get_run(run_id: int, db: DB, user: User) -> RunDetail:
-    return RunDetail.model_validate(runs.get_run(db, user.id, run_id))
+def get_run(
+    run_id: int,
+    db: DB,
+    user: User,
+    include_steps: Annotated[bool, Query()] = True,
+) -> RunDetail:
+    """题目详情；?include_steps=false 跳过步骤查询（steps 返回空数组），保留状态与调用账本。"""
+    return RunDetail.model_validate(runs.get_run(db, user.id, run_id, include_steps=include_steps))
 
 
 @app.post("/runs/{run_id}/regenerate", status_code=202)
