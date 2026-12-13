@@ -410,13 +410,21 @@ function RunView({ run, runs, openedAt, onCreated, onRunsChanged, onQuotaChanged
                       steps={attempt.steps.length}
                       retrying={attempt.willRetry}
                     />
-                    <StandaloneCallLedger calls={meta?.llm_calls ?? []} onExpand={refreshMeta} />
+                    <StandaloneCallLedger
+                      calls={meta?.llm_calls ?? []}
+                      steps={attempt.steps}
+                      onExpand={refreshMeta}
+                    />
                   </>
                 )}
                 {attempt.status === 'cancelled' && (
                   <>
                     <Cancelled steps={attempt.steps.length} />
-                    <StandaloneCallLedger calls={meta?.llm_calls ?? []} onExpand={refreshMeta} />
+                    <StandaloneCallLedger
+                      calls={meta?.llm_calls ?? []}
+                      steps={attempt.steps}
+                      onExpand={refreshMeta}
+                    />
                   </>
                 )}
                 {/* 撰写完（执行结束）才显示回答：先结论、再逐字出现的正文（Answer.tsx） */}

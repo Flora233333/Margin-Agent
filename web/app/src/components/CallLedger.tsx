@@ -10,12 +10,15 @@
 import { useState } from 'react'
 import type { LLMCallOut } from '../api'
 import {
+  findWriteNoteCallIds,
   formatCallMs,
   formatCallStage,
   formatCallStatus,
   formatCallTokens,
   formatTokenSummary,
+  WRITE_NOTE_BADGE,
 } from '../callLedger'
+import type { StepEvent } from '../timeline'
 import { Icon } from './Icons'
 
 export function CallLedgerButton({
@@ -40,7 +43,16 @@ export function CallLedgerButton({
   )
 }
 
-export function CallLedgerPanel({ calls, open }: { calls: LLMCallOut[]; open: boolean }) {
+export function CallLedgerPanel({
+  calls,
+  steps,
+  open,
+}: {
+  calls: LLMCallOut[]
+  steps?: readonly StepEvent[]
+  open: boolean
+}) {
+  const noteCallIds = findWriteNoteCallIds(calls, steps)
   return (
     <div className={open ? 'collapsible call-ledger-collapse' : 'collapsible is-closed call-ledger-collapse'}>
       <div>
@@ -60,7 +72,7 @@ export function CallLedgerPanel({ calls, open }: { calls: LLMCallOut[]; open: bo
             </thead>
             <tbody>
               {calls.map((call, idx) => {
-                const stage = formatCallStage(call)
+                const stage = formatCallStage(call, { wroteNote: noteCallIds.has(call.id) })
                 const st = formatCallStatus(call.status)
                 return (
                   <tr key={call.id}>
@@ -68,7 +80,10 @@ export function CallLedgerPanel({ calls, open }: { calls: LLMCallOut[]; open: bo
                     <td>
                       <span>{stage.label}</span>
                       {stage.badges.map((b) => (
-                        <span key={b} className="call-badge">
+                        <span
+                          key={b}
+                          className={b === WRITE_NOTE_BADGE ? 'call-badge is-note' : 'call-badge'}
+                        >
                           {b}
                         </span>
                       ))}
@@ -97,9 +112,11 @@ export function CallLedgerPanel({ calls, open }: { calls: LLMCallOut[]; open: bo
 /** 失败或手动取消卡片下方独立挂载的调用账目行 + 可折叠明细表 */
 export function StandaloneCallLedger({
   calls,
+  steps,
   onExpand,
 }: {
   calls: LLMCallOut[]
+  steps?: readonly StepEvent[]
   onExpand?: () => void
 }) {
   const [open, setOpen] = useState(false)
@@ -120,7 +137,7 @@ export function StandaloneCallLedger({
         {tokenText && <span className="ledger"><span>{tokenText}</span></span>}
         <CallLedgerButton count={calls.length} open={open} onToggle={toggle} />
       </div>
-      <CallLedgerPanel calls={calls} open={open} />
+      <CallLedgerPanel calls={calls} steps={steps} open={open} />
     </div>
   )
 }

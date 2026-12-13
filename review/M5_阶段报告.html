@@ -181,7 +181,7 @@ figcaption { font-size: 13px; color: var(--muted); margin-top: 4px; }
   <div><a href="#d6">六、D6 错题归因与 20 题证据审计</a></div>
   <div><a href="#resume"><b>★ 七、简历 STAR 弹药与面试问答</b></a></div>
   <div><a href="#astra">八、分阶段 Astra 审查汇报</a></div>
-  <div><a href="#trade">九、等你确认的取舍（65～73）</a></div>
+  <div><a href="#trade">九、执行取舍（65～73，已确认定稿）</a></div>
   <div><a href="#next">十、测试地图与下一步</a></div>
 </div>
 
@@ -935,7 +935,7 @@ figcaption { font-size: 13px; color: var(--muted); margin-top: 4px; }
 </div>
 
 <!-- ============================================================ -->
-<h2 id="trade">九、等你确认的取舍（65～73）</h2>
+<h2 id="trade">九、执行取舍（65～73，作者已确认，D35 定稿）</h2>
 
 <p>每条按同一顺序写：<b>这是什么</b> → <b>我选了</b> → <b>另一种</b> → <b>代价</b> → <b>我的建议</b>。编号接续 M4（54～64），与 STATUS“执行中的取舍”、D35 一致。勾选进度保存在当前浏览器 <code>localStorage</code>。</p>
 
@@ -1048,7 +1048,7 @@ figcaption { font-size: 13px; color: var(--muted); margin-top: 4px; }
 <p><b>全量测试门禁全部通过</b>：后端单元 <b>114</b> 项、隔离 PostgreSQL/Redis 集成 <b>138</b> 项（M5 前 102、133），<code>ruff check src tests scripts</code> 与 <code>pip check</code> 零警告；前端 Vitest 单元 <b>36</b> 项、Playwright 端到端 <b>44</b> 项（M5 前 30、41），<code>oxlint</code>、<code>tsc -b</code> 与 Vite 生产构建零报错（<b>全仓合计 332 项自动化测试</b>）。Docker 服务栈已恢复默认 <code>compose.yaml</code> 配置。</p>
 
 <ol>
-  <li><b>你 review M5</b>：对照本报告和 <a href="02_代码导读/M5_评测回放与开发者视图.md">代码导读 M5</a> 查看提交 <code>M5-1</code>～<code>M5-7</code>，确认第九节的取舍 65～73（确认后 D35 定稿）。</li>
+  <li><b>作者 review 与收尾改进已完成（D35 定稿）</b>：已确认第九节的取舍 65～73，并在 <code>M5-8</code> 补齐了调用明细表的 <code>Write Note</code> 主题色角标及进 <code>200</code> 流后 <code>RemoteProtocolError / ReadError</code> 的单轮原地重做。</li>
   <li><b>全部线上实验 <code>D1～D6</code> 已 100% 闭环</b>：<code>DeepSeek (rc6c)</code>、<code>C3 (rc6c)</code>、<code>G4_NoteRL (rc6c)</code>、<code>G4_NoteRL (rc6c_v2)</code> 四批 320 次全链路 E80 Run 与五组消融产物均已落盘至本地 <code>outputs/m5_eval/</code>，Colab <code>L4</code> 显卡实例已停止释放（<code>Usage rate: 0.00/hr</code>）。</li>
   <li><b>下一里程碑 M6 交付</b>：Nginx 反向代理、Locust 压测报告、<code>/metrics</code> + Prometheus + Grafana 监控告警面板、README 与演示视频收官。</li>
 </ol>

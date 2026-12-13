@@ -4,6 +4,9 @@
  */
 
 import type { LLMCallOut } from './api'
+import type { StepEvent } from './timeline'
+
+export const WRITE_NOTE_BADGE = 'Write Note'
 
 export interface TokenTotals {
   prompt: number
@@ -37,8 +40,45 @@ export function formatTokenSummary(calls: LLMCallOut[]): string | null {
   return withUsage < totalCalls ? `${base}（${withUsage}/${totalCalls} 笔）` : base
 }
 
-/** 调用所属阶段与重试 / 接管角标；步骤序号与右侧来源卡片“第 k 步引用”保持同一编号起点 */
-export function formatCallStage(call: LLMCallOut): { label: string; badges: string[] } {
+/**
+ * 找出实际触发了笔记压缩（write_note 成功）的那几笔模型调用 id。
+ *
+ * 为什么按“同一步最后一条成功（ok）的主循环调用”匹配，而不是只看 step_no：
+ *   同一步（step_no）在落库前可能先经历过 HTTP 429/断连重试、流式超时单轮重做，
+ *   或旧 worker 崩溃前未提交步骤的孤儿调用；只有该步最后那笔成功的调用真正产出了 write_note。
+ */
+export function findWriteNoteCallIds(
+  calls: readonly LLMCallOut[],
+  steps: readonly Pick<StepEvent, 'step_no' | 'tool_name' | 'result'>[] = [],
+): Set<number> {
+  const noteSteps = new Set<number>()
+  for (const step of steps) {
+    if (step.tool_name === 'write_note' && step.result.ok === true) {
+      noteSteps.add(step.step_no)
+    }
+  }
+  if (noteSteps.size === 0) {
+    return new Set()
+  }
+  const lastOkByStep = new Map<number, number>()
+  for (const call of calls) {
+    if (
+      call.purpose === 'harness' &&
+      call.step_no !== null &&
+      call.status === 'ok' &&
+      noteSteps.has(call.step_no)
+    ) {
+      lastOkByStep.set(call.step_no, call.id)
+    }
+  }
+  return new Set(lastOkByStep.values())
+}
+
+/** 调用所属阶段与笔记压缩 / 重试 / 接管角标；步骤序号与右侧来源卡片“第 k 步引用”保持同一编号起点 */
+export function formatCallStage(
+  call: LLMCallOut,
+  options: { wroteNote?: boolean } = {},
+): { label: string; badges: string[] } {
   let label = call.purpose
   if (call.purpose === 'understand') {
     label = '理解题目'
@@ -48,6 +88,9 @@ export function formatCallStage(call: LLMCallOut): { label: string; badges: stri
     label = call.step_no !== null ? `第 ${call.step_no} 步` : '主循环'
   }
   const badges: string[] = []
+  if (options.wroteNote) {
+    badges.push(WRITE_NOTE_BADGE)
+  }
   if (call.turn_retry > 0) {
     badges.push('单轮重做')
   }

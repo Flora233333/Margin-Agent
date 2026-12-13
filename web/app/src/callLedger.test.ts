@@ -1,12 +1,14 @@
 import { describe, expect, test } from 'vitest'
 import type { LLMCallOut } from './api'
 import {
+  findWriteNoteCallIds,
   formatCallMs,
   formatCallStage,
   formatCallStatus,
   formatCallTokens,
   formatTokenSummary,
   summarizeCallTokens,
+  WRITE_NOTE_BADGE,
 } from './callLedger'
 
 function makeCall(overrides: Partial<LLMCallOut> = {}): LLMCallOut {
@@ -86,6 +88,25 @@ describe('CallLedger 单行格式化', () => {
     ).toEqual({
       label: '第 3 步',
       badges: ['单轮重做', '重试 #2', '接管 e2'],
+    })
+  })
+
+  test('写笔记压缩步骤仅在最终成功的主循环调用上标识 Write Note，不误标前置失败重试行', () => {
+    const calls = [
+      makeCall({ id: 10, purpose: 'harness', step_no: 13, status: 'RemoteProtocolError' }),
+      makeCall({ id: 11, purpose: 'harness', step_no: 13, http_retry: 1, status: 'ok' }),
+      makeCall({ id: 12, purpose: 'harness', step_no: 14, status: 'ok' }),
+    ]
+    const steps = [
+      { step_no: 13, tool_name: 'write_note', result: { ok: true, data: { revision: 1 } } },
+      { step_no: 14, tool_name: 'write_note', result: { ok: false, error: 'bad_args' } },
+    ]
+    const noteIds = findWriteNoteCallIds(calls, steps)
+    expect([...noteIds]).toEqual([11])
+    expect(formatCallStage(calls[0], { wroteNote: noteIds.has(calls[0].id) }).badges).toEqual([])
+    expect(formatCallStage(calls[1], { wroteNote: noteIds.has(calls[1].id) })).toEqual({
+      label: '第 13 步',
+      badges: [WRITE_NOTE_BADGE, '重试 #1'],
     })
   })
 

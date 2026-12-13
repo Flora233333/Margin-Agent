@@ -46,10 +46,17 @@ from .tools import ToolRegistry
 
 MAX_FORMAT_RETRIES = 6
 
-# 单轮模型调用超时或流式半截断开时，允许从本轮开头原地重做 1 次（PLAN §5.2，M4-1）。
-# 注意：M3b 的第 1 层重试只管“还没收到 200 响应头”的建连/429/502/503；一旦进入流式生成后卡满
-# 60 秒（ReadTimeout）、拖满 180 秒（LLMTimeout）或断流（LLMIncompleteStream），由这里重做 1 次。
-TURN_RETRYABLE_ERRORS = (LLMTimeout, LLMIncompleteStream, httpx.ReadTimeout)
+# 单轮模型调用超时或流式半截断开时，允许从本轮开头原地重做 1 次（PLAN §5.2，M4-1 / M5-8）。
+# 注意：M3b 的第 1 层重试只管“还没收到 200 响应头”的建连/429/502/503；一旦跨过 200 响应头进入流式
+# 生成后卡满 60 秒（ReadTimeout）、拖满 180 秒（LLMTimeout）、缺 [DONE]（LLMIncompleteStream），
+# 或底层 TCP / chunked 传输中途闪断（RemoteProtocolError / ReadError），由这里原地重做 1 次。
+TURN_RETRYABLE_ERRORS = (
+    LLMTimeout,
+    LLMIncompleteStream,
+    httpx.ReadTimeout,
+    httpx.RemoteProtocolError,
+    httpx.ReadError,
+)
 
 
 class EpisodeStopped(Exception):

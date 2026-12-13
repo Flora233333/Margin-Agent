@@ -319,7 +319,7 @@ export function Answer(props: Props) {
               <CallLedgerButton count={calls.length} open={callsOpen} onToggle={toggleCalls} />
             )}
           </div>
-          {calls.length > 0 && <CallLedgerPanel calls={calls} open={callsOpen} />}
+          {calls.length > 0 && <CallLedgerPanel calls={calls} steps={attempt.steps} open={callsOpen} />}
         </>
       )}
     </section>

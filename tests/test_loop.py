@@ -317,6 +317,8 @@ def test_checkpoint_resume_after_finalize_makes_zero_llm_calls(make_registry):
         LLMTimeout("单轮超过 180 秒"),
         httpx.ReadTimeout("流式静默超过 60 秒"),
         LLMIncompleteStream("未收到 [DONE] 断流"),
+        httpx.RemoteProtocolError("已收 200 头后 chunked 传输中途断开"),
+        httpx.ReadError("流式读取途中底层连接被重置"),
     ],
 )
 def test_single_turn_timeout_or_broken_stream_retries_once_with_clean_context(

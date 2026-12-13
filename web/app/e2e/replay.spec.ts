@@ -301,3 +301,74 @@ test('失败卡片下方展示独立调用明细，点开时重新拉取兜住�
   await expect(standalone).toContainText('Token 200 入 / 40 出（1/2 笔）')
   expect(errors).toEqual([])
 })
+
+test('调用明细在写笔记压缩那一步展示 Write Note 特殊角标（M5-5）', async ({ page }) => {
+  const errors = collectErrors(page)
+  const runId = await replayId(page, 'text_long')
+
+  await page.route((url) => url.pathname === `/api/runs/${runId}`, async (route) => {
+    const response = await route.fetch()
+    const detail = await response.json()
+    detail.attempts[0].llm_calls = [
+      {
+        id: 201,
+        lease_epoch: 1,
+        purpose: 'harness',
+        step_no: 7,
+        turn_retry: 0,
+        http_retry: 0,
+        model: 'DeepSeek',
+        started_at: '2026-12-12T10:00:10Z',
+        wait_ms: 0,
+        first_token_ms: null,
+        duration_ms: 300,
+        prompt_tokens: null,
+        completion_tokens: null,
+        status: 'RemoteProtocolError',
+      },
+      {
+        id: 202,
+        lease_epoch: 1,
+        purpose: 'harness',
+        step_no: 7,
+        turn_retry: 0,
+        http_retry: 1,
+        model: 'DeepSeek',
+        started_at: '2026-12-12T10:00:12Z',
+        wait_ms: 0,
+        first_token_ms: 420,
+        duration_ms: 1900,
+        prompt_tokens: 26711,
+        completion_tokens: 229,
+        status: 'ok',
+      },
+      {
+        id: 203,
+        lease_epoch: 1,
+        purpose: 'harness',
+        step_no: 8,
+        turn_retry: 0,
+        http_retry: 0,
+        model: 'DeepSeek',
+        started_at: '2026-12-12T10:00:15Z',
+        wait_ms: 0,
+        first_token_ms: 310,
+        duration_ms: 1200,
+        prompt_tokens: 4595,
+        completion_tokens: 165,
+        status: 'ok',
+      },
+    ]
+    await route.fulfill({ response, json: detail })
+  })
+
+  await page.goto(`/runs/${runId}`)
+  await page.getByRole('button', { name: '调用明细 (3)' }).click()
+  const rows = page.locator('.call-ledger-table tbody tr')
+  await expect(rows).toHaveCount(3)
+  await expect(rows.nth(0).locator('.call-badge.is-note')).toHaveCount(0)
+  await expect(rows.nth(1).locator('.call-badge.is-note')).toHaveText('Write Note')
+  await expect(rows.nth(1)).toContainText('重试 #1')
+  await expect(rows.nth(2).locator('.call-badge.is-note')).toHaveCount(0)
+  expect(errors).toEqual([])
+})

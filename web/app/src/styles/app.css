@@ -279,6 +279,11 @@
   font-size: 0.6875rem;
   color: var(--ink-soft);
 }
+.call-badge.is-note {
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--rule));
+  background: var(--accent-wash);
+  color: var(--accent);
+}
 .call-status {
   font-family: var(--font-mono);
 }
