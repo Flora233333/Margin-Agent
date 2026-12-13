@@ -17,6 +17,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -109,14 +110,47 @@ def cleanup_loadtest_data(prefix: str = "lt_") -> dict[str, int]:
     return {"deleted_users": len(user_ids), "deleted_runs": len(run_ids)}
 
 
-def _login_client(gateway: str, username: str, password: str) -> httpx.Client:
+def _login_client(
+    gateway: str,
+    username: str,
+    password: str,
+    *,
+    transport: httpx.BaseTransport | None = None,
+) -> httpx.Client:
+    """建立已登录的会话客户端。
+
+    注意两点真实运行细节：
+      1. api 容器刚被 compose 重建换 IP 后的 <= 10s 内，Nginx DNS 缓存（valid=10s）可能短暂返 502，
+         这里对 502 / 503 / 504 与连接异常设置 12 秒重试窗口；
+      2. httpx 0.28+ 在首次发送请求后已将客户端置为 OPENED 状态，调用方搭配 contextlib.closing()
+         确保退出时关闭连接池，避免二次调用 Client.__enter__ 报错。
+    """
     origin = gateway.rstrip("/")
-    client = httpx.Client(base_url=origin, headers={"Origin": origin}, timeout=30.0)
-    resp = client.post("/api/auth/login", json={"username": username, "password": password})
-    if resp.status_code != 200:
-        client.close()
-        raise RuntimeError(f"{username} 登录失败：HTTP {resp.status_code} {resp.text}")
-    return client
+    client = httpx.Client(
+        base_url=origin,
+        headers={"Origin": origin},
+        timeout=30.0,
+        transport=transport,
+    )
+    deadline = time.monotonic() + 12.0
+    last_err = ""
+    while True:
+        try:
+            resp = client.post(
+                "/api/auth/login", json={"username": username, "password": password}
+            )
+            if resp.status_code == 200:
+                return client
+            last_err = f"HTTP {resp.status_code} {resp.text}"
+            if resp.status_code not in (502, 503, 504) or time.monotonic() >= deadline:
+                break
+        except httpx.TransportError as exc:
+            last_err = repr(exc)
+            if time.monotonic() >= deadline:
+                break
+        time.sleep(0.5)
+    client.close()
+    raise RuntimeError(f"{username} 登录失败：{last_err}")
 
 
 def _wait_runs_settled(
@@ -145,7 +179,7 @@ def run_warmup(gateway: str, password: str) -> dict[str, Any]:
     """压测前单题预热：确认 BM25 索引缓存、embedding 服务与 Worker 池全部热身就绪。"""
     seed_users(password, ["lt_user_01"])
     t0 = time.perf_counter()
-    with _login_client(gateway, "lt_user_01", password) as client:
+    with closing(_login_client(gateway, "lt_user_01", password)) as client:
         resp = client.post(
             "/api/runs",
             json={"question": CORPUS_QUESTIONS[0]},
@@ -336,8 +370,8 @@ def run_l1b_fairness(gateway: str, password: str, out_dir: Path) -> dict[str, An
 
     burst_runs: list[int] = []
     with (
-        _login_client(gateway, "lt_burst", password) as c_burst,
-        _login_client(gateway, "lt_newcomer", password) as c_new,
+        closing(_login_client(gateway, "lt_burst", password)) as c_burst,
+        closing(_login_client(gateway, "lt_newcomer", password)) as c_new,
     ):
         # 先让大户交 1 题留下 user_dispatch.last_sent_at，随后一口气连交 14 题（共 15 题）
         for i in range(15):
@@ -479,7 +513,7 @@ def run_l2_quota_atomicity(gateway: str, password: str, out_dir: Path) -> dict[s
     prefilled_run_ids: list[int] = []
     accepted_run_ids: list[int] = []
     try:
-        with _login_client(gateway, "lt_quota", password) as probe_client:
+        with closing(_login_client(gateway, "lt_quota", password)) as probe_client:
             me = probe_client.get("/api/auth/me").json()
             quota_limit = int(me["quota_limit"])
             target_remaining = min(10, quota_limit)
@@ -550,7 +584,7 @@ def run_l2_quota_atomicity(gateway: str, password: str, out_dir: Path) -> dict[s
         # 无论成功或异常退出，一律取消全部预填与并发阶段建出的任务，绝不遗留排队污染后续实验
         to_cancel = [*prefilled_run_ids, *accepted_run_ids]
         if to_cancel:
-            with _login_client(gateway, "lt_quota", password) as cleaner:
+            with closing(_login_client(gateway, "lt_quota", password)) as cleaner:
                 for rid in to_cancel:
                     cleaner.post(f"/api/runs/{rid}/cancel", json={})
 

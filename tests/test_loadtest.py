@@ -390,3 +390,30 @@ def test_verify_run_batch_strictly_distinguishes_four_outcomes_and_sse_will_retr
     )
     assert missing_terminal_ev.outcome == "invalid"
     assert missing_terminal_ev.reason == "ledger_invariant_failed"
+
+
+def test_login_client_tolerates_transient_gateway_502_and_closes_cleanly():
+    """api 热重建后的 Nginx DNS 窗口可能短暂返 502，且 httpx 0.28+ 客户端需由 closing 安全关闭。"""
+    from contextlib import closing
+
+    from loadtest.run_suite import _login_client
+
+    login_calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal login_calls
+        if request.url.path == "/api/auth/login":
+            login_calls += 1
+            if login_calls == 1:
+                return httpx.Response(502, text="Bad Gateway")
+            return httpx.Response(200, json={"username": "lt_user_01"})
+        return httpx.Response(200, json={"ok": True})
+
+    transport = httpx.MockTransport(handler)
+    with closing(
+        _login_client("http://localhost:8080", "lt_user_01", "temp-pass", transport=transport)
+    ) as client:
+        resp = client.get("/api/health")
+        assert resp.status_code == 200
+    assert login_calls == 2
+    assert client.is_closed is True
