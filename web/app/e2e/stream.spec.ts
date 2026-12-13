@@ -4,7 +4,7 @@
  */
 
 import { expect, type Page } from '@playwright/test'
-import { collectErrors, frames, itemCount, MOCK_API, recordFrames, submit, test, waitSettled } from './support'
+import { collectErrors, frames, itemCount, MOCK_API, recordFrames, replayId, submit, test, waitSettled } from './support'
 
 /** 等过程区里至少有 n 项（一轮会同时多出思考和工具两项，“恰好 n 项”可能被跳过） */
 async function atLeast(page: Page, n: number): Promise<void> {
@@ -271,4 +271,36 @@ test('执行中点击顶栏“停止”立即收起为已取消，刷新后历�
   await expect(page.locator('.attempt-head')).toHaveText(['第 1 次执行', '第 2 次执行（重新生成）'])
   await waitSettled(page)
   await expect(page.locator('.attempt:last-child .answer')).toBeVisible()
+})
+
+test('服务端非终态断开 200 事件流：浏览器原生 EventSource 带 Last-Event-ID 自动续上，步骤不重不漏（M6-1）', async ({ page }) => {
+  const errors = collectErrors(page)
+  const id = await submit(page, 'text_long')
+  await atLeast(page, 4)
+
+  // 主动关闭当前 200 SSE 连接，但服务端仍立即可连（不返 502）：
+  // 此时 EventSource 不会进入 CLOSED，而是由浏览器原生重连原地址（?after=0）并附带 Last-Event-ID 请求头
+  await page.request.post(`${MOCK_API}/__drop/${id}`)
+
+  await waitSettled(page)
+  await expect(page.locator('.steps > .step')).toHaveCount(itemCount('text_long'))
+  const liveStepTexts = await page.locator('.steps > .step').allTextContents()
+  expect(errors).toEqual([])
+
+  const reqResp = await page.request.get(`${MOCK_API}/__event_requests/${id}`)
+  const eventRequests = (await reqResp.json()) as Array<{ after: string | null; lastEventId: string | null }>
+  expect(eventRequests.length).toBeGreaterThanOrEqual(2)
+  expect(eventRequests[0]).toEqual({ after: '0', lastEventId: null })
+  const resumed = eventRequests.find((r) => r.lastEventId !== null)
+  expect(resumed).toBeDefined()
+  expect(resumed!.after).toBe('0')
+  expect(Number(resumed!.lastEventId)).toBeGreaterThan(0)
+
+  // 与完整静态回放题逐项比对文本顺序（首项实时态保留“正在理解题目…”叠层防高度跳变，第 2 项起逐字相等）
+  const refId = await replayId(page, 'text_long')
+  await page.goto(`/runs/${refId}`)
+  await waitSettled(page)
+  const refStepTexts = await page.locator('.steps > .step').allTextContents()
+  expect(liveStepTexts[0]).toContain(refStepTexts[0])
+  expect(liveStepTexts.slice(1)).toEqual(refStepTexts.slice(1))
 })

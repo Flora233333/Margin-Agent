@@ -4,6 +4,7 @@
 #
 #   基础服务  postgres、rabbitmq、redis、embedding（官方镜像）
 #   应用服务  migrate（执行迁移后退出）、api、worker、dispatcher（同一个应用镜像，命令不同）
+#   前端网关  web（React 静态包 + Nginx 反向代理，默认 http://localhost:8080）
 
 # 应用服务的公共配置（YAML 锚点 &app，下面用 <<: *app 引用，避免抄四遍）
 x-app: &app
@@ -125,15 +126,39 @@ services:
   api:
     <<: *app
     # --timeout-graceful-shutdown：停止时最多等 5 秒就断开还开着的 SSE 连接（它们自己不会结束），
-    # 否则要等到 docker 10 秒后强杀；前端会带着 ?after= 重连，不丢事件
-    command: uvicorn margin.api:app --host 0.0.0.0 --port 8000 --timeout-graceful-shutdown 5
+    # 否则要等到 docker 10 秒后强杀；前端会带着 Last-Event-ID 或 ?after= 重连，不丢事件。
+    # --proxy-headers / --forwarded-allow-ips：只信任容器内网网段与本机回环发来的 X-Forwarded-For，
+    # 让登录限流拿到 Nginx 传过来的真实客户端 IP（对外公网部署时去掉下方 8000 宿主机映射并收紧为网关地址）。
+    command: >
+      uvicorn margin.api:app --host 0.0.0.0 --port 8000 --timeout-graceful-shutdown 5
+      --proxy-headers --forwarded-allow-ips "${MARGIN_FORWARDED_ALLOW_IPS:-172.16.0.0/12,127.0.0.1}"
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
       migrate:
         condition: service_completed_successfully
+      redis:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  web:
+    # 前端静态页面 + Nginx 反向代理（统一对外入口：浏览器访问 http://localhost:8080，同源 /api/... 转发到 api:8000）
+    build:
+      context: .
+      dockerfile: web/Dockerfile
+    image: margin-web
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${MARGIN_WEB_PORT:-8080}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/healthz >/dev/null || exit 1"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -151,6 +176,8 @@ services:
       migrate:
         condition: service_completed_successfully
       rabbitmq:
+        condition: service_healthy
+      redis:
         condition: service_healthy
       embedding:
         condition: service_healthy

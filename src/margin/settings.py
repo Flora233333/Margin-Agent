@@ -60,10 +60,11 @@ class Settings(BaseSettings):
     embedding_base_url: str = ""  # 留空 = 不开向量检索，只用 BM25 + 别名两路
     embedding_model: str = "rc6-local-qwen3emb06b-q8_0-v2"
 
-    # ---- 登录（M3a）----
+    # ---- 登录与网关（M3a / M6）----
     # 改数据的请求只接受这些来源（Origin 头，api.check_origin）：网页从哪个地址打开就填哪个。
-    # 开发时是 Vite 的地址；环境变量写 JSON，例如 MARGIN_ALLOWED_ORIGINS=["https://margin.example.com"]
-    allowed_origins: list[str] = ["http://localhost:5173"]
+    # 默认同时放行 Compose Nginx 网关（8080）与本地 Vite 开发服务（5173）；
+    # 上线换域名时写 JSON，例如 MARGIN_ALLOWED_ORIGINS=["https://margin.example.com"]
+    allowed_origins: list[str] = ["http://localhost:8080", "http://localhost:5173"]
     # session cookie 只走 HTTPS（Secure 属性）。开发是 http，打开了浏览器就不发 cookie；
     # M6 上 HTTPS 后设 true
     cookie_secure: bool = False

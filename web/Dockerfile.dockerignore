@@ -1,0 +1,14 @@
+# 前端镜像专用忽略清单（BuildKit 构建 -f web/Dockerfile 时自动读取本文件，不改动后端根 .dockerignore）。
+# 默认排除所有路径，仅白名单放行前端构建输入与 Nginx 配置：
+# 既不把宿主机 node_modules / 语料缓存送进构建上下文，也彻底隔离未进部署范围的 web/design/ 设计稿。
+*
+!web/app/package.json
+!web/app/package-lock.json
+!web/app/index.html
+!web/app/tsconfig.json
+!web/app/tsconfig.app.json
+!web/app/tsconfig.node.json
+!web/app/vite.config.ts
+!web/app/public/**
+!web/app/src/**
+!deploy/nginx/default.conf

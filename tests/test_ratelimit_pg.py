@@ -9,6 +9,7 @@ import time
 import pytest
 from conftest import ORIGIN, PASSWORD
 from fastapi.testclient import TestClient
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from margin.api import app, get_login_limiter
 from margin.auth import set_password
@@ -128,3 +129,44 @@ def test_login_is_refused_when_redis_is_down(db, make_client):
 
     assert (response.status_code, response.json()) == (503, {"detail": "暂时无法登录，请稍后再试"})
     assert client.get("/auth/me").json() == {"username": "dev", "quota_used": 0, "quota_limit": 20}
+
+
+def test_trusted_proxy_forwards_real_client_ip_while_untrusted_peer_cannot_spoof_it(
+    db, make_client
+):
+    """放到 Nginx 后面时（compose.yaml 的 --proxy-headers --forwarded-allow-ips）：
+    1. 来自受信容器网段（172.18.0.5）的转发请求按 X-Forwarded-For 区分真实浏览器 IP，
+       同一个 Nginx 后面的两个用户不会共用一份限流额度；
+    2. 不在受信网段里的直连对端（198.51.100.99）就算每次换一个假 X-Forwarded-For，
+       也会被忽略并按真实连接 IP 在第 11 次锁住。"""
+    make_client(login=False)  # 注入测试库依赖并清空旧的 login:* 计数
+    set_password(db, "test_a", PASSWORD)
+    set_password(db, "test_b", PASSWORD)
+    proxied_app = ProxyHeadersMiddleware(app, trusted_hosts="172.16.0.0/12,127.0.0.1")
+
+    via_nginx = TestClient(proxied_app, headers={"Origin": "http://localhost:8080"},
+                           client=("172.18.0.5", 50000))
+    for _ in range(10):
+        resp = via_nginx.post("/auth/login", json=WRONG,
+                              headers={"X-Forwarded-For": "203.0.113.10"})
+        assert resp.status_code == 401
+
+    locked_ip = via_nginx.post("/auth/login", json=RIGHT,
+                               headers={"X-Forwarded-For": "203.0.113.10"})
+    other_ip_behind_same_nginx = via_nginx.post(
+        "/auth/login", json=RIGHT, headers={"X-Forwarded-For": "203.0.113.11"}
+    )
+    assert locked_ip.status_code == 429
+    assert other_ip_behind_same_nginx.status_code == 200
+
+    untrusted_direct = TestClient(proxied_app, headers={"Origin": ORIGIN},
+                                  client=("198.51.100.99", 50001))
+    spoofed_statuses = [
+        untrusted_direct.post(
+            "/auth/login",
+            json={"username": "test_b", "password": "wrong password"},
+            headers={"X-Forwarded-For": f"198.51.100.{i}"},
+        ).status_code
+        for i in range(1, 12)
+    ]
+    assert spoofed_statuses == [401] * 10 + [429]

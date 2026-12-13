@@ -21,7 +21,10 @@ def run_count(db):
         return conn.execute(text("SELECT count(*) FROM runs")).scalar_one()
 
 
-@pytest.mark.parametrize("origin", ["https://evil.example", "http://localhost:5174", None])
+@pytest.mark.parametrize(
+    "origin",
+    ["https://evil.example", "http://localhost:5174", "http://localhost:8081", None],
+)
 def test_post_from_another_site_is_rejected_and_creates_nothing(db, client, origin):
     """登录着的用户被别的网站的页面借 cookie 发 POST：拒绝，库里不多一道题（实验 A4 的自动化版本）。
     端口不同也算别的来源；没带 Origin 的（不是浏览器发的）也拒绝。"""
@@ -69,3 +72,21 @@ def test_session_cookie_is_samesite_lax_and_secure_only_when_configured(db, make
     assert plain.startswith(f"{SESSION_COOKIE}=") and "SameSite=lax" in plain
     assert "Secure" not in plain
     assert "Secure" in secure
+
+
+def test_nginx_gateway_8080_and_vite_dev_5173_origins_are_both_allowed(db, client):
+    """M6 默认同时放行容器 Nginx 网关（8080）与本地 Vite 开发服务（5173），开箱无需手改 .env。"""
+    via_gateway = client.post(
+        "/runs",
+        json=QUESTION,
+        headers={"Idempotency-Key": "k-8080", "Origin": "http://localhost:8080"},
+    )
+    via_vite = client.post(
+        "/runs",
+        json=QUESTION,
+        headers={"Idempotency-Key": "k-5173", "Origin": "http://localhost:5173"},
+    )
+
+    assert via_gateway.status_code == 202
+    assert via_vite.status_code == 202
+    assert run_count(db) == 2

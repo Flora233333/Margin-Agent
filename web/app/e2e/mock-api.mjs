@@ -19,6 +19,10 @@
  *   POST /__stall/{id}?down_ms=N
  *                        这道题现有的连接从此一个字都不发、也不关（模拟“半死”的连接）；
  *                        之后 N 毫秒内新连接都返回 502（模拟 API 进程重启中，Vite 代理就是这样回的），再之后照常
+ *   POST /__drop/{id}    直接断开这道题现有的事件流连接，但新连接立刻恢复 200（模拟 API 优雅停机瞬间切流或网关空闲断连，
+ *                        触发浏览器 EventSource 原生带 Last-Event-ID 自动重连）
+ *   GET  /__event_requests/{id}
+ *                        返回这道题收到过的 /events 请求记录（各自的 after 查询参数与 Last-Event-ID 请求头）
  *   POST /__slow?name=X&batches=N&gap_ms=M
  *                        新建一道已结束的题（固定数据 X），打开时补发的历史分成 N 批、每批之间隔 M 毫秒（模拟慢网络），
  *                        返回 { id }。不出现在 /__ids 里，不影响按名字打开的其他测试
@@ -77,6 +81,7 @@ function newRun(id, name, live, owner = 'dev') {
     playToken: 0, // 每次启动或取消回放递增，旧定时回放见序号变了立即停手（M4-5）
     published: [], // 已经发生的持久事件
     subscribers: new Set(),
+    eventRequests: [], // 每次 /events 连接带过来的 { after, lastEventId }
     running: false,
     downUntil: 0, // 在这个时刻之前 /events 返回 502
     waitSlotMs,
@@ -489,6 +494,17 @@ const server = createServer(async (request, response) => {
     run.downUntil = Date.now() + Number(url.searchParams.get('down_ms') ?? 0)
     return sendJson(response, 200, { ok: true })
   }
+  if (request.method === 'POST' && (match = path.match(/^\/__drop\/(\d+)$/))) {
+    const run = runs.get(Number(match[1]))
+    for (const subscriber of [...run.subscribers]) {
+      subscriber.end()
+    }
+    return sendJson(response, 200, { ok: true })
+  }
+  if (request.method === 'GET' && (match = path.match(/^\/__event_requests\/(\d+)$/))) {
+    const run = runs.get(Number(match[1]))
+    return sendJson(response, 200, run?.eventRequests ?? [])
+  }
   if (request.method === 'POST' && path === '/__slow') {
     const run = newRun(nextLiveId++, url.searchParams.get('name'), false)
     run.slow = { batches: Number(url.searchParams.get('batches')), gap: Number(url.searchParams.get('gap_ms')) }
@@ -597,6 +613,10 @@ const server = createServer(async (request, response) => {
       return sendJson(response, 202, { attempt_no: run.played })
     }
     if (request.method === 'GET' && match[2] === '/events') {
+      run.eventRequests.push({
+        after: url.searchParams.get('after'),
+        lastEventId: request.headers['last-event-id'] ?? null,
+      })
       if (Date.now() < run.downUntil) {
         return sendJson(response, 502, { detail: 'API 重启中' })
       }

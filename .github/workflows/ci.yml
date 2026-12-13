@@ -74,3 +74,99 @@ jobs:
           name: playwright-results
           path: web/app/test-results/
           retention-days: 7
+
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: 校验 Compose 配置并构建前后端生产镜像
+        run: |
+          cp .env.example .env
+          docker compose config --quiet
+          docker compose build api web
+      - name: 校验 Nginx 反向代理路径剥离、防伪造头、/metrics 屏蔽与 SPA 回退
+        run: |
+          # 检查生产静态目录未包含未纳入部署的指定设计稿文件
+          docker run --rm margin-web sh -c 'test ! -e /usr/share/nginx/html/login-3d.html'
+
+          docker network create ci-gateway-net
+          # 起一个最小假上游充当 api:8000，原样回显收到的路径和 X-Forwarded-For 头
+          docker run -d --name ci-fake-api --network ci-gateway-net --network-alias api \
+            margin-app python -c '
+          import json
+          from http.server import BaseHTTPRequestHandler, HTTPServer
+          class H(BaseHTTPRequestHandler):
+              def do_GET(self):
+                  body = json.dumps({
+                      "ok": True,
+                      "path": self.path,
+                      "xff": self.headers.get("X-Forwarded-For"),
+                  }).encode()
+                  self.send_response(200)
+                  self.send_header("Content-Type", "application/json")
+                  self.send_header("Content-Length", str(len(body)))
+                  self.end_headers()
+                  self.wfile.write(body)
+          HTTPServer(("0.0.0.0", 8000), H).serve_forever()
+          '
+          docker run -d --name ci-web --network ci-gateway-net -p 127.0.0.1:18080:80 margin-web
+
+          python3 - <<'PY'
+          import json
+          import re
+          import time
+          import urllib.error
+          import urllib.request
+
+          base = "http://127.0.0.1:18080"
+          # 同时等待 Nginx 本地探针与后端假上游均就绪，消除容器并发启动时的瞬态 502 竞态
+          for _ in range(30):
+              try:
+                  with urllib.request.urlopen(f"{base}/healthz", timeout=2) as h_resp:
+                      healthz_ok = h_resp.status == 200 and h_resp.read().decode().strip() == "ok"
+                  with urllib.request.urlopen(f"{base}/api/health", timeout=2) as a_resp:
+                      api_ok = a_resp.status == 200
+                  if healthz_ok and api_ok:
+                      break
+              except Exception:
+                  time.sleep(0.5)
+          else:
+              raise SystemExit("ci-web 或 ci-fake-api 未在超时内就绪")
+
+          # 1. /api/ 前缀剥离 + 查询参数保留 + X-Forwarded-For 覆盖防伪造
+          req = urllib.request.Request(
+              f"{base}/api/health?probe=1",
+              headers={"X-Forwarded-For": "1.2.3.4"},
+          )
+          with urllib.request.urlopen(req, timeout=3) as resp:
+              assert resp.status == 200
+              payload = json.loads(resp.read().decode())
+              assert payload["path"] == "/health?probe=1", payload
+              assert payload["xff"] and "1.2.3.4" not in payload["xff"], payload
+
+          # 2. 内部监控端点与缺失静态资源一律返回 404，且 404 不得带 immutable 强缓存头
+          for blocked in ("/api/metrics", "/api/metrics/", "/metrics", "/assets/nonexistent.js"):
+              try:
+                  urllib.request.urlopen(f"{base}{blocked}", timeout=3)
+                  raise AssertionError(f"{blocked} 应当返回 404")
+              except urllib.error.HTTPError as err:
+                  assert err.code == 404, (blocked, err.code)
+                  assert "immutable" not in (err.headers.get("Cache-Control") or ""), blocked
+
+          # 3. 前端路由 /runs/123 回退到 index.html（no-cache），真实指纹资源返回 200（immutable）
+          with urllib.request.urlopen(f"{base}/runs/123", timeout=3) as resp:
+              assert resp.status == 200
+              assert "no-cache" in (resp.headers.get("Cache-Control") or "")
+              html = resp.read().decode("utf-8")
+              assert '<div id="root"></div>' in html
+          asset_match = re.search(r'/assets/[^"\']+\.js', html)
+          assert asset_match, html
+          with urllib.request.urlopen(f"{base}{asset_match.group(0)}", timeout=3) as a_resp:
+              assert a_resp.status == 200
+              assert "immutable" in (a_resp.headers.get("Cache-Control") or "")
+          PY
+      - if: always()
+        name: 清理网关测试容器
+        run: |
+          docker rm -f ci-web ci-fake-api >/dev/null 2>&1 || true
+          docker network rm ci-gateway-net >/dev/null 2>&1 || true
