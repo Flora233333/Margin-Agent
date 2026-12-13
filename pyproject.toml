@@ -41,7 +41,7 @@ dependencies = [
 dense = ["chromadb==1.5.9"]
 
 [dependency-groups]
-dev = ["pytest>=8", "ruff>=0.6"]
+dev = ["pytest>=8", "ruff>=0.6", "locust>=2.32"]
 
 [build-system]
 requires = ["hatchling"]

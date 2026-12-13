@@ -1,0 +1,60 @@
+# 压测与故障注入专用覆盖配置（绝不修改本地 .env，下线即恢复默认真实模型环境）：
+#   启用：docker compose -f compose.yaml -f compose.loadtest.yaml up -d --wait
+#   退出：docker compose up -d --remove-orphans
+#
+# 原理：在同一内网新增真实工具协议假网关 mock-llm（复用 margin-app 镜像、只读挂载 ./scripts），
+# 并通过环境变量覆盖把 api / worker / dispatcher 的主模型（DeepSeek）与备用模型（GLM）统一指向它。
+# 检索（BM25 + 别名 + pgvector）、引文逐字核验、上下文笔记压缩、Redis 信号量、Outbox 与 SSE 全走真实生产代码。
+
+x-loadtest-llm-env: &loadtest-llm-env
+  MARGIN_LLM_BASE_URL: http://mock-llm:8090/v1
+  MARGIN_LLM_API_KEY: mock-loadtest-key
+  MARGIN_LLM_MODEL: DeepSeek
+  MARGIN_LLM_FALLBACK_MODEL: GLM
+  MARGIN_LOCAL_MODELS: "{}"
+  MARGIN_MODEL_MAX_CONCURRENCY: ${LOADTEST_MODEL_CONCURRENCY:-4}
+  MARGIN_HOURLY_SUBMISSION_LIMIT: ${LOADTEST_HOURLY_LIMIT:-500}
+  MARGIN_USER_MAX_ACTIVE_RUNS: ${LOADTEST_USER_MAX_ACTIVE:-3}
+
+services:
+  mock-llm:
+    image: margin-app
+    restart: unless-stopped
+    command: python /app/scripts/mock_llm_gateway.py --host 0.0.0.0 --port 8090
+    environment:
+      MOCK_LLM_STEP_DELAY_MS: ${MOCK_LLM_STEP_DELAY_MS:-40}
+    volumes:
+      # 后端根 .dockerignore 默认排除 scripts/，这里只读挂载供假网关容器直接运行
+      - ./scripts:/app/scripts:ro
+    ports:
+      # 仅绑定本机回环，供宿主机故障演练脚本调用 /__admin/faults 注入确定性故障
+      - "127.0.0.1:18090:8090"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health')",
+        ]
+      interval: 3s
+      timeout: 2s
+      retries: 10
+
+  api:
+    environment:
+      <<: *loadtest-llm-env
+    depends_on:
+      mock-llm:
+        condition: service_healthy
+
+  worker:
+    environment:
+      <<: *loadtest-llm-env
+    depends_on:
+      mock-llm:
+        condition: service_healthy
+
+  dispatcher:
+    environment:
+      <<: *loadtest-llm-env

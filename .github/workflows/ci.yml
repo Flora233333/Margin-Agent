@@ -83,6 +83,7 @@ jobs:
         run: |
           cp .env.example .env
           docker compose config --quiet
+          docker compose -f compose.yaml -f compose.loadtest.yaml config --quiet
           docker compose build api web
       - name: 校验 Prometheus 采集/告警规则语法、promtool 行为单测与 Grafana 大盘全面板 PromQL
         run: |

@@ -363,6 +363,48 @@ def test_api_metrics_still_exports_db_pool_saturation_when_pg_is_down(client):
         dead_engine.dispose()
 
 
+def test_cleanup_loadtest_data_uses_literal_prefix_and_preserves_ltabc_account(
+    db, monkeypatch
+):
+    """压测清理用 starts_with('lt_') 字面量匹配，绝不因 SQL LIKE '_' 通配误删 ltabc 等真实用户。"""
+    import sys
+    from pathlib import Path
+
+    scripts_dir = Path(__file__).resolve().parents[1] / "scripts"
+    if str(scripts_dir) not in sys.path:
+        sys.path.insert(0, str(scripts_dir))
+    from loadtest import run_suite
+
+    from margin.auth import set_password
+
+    monkeypatch.setattr(run_suite, "get_engine", lambda: db)
+    set_password(db, "lt_user_01", "temp-pass")
+    set_password(db, "ltabc", "real-user-pass")
+    with db.connect() as conn:
+        lt_id = int(
+            conn.execute(text("SELECT id FROM users WHERE username = 'lt_user_01'")).scalar_one()
+        )
+        real_id = int(
+            conn.execute(text("SELECT id FROM users WHERE username = 'ltabc'")).scalar_one()
+        )
+    runs.create_run(db, lt_id, "lt-k1", "压测题", None, "num", "DeepSeek")
+    real_run_id, _ = runs.create_run(db, real_id, "real-k1", "真实用户题", None, "num", "DeepSeek")
+
+    cleaned = run_suite.cleanup_loadtest_data("lt_")
+    assert cleaned == {"deleted_users": 1, "deleted_runs": 1}
+
+    with db.connect() as conn:
+        remaining_users = {
+            r[0] for r in conn.execute(text("SELECT username FROM users")).all()
+        }
+        remaining_runs = [
+            int(r[0]) for r in conn.execute(text("SELECT id FROM runs")).all()
+        ]
+    assert "lt_user_01" not in remaining_users
+    assert "ltabc" in remaining_users
+    assert remaining_runs == [real_run_id]
+
+
 def test_dispatcher_metrics_exports_unix_timestamp_and_omits_consumers_on_broker_outage(db):
     """Dispatcher 导出 Unix 秒时间戳；RabbitMQ 断连时隐藏 consumers 防误报 Worker 全挂。"""
     metrics.DISPATCHER_STATE.reset()
