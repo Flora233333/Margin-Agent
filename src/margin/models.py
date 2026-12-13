@@ -116,6 +116,9 @@ class Attempt(Base):
         Index("ix_attempts_pending", "id", postgresql_where=text("status = 'pending'")),
         # 配额要数“最近 1 小时新建的 attempt”（runs.py）：直接定位到索引末尾，不扫旧账（迁移 0009）
         Index("ix_attempts_created_at", "created_at"),
+        # 监控要查“最近 5 分钟已结束的 attempt”（metrics.py）：部分索引只收录已结束的行（迁移 0012）
+        Index("ix_attempts_finished_at", "finished_at",
+              postgresql_where=text("finished_at IS NOT NULL")),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -143,8 +146,11 @@ class Attempt(Base):
 
 class Step(Base):
     __tablename__ = "steps"
-    # 同一个 attempt 的同一步只能写一次
-    __table_args__ = (UniqueConstraint("attempt_id", "step_no"),)
+    # 同一个 attempt 的同一步只能写一次；created_at 供 5m 滑窗检索超时统计走索引（迁移 0012）
+    __table_args__ = (
+        UniqueConstraint("attempt_id", "step_no"),
+        Index("ix_steps_created_at", "created_at"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     attempt_id: Mapped[int] = mapped_column(ForeignKey("attempts.id"))
@@ -169,7 +175,10 @@ class LLMCall(Base):
     """
 
     __tablename__ = "llm_calls"
-    __table_args__ = (Index("ix_llm_calls_attempt_id", "attempt_id"),)
+    __table_args__ = (
+        Index("ix_llm_calls_attempt_id", "attempt_id"),
+        Index("ix_llm_calls_created_at", "created_at"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     attempt_id: Mapped[int] = mapped_column(ForeignKey("attempts.id"))
@@ -193,7 +202,10 @@ class LLMCall(Base):
 
 class Event(Base):
     __tablename__ = "events"
-    __table_args__ = (UniqueConstraint("run_id", "seq"),)
+    __table_args__ = (
+        UniqueConstraint("run_id", "seq"),
+        Index("ix_events_created_at", "created_at"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     run_id: Mapped[int] = mapped_column(ForeignKey("runs.id"))

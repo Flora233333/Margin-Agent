@@ -1,0 +1,200 @@
+# promtool 告警规则行为单元测试（CI deploy 作业每次自动运行：promtool test rules alerts_test.yml）。
+# 重点覆盖四个最容易写错的工程陷阱：
+#   1. 跨 Job（margin-api 与 margin-dispatcher 标签不同）的派单停摆关联匹配；
+#   2. 大户连发 15 题占满单人 3 槽引起的正常排队绝不能误报派单停摆；
+#   3. 目标失联 / 巡检时间戳停滞 / RabbitMQ 故障时不误报 Worker 清零；
+#   4. L3 切备用模型成功救回用户时只报 Attempt 级 warning，备用模型也挂了才报交付级 critical。
+
+rule_files:
+  - alerts.yml
+
+evaluation_interval: 5s
+
+tests:
+  # 场景 1：跨 Job 真实派单停摆 —— API 报告有 2 条合格到期任务，Dispatcher 报告有 3 个空位和 1 个消费者，但 1 分钟内派发计数纹丝不动
+  - interval: 5s
+    input_series:
+      - series: 'up{job="margin-api", instance="api:8000"}'
+        values: '1+0x30'
+      - series: 'up{job="margin-dispatcher", instance="dispatcher:9101"}'
+        values: '1+0x30'
+      - series: 'margin_dispatcher_last_inspect_timestamp_seconds{job="margin-dispatcher", instance="dispatcher:9101"}'
+        values: '0+5x30'
+      - series: 'margin_rabbitmq_up{job="margin-dispatcher", instance="dispatcher:9101"}'
+        values: '1+0x30'
+      - series: 'margin_rabbitmq_consumers{job="margin-dispatcher", instance="dispatcher:9101"}'
+        values: '1+0x30'
+      - series: 'margin_worker_free_slots{job="margin-dispatcher", instance="dispatcher:9101"}'
+        values: '3+0x30'
+      - series: 'margin_outbox_eligible_due_rows{job="margin-api", instance="api:8000"}'
+        values: '2+0x30'
+      - series: 'margin_dispatcher_dispatched_total{job="margin-dispatcher", instance="dispatcher:9101"}'
+        values: '10+0x30'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: MarginDispatchNoProgress
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              layer: L5
+            exp_annotations:
+              summary: "存在合格待发任务且 Worker 有空位，但 Dispatcher 持续零派发"
+              description: "1 分钟派发增量为 0 且持续满足条件满 1 分钟（距最近一次成功派发最晚约 2 分钟触发）；已排除单用户并发上限引起的正常排队（仅统计 eligible_due_rows），说明派单链路发生真实阻塞。"
+
+  # 场景 2：大户连发 15 题正常背压排队 —— outbox 总待发 12 条、最老已等 300 秒，但该用户 3 槽已满（eligible_due_rows=0），绝不误报停摆
+  - interval: 5s
+    input_series:
+      - series: 'up{job="margin-api", instance="api:8000"}'
+        values: '1+0x30'
+      - series: 'up{job="margin-dispatcher", instance="dispatcher:9101"}'
+        values: '1+0x30'
+      - series: 'margin_dispatcher_last_inspect_timestamp_seconds{job="margin-dispatcher", instance="dispatcher:9101"}'
+        values: '0+5x30'
+      - series: 'margin_rabbitmq_up{job="margin-dispatcher", instance="dispatcher:9101"}'
+        values: '1+0x30'
+      - series: 'margin_rabbitmq_consumers{job="margin-dispatcher", instance="dispatcher:9101"}'
+        values: '1+0x30'
+      - series: 'margin_worker_free_slots{job="margin-dispatcher", instance="dispatcher:9101"}'
+        values: '1+0x30'
+      - series: 'margin_outbox_pending_rows{job="margin-api", instance="api:8000"}'
+        values: '12+0x30'
+      - series: 'margin_outbox_oldest_pending_age_seconds{job="margin-api", instance="api:8000"}'
+        values: '300+0x30'
+      - series: 'margin_outbox_eligible_due_rows{job="margin-api", instance="api:8000"}'
+        values: '0+0x30'
+      - series: 'margin_dispatcher_dispatched_total{job="margin-dispatcher", instance="dispatcher:9101"}'
+        values: '10+0x30'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: MarginDispatchNoProgress
+        exp_alerts: []
+
+  # 场景 3：Dispatcher 主循环卡死（up 仍为 1 但巡检时间戳停在 t=10s）且 RabbitMQ 断连时不误报 Worker 清零
+  - interval: 5s
+    input_series:
+      - series: 'up{job="margin-api", instance="api:8000"}'
+        values: '1+0x25'
+      - series: 'up{job="margin-dispatcher", instance="dispatcher:9101"}'
+        values: '1+0x25'
+      - series: 'margin_dispatcher_last_inspect_timestamp_seconds{job="margin-dispatcher", instance="dispatcher:9101"}'
+        values: '10+0x25'
+      - series: 'margin_rabbitmq_up{job="margin-dispatcher", instance="dispatcher:9101"}'
+        values: '0+0x25'
+    alert_rule_test:
+      - eval_time: 90s
+        alertname: MarginDispatcherDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              layer: infra
+            exp_annotations:
+              summary: "Dispatcher 进程不可达、首次巡检未完成或主循环卡死超 60 秒"
+              description: "Dispatcher 监控端点失联，或启动 15 秒内未完成首次巡检，或最近一次巡检距今超过 60 秒（高于 10s 巡检 + 27s 慢确认上限），Outbox 派单与租约接管已停滞。"
+      - eval_time: 90s
+        alertname: MarginRabbitMQDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              layer: infra
+            exp_annotations:
+              summary: "Dispatcher 无法探测 RabbitMQ 任务队列"
+              description: "margin_rabbitmq_up 为 0 持续 15 秒，新任务投递与丢失消息对账已暂停。"
+      - eval_time: 90s
+        alertname: MarginNoActiveWorkers
+        exp_alerts: []
+    promql_expr_test:
+      # 同步校验 Grafana 核心组件存活面板的 Dispatcher 状态表达式：主循环卡死超 60s 时返回 0（故障）
+      - expr: '(max(up{job="margin-dispatcher"}) * ((time() - max(margin_dispatcher_last_inspect_timestamp_seconds)) <= bool 60)) or vector(0)'
+        eval_time: 90s
+        exp_samples:
+          - labels: '{}'
+            value: 0
+
+  # 场景 3b：Dispatcher 监控 HTTP 线程已启动（up=1），但首次 inspect_once 就卡死从未产出时间戳 —— 20s 后必须触发告警
+  - interval: 5s
+    input_series:
+      - series: 'up{job="margin-api", instance="api:8000"}'
+        values: '1+0x10'
+      - series: 'up{job="margin-dispatcher", instance="dispatcher:9101"}'
+        values: '1+0x10'
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: MarginDispatcherDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              layer: infra
+            exp_annotations:
+              summary: "Dispatcher 进程不可达、首次巡检未完成或主循环卡死超 60 秒"
+              description: "Dispatcher 监控端点失联，或启动 15 秒内未完成首次巡检，或最近一次巡检距今超过 60 秒（高于 10s 巡检 + 27s 慢确认上限），Outbox 派单与租约接管已停滞。"
+    promql_expr_test:
+      - expr: '(max(up{job="margin-dispatcher"}) * ((time() - max(margin_dispatcher_last_inspect_timestamp_seconds)) <= bool 60)) or vector(0)'
+        eval_time: 30s
+        exp_samples:
+          - labels: '{}'
+            value: 0
+
+  # 场景 4：L3 备用模型成功救回 3 道题 —— Attempt 失败率 50% 触发 warning，但终端交付失败率 0% 不触发 critical
+  - interval: 5s
+    input_series:
+      - series: 'up{job="margin-api", instance="api:8000"}'
+        values: '1+0x15'
+      - series: 'up{job="margin-dispatcher", instance="dispatcher:9101"}'
+        values: '1+0x15'
+      - series: 'margin_dispatcher_last_inspect_timestamp_seconds{job="margin-dispatcher", instance="dispatcher:9101"}'
+        values: '0+5x15'
+      - series: 'margin_attempts_finished_5m{job="margin-api", instance="api:8000", status="failed"}'
+        values: '3+0x15'
+      - series: 'margin_attempts_finished_5m{job="margin-api", instance="api:8000", status="completed"}'
+        values: '3+0x15'
+      - series: 'margin_attempts_finished_5m{job="margin-api", instance="api:8000", status="cancelled"}'
+        values: '1+0x15'
+      - series: 'margin_runs_delivery_5m{job="margin-api", instance="api:8000", outcome="valid"}'
+        values: '3+0x15'
+      - series: 'margin_runs_delivery_5m{job="margin-api", instance="api:8000", outcome="degraded"}'
+        values: '0+0x15'
+      - series: 'margin_runs_delivery_5m{job="margin-api", instance="api:8000", outcome="failed"}'
+        values: '0+0x15'
+      - series: 'margin_runs_delivery_5m{job="margin-api", instance="api:8000", outcome="cancelled"}'
+        values: '1+0x15'
+    alert_rule_test:
+      - eval_time: 45s
+        alertname: MarginAttemptFailureRateHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              layer: L3
+            exp_annotations:
+              summary: "最近 5 分钟单次 Attempt 失败率超过 20%（含已被备用模型救回的中间失败）"
+              description: "即使 L3 自动切备用模型保住了用户回答，此告警仍会点亮，提醒工程师修复主模型网关故障。"
+      - eval_time: 45s
+        alertname: MarginFinalDeliveryFailureRateHigh
+        exp_alerts: []
+
+  # 场景 5：备用模型也失败（五层防线被击穿，2 道题最终未有效交付）—— 立即触发交付级 critical
+  - interval: 5s
+    input_series:
+      - series: 'up{job="margin-api", instance="api:8000"}'
+        values: '1+0x15'
+      - series: 'up{job="margin-dispatcher", instance="dispatcher:9101"}'
+        values: '1+0x15'
+      - series: 'margin_dispatcher_last_inspect_timestamp_seconds{job="margin-dispatcher", instance="dispatcher:9101"}'
+        values: '0+5x15'
+      - series: 'margin_runs_delivery_5m{job="margin-api", instance="api:8000", outcome="valid"}'
+        values: '1+0x15'
+      - series: 'margin_runs_delivery_5m{job="margin-api", instance="api:8000", outcome="degraded"}'
+        values: '0+0x15'
+      - series: 'margin_runs_delivery_5m{job="margin-api", instance="api:8000", outcome="failed"}'
+        values: '2+0x15'
+      - series: 'margin_runs_delivery_5m{job="margin-api", instance="api:8000", outcome="cancelled"}'
+        values: '0+0x15'
+    alert_rule_test:
+      - eval_time: 45s
+        alertname: MarginFinalDeliveryFailureRateHigh
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              layer: delivery
+            exp_annotations:
+              summary: "终端用户最终交付失败率超过 10%（五层兜底已被击穿）"
+              description: "最近 5 分钟走完自动重试后仍有超过 10% 的执行链未有效交付（failed 或 violation），需立即介入。"

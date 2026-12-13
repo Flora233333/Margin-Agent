@@ -1,0 +1,210 @@
+# Margin 监控告警规则（经 promtool check rules 与 alerts_test.yml 行为单测自动校验）。
+#
+# 设计要点：
+#   1. 跨 Job 表达式（margin-api 与 margin-dispatcher）一律显式用 max(...) and on() max(...) 聚合，
+#      否则因 {job, instance} 标签不同会恒返空集、永远不触发；
+#   2. 区分“正常背压排队”与“派单停摆”：大户连续交 15 题时第 4 题起不具派发资格（eligible_due_rows=0），
+#      只有“有合格到期任务 + 有空闲槽位 + 有在线消费者 + 连续 1 分钟 0 派发”才报派单停摆；
+#   3. 区分“Attempt 中间失败（被 L3 备用模型救回）”与“终端用户最终交付真失败”：
+#      前者发 warning 提醒工程师排查主模型抖动，后者发 critical 代表五层防线已被击穿。
+
+groups:
+  - name: margin_availability
+    rules:
+      - alert: MarginApiDown
+        expr: (max(up{job="margin-api"}) == 0) or on() absent(up{job="margin-api"})
+        for: 15s
+        labels:
+          severity: critical
+          layer: infra
+        annotations:
+          summary: "Margin API 服务不可达"
+          description: "Prometheus 连续 15 秒无法抓取 api:8000/metrics，请检查 api 容器健康状态。"
+
+      - alert: MarginDispatcherDown
+        expr: >
+          (max(up{job="margin-dispatcher"}) == 0)
+          or on() absent(up{job="margin-dispatcher"})
+          or on() ((time() - max(margin_dispatcher_last_inspect_timestamp_seconds)) > 60)
+          or on() (
+            (max(up{job="margin-dispatcher"}) == 1)
+            and on() absent(margin_dispatcher_last_inspect_timestamp_seconds)
+          )
+        for: 15s
+        labels:
+          severity: critical
+          layer: infra
+        annotations:
+          summary: "Dispatcher 进程不可达、首次巡检未完成或主循环卡死超 60 秒"
+          description: "Dispatcher 监控端点失联，或启动 15 秒内未完成首次巡检，或最近一次巡检距今超过 60 秒（高于 10s 巡检 + 27s 慢确认上限），Outbox 派单与租约接管已停滞。"
+
+      - alert: MarginPostgresDown
+        expr: max(margin_pg_up) == 0
+        for: 10s
+        labels:
+          severity: critical
+          layer: infra
+        annotations:
+          summary: "API 无法正常查询 PostgreSQL"
+          description: "margin_pg_up 为 0 持续 10 秒，业务读写与事件流补发受阻。"
+
+      - alert: MarginRedisDown
+        expr: max(margin_redis_up) == 0
+        for: 10s
+        labels:
+          severity: critical
+          layer: infra
+        annotations:
+          summary: "API 无法正常连接 Redis"
+          description: "margin_redis_up 为 0 持续 10 秒，登录限流（保护性 503）、模型并发信号量与思考实时流受影响。"
+
+      - alert: MarginRabbitMQDown
+        expr: max(margin_rabbitmq_up) == 0
+        for: 15s
+        labels:
+          severity: critical
+          layer: infra
+        annotations:
+          summary: "Dispatcher 无法探测 RabbitMQ 任务队列"
+          description: "margin_rabbitmq_up 为 0 持续 15 秒，新任务投递与丢失消息对账已暂停。"
+
+      - alert: MarginNoActiveWorkers
+        expr: (max(margin_rabbitmq_up) == 1) and on() (max(margin_rabbitmq_consumers) == 0)
+        for: 30s
+        labels:
+          severity: critical
+          layer: infra
+        annotations:
+          summary: "RabbitMQ 正常但没有任何在线 Worker 消费者"
+          description: "任务队列在线消费者数为 0 持续 30 秒，所有新题将停留在 Outbox 无法执行。"
+
+      - alert: MarginDBPoolHigh
+        expr: (max(margin_db_pool_checked_out) / clamp_min(max(margin_db_pool_capacity), 1)) > 0.8
+        for: 1m
+        labels:
+          severity: warning
+          layer: infra
+        annotations:
+          summary: "API 数据库连接池借出率超过 80%"
+          description: "API 连接池（容量 15）持续 1 分钟高水位运行，请排查慢查询或长事务。"
+
+  - name: margin_dispatch_and_reconciliation
+    rules:
+      - alert: MarginDispatchNoProgress
+        expr: >
+          (max(margin_outbox_eligible_due_rows) > 0)
+          and on() (max(margin_worker_free_slots) > 0)
+          and on() (max(margin_rabbitmq_consumers) > 0)
+          and on() (increase(margin_dispatcher_dispatched_total[1m]) == 0)
+        for: 1m
+        labels:
+          severity: critical
+          layer: L5
+        annotations:
+          summary: "存在合格待发任务且 Worker 有空位，但 Dispatcher 持续零派发"
+          description: "1 分钟派发增量为 0 且持续满足条件满 1 分钟（距最近一次成功派发最晚约 2 分钟触发）；已排除单用户并发上限引起的正常排队（仅统计 eligible_due_rows），说明派单链路发生真实阻塞。"
+
+      - alert: MarginBrokerPublishFailing
+        expr: increase(margin_dispatcher_publish_errors_total[2m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+          layer: L5
+        annotations:
+          summary: "Dispatcher 向 RabbitMQ 投递消息失败"
+          description: "最近 2 分钟出现 publisher confirm 超时、拒收或断连，任务已进入指数退避重投。"
+
+      - alert: MarginRabbitMQReadyBacklog
+        expr: max(margin_rabbitmq_messages_ready) > 0
+        for: 2m
+        labels:
+          severity: warning
+          layer: L5
+        annotations:
+          summary: "RabbitMQ 队列 ready 消息持续积压超 2 分钟"
+          description: "在“有空位才发”策略下 ready 正常应为 0；持续大于 0 说明子进程数配置不一致或 Worker 预取异常，期间丢失对账暂停。"
+
+      - alert: MarginOutboxRedelivery
+        expr: increase(margin_outbox_redeliveries_total[5m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+          layer: L5
+        annotations:
+          summary: "L5 队列对账触发了丢失消息补发"
+          description: "有已投递（sent）超过退避窗口仍未被 Worker claim 的消息被自动重置回 pending 补发。"
+
+      - alert: MarginDeliveryLost
+        expr: increase(margin_outbox_delivery_lost_total[5m]) > 0
+        for: 0m
+        labels:
+          severity: critical
+          layer: L5
+        annotations:
+          summary: "任务连续 3 次补发仍无人认领，已判为 delivery_lost"
+          description: "L5 队列对账重试耗尽（约 15 分钟），任务已收口失败，请排查 Worker 任务注册或消费链路。"
+
+  - name: margin_agent_fault_tolerance
+    rules:
+      - alert: MarginWorkerTakeoverOccurred
+        expr: >
+          (max(margin_defense_l4_takeovers_5m) > 0)
+          or (increase(margin_lease_expired_terminal_total[5m]) > 0)
+        for: 0m
+        labels:
+          severity: warning
+          layer: L4
+        annotations:
+          summary: "L4 防线触发：发生 Worker 崩溃/卡死断点接管或接管次数耗尽"
+          description: "最近 5 分钟内出现新代次 Worker 从 checkpoint 接管续跑（epoch > 1）或租约超限收口，请检查 Worker 进程是否 OOM / 被杀 / 阶段超时自杀。"
+
+      - alert: MarginLLMUpstreamDegraded
+        expr: >
+          (sum(margin_llm_requests_5m{outcome="error"}) >= 3)
+          and (
+            (
+              sum(margin_llm_requests_5m{outcome="error"})
+              / clamp_min(sum(margin_llm_requests_5m{outcome!="aborted"}), 1)
+            ) > 0.2
+          )
+        for: 30s
+        labels:
+          severity: warning
+          layer: L1_L2
+        annotations:
+          summary: "最近 5 分钟上游模型 HTTP 调用错误率超过 20%"
+          description: "已排除用户取消与失权中断（aborted）；上游网关正在频繁返回 429/5xx 或流中断，当前正由 L1/L2/L3 兜底。"
+
+      - alert: MarginAttemptFailureRateHigh
+        expr: >
+          (sum(margin_attempts_finished_5m{status="failed"}) >= 2)
+          and (
+            (
+              sum(margin_attempts_finished_5m{status="failed"})
+              / clamp_min(sum(margin_attempts_finished_5m{status!="cancelled"}), 1)
+            ) > 0.2
+          )
+        for: 30s
+        labels:
+          severity: warning
+          layer: L3
+        annotations:
+          summary: "最近 5 分钟单次 Attempt 失败率超过 20%（含已被备用模型救回的中间失败）"
+          description: "即使 L3 自动切备用模型保住了用户回答，此告警仍会点亮，提醒工程师修复主模型网关故障。"
+
+      - alert: MarginFinalDeliveryFailureRateHigh
+        expr: >
+          (sum(margin_runs_delivery_5m{outcome="failed"}) >= 2)
+          and (
+            (
+              sum(margin_runs_delivery_5m{outcome="failed"})
+              / clamp_min(sum(margin_runs_delivery_5m{outcome!="cancelled"}), 1)
+            ) > 0.1
+          )
+        for: 30s
+        labels:
+          severity: critical
+          layer: delivery
+        annotations:
+          summary: "终端用户最终交付失败率超过 10%（五层兜底已被击穿）"
+          description: "最近 5 分钟走完自动重试后仍有超过 10% 的执行链未有效交付（failed 或 violation），需立即介入。"

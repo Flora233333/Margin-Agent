@@ -32,6 +32,8 @@ dependencies = [
     "redis>=5.0",
     # 密码哈希（argon2id）：登录密码只存哈希，故意算得慢、占内存，泄库后也很难暴力破解（M3a，D30）
     "argon2-cffi>=23.1",
+    # 暴露 /metrics 监控指标（API + Dispatcher 双端点），供 Prometheus 抓取与告警（M6，D36）
+    "prometheus-client>=0.21",
 ]
 
 [project.optional-dependencies]

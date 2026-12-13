@@ -18,20 +18,34 @@ from .settings import get_settings
 
 # 任何一条 SQL 超过 30 秒由 PG 主动取消（报错），不会无限占着连接和锁
 STATEMENT_TIMEOUT_MS = 30_000
+# 显式声明连接池常驻大小与峰值溢出上限（总容量 5 + 10 = 15）：
+# 监控采集直接复用这两个公开常量算连接池饱和度，不读 SQLAlchemy 内部私有属性。
+POOL_SIZE = 5
+MAX_OVERFLOW = 10
 
 
-def make_engine(database_url: str, pool_size: int = 5) -> Engine:
+def pool_capacity(pool_size: int = POOL_SIZE) -> int:
+    """单个进程连接池允许同时借出的最大连接数（常驻 pool_size + 临时溢出 MAX_OVERFLOW）。"""
+    return pool_size + MAX_OVERFLOW
+
+
+def make_engine(database_url: str, pool_size: int = POOL_SIZE) -> Engine:
     # 配置里的地址是 postgresql://...（psql、psycopg 都认识）；
     # SQLAlchemy 要在协议名里写明用哪个驱动，这里统一用 psycopg 3
     url = make_url(database_url).set(drivername="postgresql+psycopg")
     return create_engine(
         url,
         pool_size=pool_size,
+        max_overflow=MAX_OVERFLOW,
         # 借出连接前先 ping 一下：PG 重启过（例如 WSL 空闲关机后被拉起），池里的旧连接已断，
         # ping 失败就换一条新连接，而不是让业务 SQL 报错
         pool_pre_ping=True,
-        # options 是 libpq 的连接参数，-c 设置会话级配置，等于每条连接建立时执行一次 SET
-        connect_args={"options": f"-c statement_timeout={STATEMENT_TIMEOUT_MS}"},
+        # connect_timeout 限制建连握手最多等 5 秒（防止 PG 宕机时卡在 OS TCP 重传几分钟）；
+        # options 是 libpq 连接参数，-c 设置会话级 statement_timeout
+        connect_args={
+            "connect_timeout": 5,
+            "options": f"-c statement_timeout={STATEMENT_TIMEOUT_MS}",
+        },
     )
 
 

@@ -1,0 +1,387 @@
+{
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": { "type": "grafana", "uid": "-- Grafana --" },
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
+      }
+    ]
+  },
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 },
+      "id": 100,
+      "panels": [],
+      "title": "一、服务健康、实时连接与终端用户交付质量（5 分钟滑窗 SLO）",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "description": "五大核心组件实时存活（1=正常，0=失联/故障）",
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "mappings": [
+            {
+              "options": {
+                "0": { "color": "red", "index": 1, "text": "故障" },
+                "1": { "color": "green", "index": 0, "text": "正常" }
+              },
+              "type": "value"
+            }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "red", "value": null },
+              { "color": "green", "value": 1 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 5, "w": 8, "x": 0, "y": 1 },
+      "id": 1,
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "orientation": "horizontal",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "textMode": "value_and_name"
+      },
+      "targets": [
+        { "expr": "max(up{job=\"margin-api\"}) or vector(0)", "instant": true, "legendFormat": "API", "refId": "A" },
+        {
+          "expr": "(max(up{job=\"margin-dispatcher\"}) * ((time() - max(margin_dispatcher_last_inspect_timestamp_seconds)) <= bool 60)) or vector(0)",
+          "instant": true,
+          "legendFormat": "Dispatcher",
+          "refId": "B"
+        },
+        { "expr": "max(margin_pg_up) or vector(0)", "instant": true, "legendFormat": "PostgreSQL", "refId": "C" },
+        { "expr": "max(margin_redis_up) or vector(0)", "instant": true, "legendFormat": "Redis", "refId": "D" },
+        { "expr": "max(margin_rabbitmq_up) or vector(0)", "instant": true, "legendFormat": "RabbitMQ", "refId": "E" }
+      ],
+      "title": "核心组件存活状态",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "description": "走完整个执行链（含 L3 自动重试后）的用户最终四类交付结果：valid（正常有效）、degraded（撰写降级）、failed（未有效交付）、cancelled（用户主动停止）",
+      "fieldConfig": {
+        "defaults": { "color": { "mode": "palette-classic" }, "unit": "short" },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "正常有效 (valid)" },
+            "properties": [{ "id": "color", "value": { "fixedColor": "green", "mode": "fixed" } }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "撰写降级 (degraded)" },
+            "properties": [{ "id": "color", "value": { "fixedColor": "orange", "mode": "fixed" } }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "未有效交付 (failed)" },
+            "properties": [{ "id": "color", "value": { "fixedColor": "red", "mode": "fixed" } }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "主动取消 (cancelled)" },
+            "properties": [{ "id": "color", "value": { "fixedColor": "blue", "mode": "fixed" } }]
+          }
+        ]
+      },
+      "gridPos": { "h": 5, "w": 8, "x": 8, "y": 1 },
+      "id": 2,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "center",
+        "orientation": "horizontal",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false },
+        "textMode": "value_and_name"
+      },
+      "targets": [
+        { "expr": "max(margin_runs_delivery_5m{outcome=\"valid\"})", "legendFormat": "正常有效 (valid)", "refId": "A" },
+        { "expr": "max(margin_runs_delivery_5m{outcome=\"degraded\"})", "legendFormat": "撰写降级 (degraded)", "refId": "B" },
+        { "expr": "max(margin_runs_delivery_5m{outcome=\"failed\"})", "legendFormat": "未有效交付 (failed)", "refId": "C" },
+        { "expr": "max(margin_runs_delivery_5m{outcome=\"cancelled\"})", "legendFormat": "主动取消 (cancelled)", "refId": "D" }
+      ],
+      "title": "5m 终端用户交付结果（已合并自动重试链）",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "description": "当前正在读取 SSE 实时流的长连接数，以及非流式 HTTP 请求 P95 延迟",
+      "fieldConfig": {
+        "defaults": { "color": { "mode": "palette-classic" } },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "非流式 HTTP P95 (ms)" },
+            "properties": [{ "id": "unit", "value": "ms" }]
+          }
+        ]
+      },
+      "gridPos": { "h": 5, "w": 8, "x": 16, "y": 1 },
+      "id": 3,
+      "options": {
+        "legend": { "calcs": ["lastNotNull"], "displayMode": "list", "placement": "bottom" },
+        "tooltip": { "mode": "multi", "sort": "none" }
+      },
+      "targets": [
+        { "expr": "max(margin_sse_active_connections)", "legendFormat": "活跃 SSE 长连接数", "refId": "A" },
+        { "expr": "max(margin_attempts_inflight{status=\"running\"})", "legendFormat": "正在运行 Attempt 数", "refId": "B" },
+        {
+          "expr": "1000 * histogram_quantile(0.95, sum by (le) (rate(margin_http_request_duration_seconds_bucket[1m])))",
+          "legendFormat": "非流式 HTTP P95 (ms)",
+          "refId": "C"
+        }
+      ],
+      "title": "活跃 SSE 连接、运行中任务与 API P95 延迟",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 6 },
+      "id": 101,
+      "panels": [],
+      "title": "二、多租户排队背压、Worker 槽位与 Redis 模型并发信号量",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "description": "区分 Outbox 总待发数（含单用户超过 3 道在途排队中的题）与当前真正具备派发资格的到期数（eligible_due_rows）",
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "gridPos": { "h": 7, "w": 8, "x": 0, "y": 7 },
+      "id": 4,
+      "options": {
+        "legend": { "calcs": ["lastNotNull", "max"], "displayMode": "table", "placement": "bottom" },
+        "tooltip": { "mode": "multi", "sort": "none" }
+      },
+      "targets": [
+        { "expr": "max(margin_outbox_pending_rows)", "legendFormat": "Outbox 总待发 (含单人封顶排队)", "refId": "A" },
+        { "expr": "max(margin_outbox_eligible_due_rows)", "legendFormat": "合格到期待发 (eligible_due)", "refId": "B" },
+        { "expr": "max(margin_rabbitmq_messages_ready)", "legendFormat": "RabbitMQ Ready 积压", "refId": "C" }
+      ],
+      "title": "Outbox 多租户排队与 RabbitMQ Ready 队列",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "description": "Dispatcher 按在线消费者数 × worker_concurrency 计算总槽位与剩余空位（有空位才发）",
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "gridPos": { "h": 7, "w": 8, "x": 8, "y": 7 },
+      "id": 5,
+      "options": {
+        "legend": { "calcs": ["lastNotNull"], "displayMode": "table", "placement": "bottom" },
+        "tooltip": { "mode": "multi", "sort": "none" }
+      },
+      "targets": [
+        { "expr": "max(margin_worker_capacity_slots)", "legendFormat": "Worker 总容量槽位", "refId": "A" },
+        { "expr": "max(margin_worker_free_slots)", "legendFormat": "剩余可派发空闲槽位", "refId": "B" },
+        { "expr": "max(margin_rabbitmq_consumers)", "legendFormat": "在线 Worker 消费者数", "refId": "C" }
+      ],
+      "title": "Worker 容量槽位与空闲槽位",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "description": "按 Redis TIME 只读统计 score > now_ms 的未过期并发令牌数 vs 配置上限",
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "gridPos": { "h": 7, "w": 8, "x": 16, "y": 7 },
+      "id": 6,
+      "options": {
+        "legend": { "calcs": ["lastNotNull", "max"], "displayMode": "table", "placement": "bottom" },
+        "tooltip": { "mode": "multi", "sort": "none" }
+      },
+      "targets": [
+        { "expr": "max by (model) (margin_model_slots_in_use)", "legendFormat": "{{model}} 持牌中", "refId": "A" },
+        { "expr": "max by (model) (margin_model_slots_limit)", "legendFormat": "{{model}} 并发上限", "refId": "B" }
+      ],
+      "title": "各模型 Redis 并发信号量占用 vs 上限",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 14 },
+      "id": 102,
+      "panels": [],
+      "title": "三、Agent 五层正交容错与局部降级防线（自愈让用户无感，指标让工程师知情）",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "description": "L1：首包前 429/502/503 退牌退避重试；L2：流式中断/超时单轮原地重做（已按 http_retry=0 去重）",
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "gridPos": { "h": 7, "w": 8, "x": 0, "y": 15 },
+      "id": 7,
+      "options": {
+        "legend": { "calcs": ["lastNotNull", "max"], "displayMode": "table", "placement": "bottom" },
+        "tooltip": { "mode": "multi", "sort": "none" }
+      },
+      "targets": [
+        { "expr": "max(margin_defense_l1_http_retries_5m)", "legendFormat": "L1 首包前退牌重试 (5m)", "refId": "A" },
+        { "expr": "max(margin_defense_l2_turn_retries_5m)", "legendFormat": "L2 单轮流中断重做 (5m)", "refId": "B" }
+      ],
+      "title": "L1 / L2：单次调用退牌重试与单轮原地重做（5m）",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "description": "L3：整题免费自动重试（区分原模型重跑 vs 切备用模型）；L4：区分租约过期巡检重排（旧 Worker 可能自愈）与真实断点接管（epoch > 1）",
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "gridPos": { "h": 7, "w": 8, "x": 8, "y": 15 },
+      "id": 8,
+      "options": {
+        "legend": { "calcs": ["lastNotNull", "max"], "displayMode": "table", "placement": "bottom" },
+        "tooltip": { "mode": "multi", "sort": "none" }
+      },
+      "targets": [
+        {
+          "expr": "max(margin_defense_l3_attempt_retries_5m{kind=\"fallback_switched\"})",
+          "legendFormat": "L3 自动切备用模型 (5m)",
+          "refId": "A"
+        },
+        {
+          "expr": "max(margin_defense_l3_attempt_retries_5m{kind=\"same_model\"})",
+          "legendFormat": "L3 同模型整题重跑 (5m)",
+          "refId": "B"
+        },
+        {
+          "expr": "increase(margin_lease_expired_requeues_total[5m])",
+          "legendFormat": "L4 租约过期巡检重排 (5m)",
+          "refId": "C"
+        },
+        {
+          "expr": "max(margin_defense_l4_takeovers_5m)",
+          "legendFormat": "L4 真实断点接管 epoch>1 (5m)",
+          "refId": "D"
+        }
+      ],
+      "title": "L3 整题重跑切模型 & L4 租约重排 vs 真实接管（5m）",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "description": "L5 外围非致命步骤降级（撰写退回短答案、理解退回默认标题、无引文放行、工具超时转可修正错误）与 MQ 丢失对账补发",
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "gridPos": { "h": 7, "w": 8, "x": 16, "y": 15 },
+      "id": 9,
+      "options": {
+        "legend": { "calcs": ["lastNotNull", "max"], "displayMode": "table", "placement": "bottom" },
+        "tooltip": { "mode": "multi", "sort": "none" }
+      },
+      "targets": [
+        {
+          "expr": "max(margin_defense_l5_degradations_5m{kind=\"compose_degraded\"})",
+          "legendFormat": "撰写降级 compose_degraded (5m)",
+          "refId": "A"
+        },
+        {
+          "expr": "max(margin_defense_l5_degradations_5m{kind=\"understand_degraded\"})",
+          "legendFormat": "理解降级 understand_degraded (5m)",
+          "refId": "B"
+        },
+        {
+          "expr": "max(margin_defense_l5_degradations_5m{kind=\"uncited_accepted\"})",
+          "legendFormat": "无引文放行 uncited (5m)",
+          "refId": "C"
+        },
+        {
+          "expr": "max(margin_defense_l5_degradations_5m{kind=\"tool_timeout\"})",
+          "legendFormat": "检索超时转可修正错误 (5m)",
+          "refId": "D"
+        },
+        {
+          "expr": "increase(margin_outbox_redeliveries_total[5m])",
+          "legendFormat": "MQ 丢失对账补发 (5m)",
+          "refId": "E"
+        }
+      ],
+      "title": "L5 局部降级与队列对账补发（5m）",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 22 },
+      "id": 103,
+      "panels": [],
+      "title": "四、模型调用账本延迟（TTFT / 等牌 / 总耗时）与数据库连接池水位",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "description": "最近 5 分钟模型 HTTP 调用结果（aborted 为用户取消或失权主动断流，不计入上游故障率）",
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "gridPos": { "h": 7, "w": 8, "x": 0, "y": 23 },
+      "id": 10,
+      "options": {
+        "legend": { "calcs": ["lastNotNull", "max"], "displayMode": "table", "placement": "bottom" },
+        "tooltip": { "mode": "multi", "sort": "none" }
+      },
+      "targets": [
+        { "expr": "max(margin_llm_requests_5m{outcome=\"ok\"})", "legendFormat": "成功调用 (ok)", "refId": "A" },
+        { "expr": "max(margin_llm_requests_5m{outcome=\"error\"})", "legendFormat": "上游错误 (error)", "refId": "B" },
+        { "expr": "max(margin_llm_requests_5m{outcome=\"aborted\"})", "legendFormat": "取消/失权中断 (aborted)", "refId": "C" }
+      ],
+      "title": "5m 模型 HTTP 调用结果汇总",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "description": "基于 llm_calls 表计算的 5 分钟滑窗 P95 单次 HTTP 耗时、流式首字 TTFT 与 Redis 信号量排队等牌耗时",
+      "fieldConfig": { "defaults": { "unit": "ms" }, "overrides": [] },
+      "gridPos": { "h": 7, "w": 8, "x": 8, "y": 23 },
+      "id": 11,
+      "options": {
+        "legend": { "calcs": ["lastNotNull", "max"], "displayMode": "table", "placement": "bottom" },
+        "tooltip": { "mode": "multi", "sort": "none" }
+      },
+      "targets": [
+        { "expr": "max(margin_llm_duration_p95_ms_5m)", "legendFormat": "HTTP 总耗时 P95", "refId": "A" },
+        { "expr": "max(margin_llm_ttft_p95_ms_5m)", "legendFormat": "流式首字 TTFT P95", "refId": "B" },
+        { "expr": "max(margin_llm_slot_wait_p95_ms_5m)", "legendFormat": "信号量等牌耗时 P95", "refId": "C" }
+      ],
+      "title": "5m 模型调用 P95 耗时、TTFT 与等牌延迟",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "description": "API 进程 SQLAlchemy 连接池借出数 vs 总容量（pool_size 5 + max_overflow 10 = 15）及 PG 全局连接数",
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "gridPos": { "h": 7, "w": 8, "x": 16, "y": 23 },
+      "id": 12,
+      "options": {
+        "legend": { "calcs": ["lastNotNull", "max"], "displayMode": "table", "placement": "bottom" },
+        "tooltip": { "mode": "multi", "sort": "none" }
+      },
+      "targets": [
+        { "expr": "max(margin_db_pool_checked_out)", "legendFormat": "API 连接池已借出", "refId": "A" },
+        { "expr": "max(margin_db_pool_capacity)", "legendFormat": "API 连接池总容量 (15)", "refId": "B" },
+        { "expr": "max(margin_pg_active_connections)", "legendFormat": "PG 当前库总连接数", "refId": "C" }
+      ],
+      "title": "API 连接池水位与 PostgreSQL 总连接数",
+      "type": "timeseries"
+    }
+  ],
+  "refresh": "5s",
+  "schemaVersion": 39,
+  "tags": ["margin", "agent", "fault-tolerance"],
+  "templating": { "list": [] },
+  "time": { "from": "now-15m", "to": "now" },
+  "timepicker": {},
+  "timezone": "browser",
+  "title": "Margin — Agent 服务与五层容错监控大盘",
+  "uid": "margin-overview",
+  "version": 1,
+  "weekStart": ""
+}

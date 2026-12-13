@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Literal
 
 import redis
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 from sqlalchemy.exc import OperationalError
 
 from .lease import AttemptDeadlineExceeded, LeaseLost
@@ -39,10 +39,20 @@ class Understanding(BaseModel):
     title: str = Field(min_length=1, max_length=40)
     label: str | None = Field(default=None, max_length=80)
     answer_format: Literal["num", "pct", "date", "tf", "text"]
+    # 内部降级标记用 PrivateAttr 保存，不参与模型输出 JSON 的字段校验：
+    # 即使模型在 JSON 里误输出了非布尔类型的 "degraded": "unknown"，也会被默认 extra="ignore" 忽略。
+    _degraded: bool = PrivateAttr(default=False)
+
+    @property
+    def degraded(self) -> bool:
+        return self._degraded
 
 
 def fallback(question: str) -> Understanding:
-    return Understanding(title=question.strip()[:20], answer_format="text")
+    title = question.strip()[:20] or question[:20]
+    item = Understanding(title=title, answer_format="text")
+    item._degraded = True
+    return item
 
 
 def understand(llm: ChatModel, question: str) -> Understanding:

@@ -183,3 +183,50 @@ def test_upgrade_0011_creates_llm_calls_table_and_passes_alembic_check(db):
         assert saved.prompt_tokens is None
         assert saved.completion_tokens is None
         assert saved.created_at is not None
+
+
+def test_upgrade_0012_adds_sliding_window_metrics_indexes_and_passes_alembic_check(db):
+    """迁移 0012：补齐 5 分钟滑窗监控索引，alembic check 零差异且查询计划可命中索引。"""
+    config = alembic_config(db)
+    command.downgrade(config, "0011")
+    command.upgrade(config, "head")
+    command.check(config)
+
+    expected = {
+        "ix_attempts_finished_at",
+        "ix_steps_created_at",
+        "ix_llm_calls_created_at",
+        "ix_events_created_at",
+    }
+    with db.begin() as conn:
+        present = {
+            row[0]
+            for row in conn.execute(
+                text("SELECT indexname FROM pg_indexes WHERE schemaname = 'public'")
+            ).all()
+        }
+        assert expected.issubset(present)
+
+        # 关闭顺序扫描以验证优化器对 5m 滑窗谓词确实能选出这 4 个索引（小空表默认倾向 Seq Scan）
+        conn.execute(text("SET LOCAL enable_seqscan = off"))
+        checks = [
+            (
+                "SELECT count(*) FROM attempts WHERE finished_at >= now() - interval '5 minutes'",
+                "ix_attempts_finished_at",
+            ),
+            (
+                "SELECT count(*) FROM llm_calls WHERE created_at >= now() - interval '5 minutes'",
+                "ix_llm_calls_created_at",
+            ),
+            (
+                "SELECT count(*) FROM events WHERE created_at >= now() - interval '5 minutes'",
+                "ix_events_created_at",
+            ),
+            (
+                "SELECT count(*) FROM steps WHERE created_at >= now() - interval '5 minutes'",
+                "ix_steps_created_at",
+            ),
+        ]
+        for sql, idx_name in checks:
+            plan = "\n".join(r[0] for r in conn.execute(text(f"EXPLAIN {sql}")).all())
+            assert idx_name in plan, plan

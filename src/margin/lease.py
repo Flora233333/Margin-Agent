@@ -326,6 +326,7 @@ def save_understanding(engine: Engine, lease: Lease, understood: Understanding) 
                 "title": understood.title,
                 "label": understood.label,
                 "answer_format": understood.answer_format,
+                "degraded": understood.degraded,
             },
         )
         _absorb_requeued_outbox(session, lease.attempt_id, "claimed")

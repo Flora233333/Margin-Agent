@@ -37,7 +37,7 @@ from sqlalchemy import Engine, Subquery, and_, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
-from . import lease
+from . import lease, metrics
 from .db import get_engine
 from .models import Attempt, Outbox, Run, UserDispatch
 from .runs import OUTBOX_CHANNEL, add_event, notify_outbox
@@ -60,6 +60,7 @@ MAX_REDELIVERIES = 3  # 最多重发 3 次，之后再等一个间隔还没 clai
 BACKLOG_WARN_SECONDS = 120  # RabbitMQ 里就绪数连续 2 分钟不为 0：记 warning（M6 接告警）
 TASK_QUEUE = "celery"  # Celery 默认的任务队列名；worker 和 dispatcher 都没改过它
 DEFAULT_USER_MAX_ACTIVE = 3  # 每个用户最多同时有几道题在途（配置项 user_max_active_runs）
+DEFAULT_WORKER_CONCURRENCY = 4  # 单个 worker 容器默认子进程数（配置项 worker_concurrency）
 
 
 def _awaiting_claim_condition() -> Any:
@@ -204,6 +205,7 @@ def dispatch_once(
             except OperationalError:
                 # 发送失败（连不上、拒收、等确认超时，实测都是这一个异常，见 make_publisher）：
                 # 这条推迟 2、4、8……最多 60 秒再试，本轮剩下的也先不发了
+                metrics.DISPATCHER_PUBLISH_ERRORS_TOTAL.inc()
                 row.tries += 1
                 delay = timedelta(seconds=min(2**row.tries, MAX_BACKOFF_SECONDS))
                 row.next_attempt_at = func.clock_timestamp() + delay
@@ -221,6 +223,10 @@ def dispatch_once(
             row.status = "sent"
             row.sent_at = sent_at
             sent += 1
+    if sent:
+        metrics.DISPATCHER_DISPATCHED_TOTAL.inc(sent)
+    with Session(engine) as session:
+        metrics.DISPATCHER_STATE.update_free_slots(free_slots(session, capacity))
     return sent
 
 
@@ -379,7 +385,11 @@ def resend_lost(engine: Engine, queue: QueueState | None) -> tuple[list[int], li
             outbox.next_attempt_at = now
             outbox.redeliveries = outbox.redeliveries + 1
             resent.append(attempt_id)
-        return resent, failed
+    if resent:
+        metrics.OUTBOX_REDELIVERIES_TOTAL.inc(len(resent))
+    if failed:
+        metrics.OUTBOX_DELIVERY_LOST_TOTAL.inc(len(failed))
+    return resent, failed
 
 
 def _fail_undelivered(session: Session, attempt: Attempt, outbox: Outbox, now: datetime) -> None:
@@ -451,7 +461,12 @@ def seconds_until_due(
     return max(0.0, min(float(due), TICK_SECONDS))
 
 
-def inspect_once(engine: Engine, broker_url: str) -> QueueState | None:
+def inspect_once(
+    engine: Engine,
+    broker_url: str,
+    *,
+    worker_concurrency: int = DEFAULT_WORKER_CONCURRENCY,
+) -> QueueState | None:
     """一轮巡检：先在 PG 处理过期租约（补投待接管或超限判失败），再探测 RabbitMQ 并重发丢失的消息。
 
     把 requeue_expired_leases 放在队列探测前面：它只查 PG、不依赖队列状态，即使 RabbitMQ 没有回复，
@@ -459,16 +474,36 @@ def inspect_once(engine: Engine, broker_url: str) -> QueueState | None:
     """
     requeued, expired_failed = lease.requeue_expired_leases(engine)
     if requeued:
+        metrics.LEASE_EXPIRED_REQUEUES_TOTAL.inc(len(requeued))
         log.warning("租约过期，重新排队等待接管：attempt %s", requeued)
     if expired_failed:
+        metrics.LEASE_EXPIRED_TERMINAL_TOTAL.inc(len(expired_failed))
         log.error("租约过期且已达接管或总时长上限，判为失败：attempt %s", expired_failed)
     queue = read_queue_state(broker_url)
     resent, failed = resend_lost(engine, queue)
     if resent:
-        # M6 接监控：重发次数 > 0 就告警，说明消息中转站出了问题
         log.warning("发出 1 分钟以上仍没有 worker 领取，重发：attempt %s", resent)
     if failed:
         log.error("重发 %s 次仍未送达，判为失败：attempt %s", MAX_REDELIVERIES, failed)
+
+    inspected_at = time.time()
+    if queue is None:
+        metrics.DISPATCHER_STATE.record_inspection(
+            inspected_at=inspected_at,
+            rabbitmq_up=False,
+        )
+    else:
+        capacity = queue.consumers * worker_concurrency
+        with Session(engine) as session:
+            free = free_slots(session, capacity)
+        metrics.DISPATCHER_STATE.record_inspection(
+            inspected_at=inspected_at,
+            rabbitmq_up=True,
+            messages_ready=queue.ready,
+            consumers=queue.consumers,
+            worker_capacity_slots=capacity,
+            worker_free_slots=free,
+        )
     return queue
 
 
@@ -483,12 +518,17 @@ def main() -> None:
     queue: QueueState | None = None  # 最近一次巡检读到的队列状态；读不到时是 None
     backlog_since: float | None = None  # RabbitMQ 里的就绪数从什么时候起一直不为 0
     backlog_warned = False  # 这一段积压记过 warning 了没有
-    log.info("dispatcher 启动")
+    metrics.start_dispatcher_metrics_server()
+    log.info("dispatcher 启动（监控端点 :%s/metrics）", metrics.DISPATCHER_METRICS_PORT)
     while True:
         # 巡检按自己的计时器：通知随时会叫醒循环（每提交一道题就醒一次），不能醒一次就巡检一次。
         # 放在投递前面：启动后的第一轮要先读到队列状态（有几个 worker），才知道能发几条
         if time.monotonic() - last_inspect >= TICK_SECONDS:
-            queue = inspect_once(engine, settings.broker_url)
+            queue = inspect_once(
+                engine,
+                settings.broker_url,
+                worker_concurrency=settings.worker_concurrency,
+            )
             # 有空位才发以后，就绪数正常时几乎总是 0；一直不为 0 时重发也暂停了，要让人知道。
             # 每段积压只在满 2 分钟时记一条，不每 10 秒刷一次
             if queue is not None and queue.ready > 0:

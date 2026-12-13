@@ -9,8 +9,9 @@
     POST /auth/login                登录：用户名 + 密码，成功后下发 session cookie
     POST /auth/logout               退出：删掉这个 session，清掉 cookie
     GET  /auth/me                   当前登录的用户（前端判断“是否已登录”）
+    GET  /metrics                   Prometheus 监控指标（仅内网抓取，外网 Nginx 网关侧拦截 404）
 
-除了登录、退出和 /health，所有接口都要先登录（带着有效的 session cookie），否则 401。
+除了登录、退出、/health 和 /metrics，所有接口都要先登录（带着有效的 session cookie），否则 401。
 
 运行（开发）：conda run -n margin --no-capture-output uvicorn margin.api:app --reload
 接口文档：启动后打开 http://127.0.0.1:8000/docs（FastAPI 按下面的类型自动生成）
@@ -34,7 +35,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import Engine
 
-from . import auth, live, runs
+from . import auth, live, metrics, runs
 from .auth import CurrentUser
 from .db import get_engine
 from .event_hub import NEW_EVENTS, EventHub
@@ -86,6 +87,7 @@ def check_origin(request: Request) -> None:
 
 # dependencies：对每个路由都先执行一遍 check_origin（以后新加的接口也自动带上，不会漏）
 app = FastAPI(title="Margin", lifespan=lifespan, dependencies=[Depends(check_origin)])
+app.add_middleware(metrics.ApiMetricsMiddleware)
 
 
 # ---- 依赖：路由函数通过参数声明“我需要什么”，FastAPI 负责提供；测试里可以整体替换 ----
@@ -307,6 +309,13 @@ def _build_me(db: Engine, user_id: int, username: str) -> Me:
 @app.get("/health")
 def health() -> dict[str, bool]:
     return {"ok": True}
+
+
+@app.get("/metrics", include_in_schema=False)
+def prometheus_metrics(db: DB, redis_url: RedisURL) -> Response:
+    """向容器内网 Prometheus 暴露运行指标与 5 分钟滑窗容错统计（外网 Nginx 已在网关层拦截 404）。"""
+    payload, content_type = metrics.render_api_metrics(db, redis_url)
+    return Response(content=payload, media_type=content_type)
 
 
 @app.post("/auth/login")

@@ -84,6 +84,35 @@ jobs:
           cp .env.example .env
           docker compose config --quiet
           docker compose build api web
+      - name: 校验 Prometheus 采集/告警规则语法、promtool 行为单测与 Grafana 大盘全面板 PromQL
+        run: |
+          docker run --rm --entrypoint promtool \
+            -v "$PWD/deploy/prometheus:/etc/prometheus:ro" \
+            prom/prometheus:v3.2.1 \
+            check config /etc/prometheus/prometheus.yml
+          docker run --rm --entrypoint promtool \
+            -v "$PWD/deploy/prometheus:/etc/prometheus:ro" \
+            -w /etc/prometheus \
+            prom/prometheus:v3.2.1 \
+            test rules alerts_test.yml
+          # 把 Grafana 大盘所有面板里的 PromQL 提取成临时规则文件，交给 promtool 真实解析器逐条验语法
+          python3 - <<'PY'
+          import json, pathlib
+          dash = json.loads(pathlib.Path("deploy/grafana/dashboards/margin-overview.json").read_text(encoding="utf-8"))
+          assert dash["uid"] == "margin-overview" and len(dash["panels"]) >= 12
+          rules = []
+          for idx, panel in enumerate(dash["panels"]):
+              for tidx, t in enumerate(panel.get("targets", [])):
+                  if t.get("expr"):
+                      rules.append({"record": f"grafana_panel_{idx}_{tidx}", "expr": t["expr"]})
+          assert len(rules) >= 20
+          out = {"groups": [{"name": "grafana_dashboard_exprs", "rules": rules}]}
+          pathlib.Path("/tmp/grafana_exprs.yml").write_text(json.dumps(out), encoding="utf-8")
+          PY
+          docker run --rm --entrypoint promtool \
+            -v "/tmp/grafana_exprs.yml:/tmp/grafana_exprs.yml:ro" \
+            prom/prometheus:v3.2.1 \
+            check rules /tmp/grafana_exprs.yml
       - name: 校验 Nginx 反向代理路径剥离、防伪造头、/metrics 屏蔽与 SPA 回退
         run: |
           # 检查生产静态目录未包含未纳入部署的指定设计稿文件
