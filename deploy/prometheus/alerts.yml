@@ -149,7 +149,7 @@ groups:
       - alert: MarginWorkerTakeoverOccurred
         expr: >
           (max(margin_defense_l4_takeovers_5m) > 0)
-          or (increase(margin_lease_expired_terminal_total[5m]) > 0)
+          or (max(increase(margin_lease_expired_terminal_total[5m])) > 0)
         for: 0m
         labels:
           severity: warning

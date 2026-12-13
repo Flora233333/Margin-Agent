@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import threading
 import time
+import uuid
 from datetime import UTC, datetime
 from unittest.mock import patch
 
@@ -130,12 +131,14 @@ def test_api_metrics_tracks_routes_collapses_404_and_tracks_live_sse_stream(
 def test_api_metrics_aggregates_five_defenses_merges_l3_chains_and_ignores_expired_slots(
     db, client, live_redis
 ):
-    """核验 L1～L5 五层防线统计、L3 自动重试链合并及 Redis ZCOUNT 未过期持牌数。"""
+    """核验 L1～L5 五层防线统计、L3 自动重试链合并、escalate 弃答分类及 Redis 未过期持牌数。"""
     now = datetime.now(UTC)
-    slot_key = "model_slots:DeepSeek"
+    # 使用随机专属测试模型名，绝不删除开发环境正在运行的真实 DeepSeek 信号量键
+    test_model = f"test-metrics-{uuid.uuid4().hex[:8]}"
+    slot_key = f"model_slots:{test_model}"
     live_redis.delete(slot_key)
     sem = ModelSemaphore(live_redis, default_limit=3)
-    held_token = sem.try_acquire("DeepSeek")
+    held_token = sem.try_acquire(test_model)
     assert held_token is not None
     try:
         # 往同一个 ZSET 额外塞一张已过期 5 秒、尚未被下次抢牌清理的死令牌：ZCOUNT 必须忽略它，仍报 1
@@ -208,6 +211,20 @@ def test_api_metrics_aggregates_five_defenses_merges_l3_chains_and_ignores_expir
         r4, _ = runs.create_run(db, 1, "m6-r4", "问题四", None, "num", "DeepSeek")
         a4 = latest_attempt_id(db, r4)
         runs.cancel_run(db, 1, r4, live_redis=live_redis)
+
+        # Run 5：模型合规调用 escalate 放弃作答 -> 单列为 abstained，既不算 valid 也不算 failed
+        r5, _ = runs.create_run(db, 1, "m6-r5", "问题五", None, "text", "DeepSeek")
+        a5 = latest_attempt_id(db, r5)
+        held5 = lease.claim(db, a5, "w1")
+        assert held5 is not None
+        lease.finish(
+            db,
+            held5,
+            {"name": "escalate", "reason": "语料无相关披露"},
+            None,
+            {"text": "现有语料未检索到相关披露。", "cited": []},
+        )
+
         with Session(db) as s, s.begin():
             s.add_all(
                 [
@@ -278,6 +295,23 @@ def test_api_metrics_aggregates_five_defenses_merges_l3_chains_and_ignores_expir
                         completion_tokens=None,
                         status="LLMCallAborted",
                     ),
+                    # 本地 20 分钟整题预算耗尽：同样归入本地中断 aborted，不误判为上游模型网关错误
+                    LLMCall(
+                        attempt_id=a3,
+                        lease_epoch=1,
+                        purpose="harness",
+                        step_no=2,
+                        turn_retry=0,
+                        http_retry=0,
+                        model="DeepSeek",
+                        started_at=now,
+                        wait_ms=0,
+                        first_token_ms=None,
+                        duration_ms=1500,
+                        prompt_tokens=None,
+                        completion_tokens=None,
+                        status="deadline_exceeded",
+                    ),
                 ]
             )
 
@@ -289,19 +323,20 @@ def test_api_metrics_aggregates_five_defenses_merges_l3_chains_and_ignores_expir
         assert val(m, "margin_pg_up") == 1.0
         assert val(m, "margin_redis_up") == 1.0
         assert val(m, "margin_db_pool_capacity") == 15.0
-        assert val(m, "margin_model_slots_in_use", model="DeepSeek") == 1.0
-        assert val(m, "margin_model_slots_limit", model="DeepSeek") == float(
+        assert val(m, "margin_model_slots_in_use", model=test_model) == 1.0
+        assert val(m, "margin_model_slots_limit", model=test_model) == float(
             get_settings().model_max_concurrency
         )
 
-        # Attempt 原始结束：1 failed, 3 completed, 1 cancelled
+        # Attempt 原始结束：1 failed, 4 completed, 1 cancelled
         assert val(m, "margin_attempts_finished_5m", status="failed") == 1.0
-        assert val(m, "margin_attempts_finished_5m", status="completed") == 3.0
+        assert val(m, "margin_attempts_finished_5m", status="completed") == 4.0
         assert val(m, "margin_attempts_finished_5m", status="cancelled") == 1.0
 
-        # 执行链最终交付：r1(valid，合并 a1 失败), r2(degraded), r3(failed), r4(cancelled)
+        # 执行链最终交付：r1(valid), r2(degraded), r3(failed), r4(cancelled), r5(abstained)
         assert val(m, "margin_runs_delivery_5m", outcome="valid") == 1.0
         assert val(m, "margin_runs_delivery_5m", outcome="degraded") == 1.0
+        assert val(m, "margin_runs_delivery_5m", outcome="abstained") == 1.0
         assert val(m, "margin_runs_delivery_5m", outcome="failed") == 1.0
         assert val(m, "margin_runs_delivery_5m", outcome="cancelled") == 1.0
 
@@ -316,14 +351,14 @@ def test_api_metrics_aggregates_five_defenses_merges_l3_chains_and_ignores_expir
         assert val(m, "margin_defense_l5_degradations_5m", kind="uncited_accepted") == 1.0
         assert val(m, "margin_defense_l5_degradations_5m", kind="tool_timeout") == 1.0
 
-        # LLM 调用结果：1 ok, 2 error, 1 aborted（取消不混进 error）
+        # LLM 调用结果：1 ok, 2 error, 2 aborted（取消与本地 deadline_exceeded 均不混进 error）
         assert val(m, "margin_llm_requests_5m", outcome="ok") == 1.0
         assert val(m, "margin_llm_requests_5m", outcome="error") == 2.0
-        assert val(m, "margin_llm_requests_5m", outcome="aborted") == 1.0
+        assert val(m, "margin_llm_requests_5m", outcome="aborted") == 2.0
         assert val(m, "margin_llm_ttft_samples_5m") == 3.0
         assert val(m, "margin_llm_ttft_p95_ms_5m") > 0.0
     finally:
-        sem.release("DeepSeek", held_token)
+        sem.release(test_model, held_token)
         live_redis.delete(slot_key)
 
 
@@ -342,7 +377,7 @@ def test_api_metrics_isolates_redis_failure_without_emitting_fake_zero_slots(db,
 
 
 def test_api_metrics_still_exports_db_pool_saturation_when_pg_is_down(client):
-    """连接池耗尽或 PG 故障时：margin_pg_up=0，但进程内连接池水位与容量仍照常导出不丢失。"""
+    """PG 不可达时：margin_pg_up=0，但进程内连接池水位与容量仍照常导出不丢失。"""
     from margin.api import get_db
     from margin.db import make_engine
 
@@ -361,6 +396,32 @@ def test_api_metrics_still_exports_db_pool_saturation_when_pg_is_down(client):
         assert not any(name == "margin_outbox_pending_rows" for (name, _) in m)
     finally:
         dead_engine.dispose()
+
+
+def test_api_metrics_exports_exhausted_business_pool_without_waiting_on_pool_timeout(db, client):
+    """真实占满业务连接池（3/3）时：/metrics 不等 30s pool_timeout，立即导出 3/3 水位与 PG 指标。"""
+    from sqlalchemy import create_engine
+
+    from margin.api import get_db
+
+    small_engine = create_engine(db.url, pool_size=2, max_overflow=1, pool_timeout=5.0)
+    held_conns = [small_engine.connect() for _ in range(3)]
+    try:
+        app.dependency_overrides[get_db] = lambda: small_engine
+        metrics.invalidate_api_metrics_cache()
+        t0 = time.perf_counter()
+        resp = client.get("/metrics")
+        elapsed = time.perf_counter() - t0
+        assert resp.status_code == 200
+        assert elapsed < 2.0
+        m = parse_metrics(resp.text)
+        assert val(m, "margin_db_pool_capacity") == 3.0
+        assert val(m, "margin_db_pool_checked_out") == 3.0
+        assert val(m, "margin_pg_up") == 1.0
+    finally:
+        for conn in held_conns:
+            conn.close()
+        small_engine.dispose()
 
 
 def test_cleanup_loadtest_data_uses_literal_prefix_and_preserves_ltabc_account(

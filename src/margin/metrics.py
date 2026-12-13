@@ -33,7 +33,8 @@ from prometheus_client import (
     start_http_server,
 )
 from prometheus_client.core import GaugeMetricFamily
-from sqlalchemy import Engine, func, select, text
+from sqlalchemy import Engine, create_engine, func, select, text
+from sqlalchemy.engine import URL
 
 from .db import POOL_SIZE, pool_capacity
 from .settings import Settings, get_settings
@@ -43,16 +44,29 @@ log = logging.getLogger(__name__)
 # 快照缓存有效期略小于 Prometheus 的 5s 抓取间隔：
 # 单实例 Prometheus 每次抓到最新数据；多处并发刷新 /metrics 时 4 秒内共用同一份结果防刷爆数据库。
 SNAPSHOT_CACHE_TTL_SECONDS = 4.0
+STALE_FALLBACK_MAX_SECONDS = 15.0
+PG_CONNECT_TIMEOUT_SECONDS = 2
 PG_SNAPSHOT_TIMEOUT_MS = 2000
+PG_TRANSACTION_TIMEOUT_MS = 2500
 REDIS_SNAPSHOT_TIMEOUT_SECONDS = 1.5
+# PG 快照耗时达 3.2s 即跳过本轮 Redis 快照，配合建连 2s + PG18 事务级 2.5s 硬上限守住 4s 抓取窗口
+SCRAPE_BUDGET_SECONDS = 3.2
 # Dispatcher 容器内网监控端口（与 compose.yaml 健康检查和 prometheus.yml 抓取目标保持同一常量契约）
 DISPATCHER_METRICS_PORT = 9101
 
+_KNOWN_HTTP_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
 ATTEMPT_TERMINAL_STATUSES = ("completed", "failed", "cancelled")
-DELIVERY_OUTCOMES = ("valid", "degraded", "failed", "cancelled")
+DELIVERY_OUTCOMES = ("valid", "degraded", "abstained", "failed", "cancelled")
 LLM_OUTCOMES = ("ok", "error", "aborted")
 L3_KINDS = ("same_model", "fallback_switched")
 L5_KINDS = ("compose_degraded", "understand_degraded", "uncited_accepted", "tool_timeout")
+# 用户取消、失权断流、等牌取消与本地 20 分钟整题预算耗尽均属主动/本地中断，不计入上游模型网关错误率
+_LOCAL_ABORT_STATUSES = (
+    "LLMCallAborted",
+    "LeaseLost",
+    "SlotWaitCancelled",
+    "deadline_exceeded",
+)
 
 # ================================================================ API 端点指标
 
@@ -124,9 +138,10 @@ class ApiMetricsMiddleware:
         finally:
             elapsed = max(0.0, time.perf_counter() - started)
             route = scope.get("route")
-            # 统一记路由模板（如 /runs/{run_id}），未匹配路径归为 unmatched，防扫描器打爆标签基数
+            # 统一记路由模板（如 /runs/{run_id}），未匹配路径归为 unmatched，非常规方法归为 OTHER
             route_label = getattr(route, "path", None) or "unmatched"
-            method = str(scope.get("method", "GET"))
+            raw_method = str(scope.get("method", "GET")).upper()
+            method = raw_method if raw_method in _KNOWN_HTTP_METHODS else "OTHER"
             HTTP_REQUESTS_TOTAL.labels(
                 method=method, route=route_label, status=str(status_code)
             ).inc()
@@ -190,18 +205,61 @@ def _metrics_redis_client(redis_url: str) -> redis.Redis:
 def _engine_pool_stats(engine: Engine) -> tuple[int, int]:
     checked_out = int(getattr(engine.pool, "checkedout", lambda: 0)())
     size = int(getattr(engine.pool, "size", lambda: POOL_SIZE)())
-    return checked_out, pool_capacity(size)
+    raw_overflow = getattr(engine.pool, "_max_overflow", None)
+    cap = (
+        size + max(0, int(raw_overflow))
+        if isinstance(raw_overflow, int)
+        else pool_capacity(size)
+    )
+    return checked_out, cap
+
+
+_MONITOR_ENGINES_LOCK = threading.Lock()
+_MONITOR_ENGINES: dict[URL, Engine] = {}
+
+
+def _get_monitor_engine(business_engine: Engine) -> Engine:
+    """获取独立于业务连接池的 1 连接只读监控 Engine。
+
+    为什么不直接向业务 Engine 借连接：
+        当业务连接池（如 15/15）被慢请求占满时，向业务池借连接会默认排队等 30 秒，
+        反过来把 /metrics 拖超时，导致 MarginDBPoolHigh 告警拿不到池满指标。
+        监控独占 1 条短超时（借连 0.5s、建连 2s、单句 2s）只读连接，切断业务池满对监控的反噬。
+    """
+    url = business_engine.url
+    with _MONITOR_ENGINES_LOCK:
+        mon = _MONITOR_ENGINES.get(url)
+        if mon is not None:
+            return mon
+        while len(_MONITOR_ENGINES) >= 4:
+            oldest_url = next(iter(_MONITOR_ENGINES))
+            _MONITOR_ENGINES.pop(oldest_url).dispose()
+        mon = create_engine(
+            url,
+            pool_size=1,
+            max_overflow=0,
+            pool_timeout=0.5,
+            pool_pre_ping=True,
+            connect_args={
+                "connect_timeout": PG_CONNECT_TIMEOUT_SECONDS,
+                "options": f"-c statement_timeout={PG_SNAPSHOT_TIMEOUT_MS}",
+            },
+        )
+        _MONITOR_ENGINES[url] = mon
+        return mon
 
 
 def _collect_pg_snapshot(engine: Engine, settings: Settings) -> PgSnapshot:
     from .dispatcher import _eligible_pending_outbox
 
-    checked_out, cap = _engine_pool_stats(engine)
-    if checked_out >= cap:
-        # 连接池 100% 占满时不再排队等 30 秒借连接，快速失败让进程内池高水位立即可被抓走
-        raise TimeoutError(f"API 数据库连接池已满（{checked_out}/{cap}），跳过监控 SQL 查询")
-    with engine.begin() as conn:
-        # 语句级 2 秒硬上限（只对当前采集事务生效）：即使某张表被锁住也绝不拖垮连接池
+    monitor_engine = _get_monitor_engine(engine)
+    # REPEATABLE READ + 只读事务：保证单次抓取的多张业务表看到同一时刻快照，避免跨表瞬时撕裂
+    with (
+        monitor_engine.connect().execution_options(isolation_level="REPEATABLE READ") as conn,
+        conn.begin(),
+    ):
+        conn.execute(text("SET LOCAL transaction_read_only = on"))
+        conn.execute(text(f"SET LOCAL transaction_timeout = '{PG_TRANSACTION_TIMEOUT_MS}ms'"))
         conn.execute(text(f"SET LOCAL statement_timeout = '{PG_SNAPSHOT_TIMEOUT_MS}ms'"))
 
         pg_conn_row = conn.execute(
@@ -252,8 +310,8 @@ def _collect_pg_snapshot(engine: Engine, settings: Settings) -> PgSnapshot:
             if str(st) in attempts_5m:
                 attempts_5m[str(st)] = int(cnt)
 
-        # 执行链最终交付结果：排除后面紧跟了自动重试（trigger='retry'）的中间失败 attempt。
-        # 这样主模型 502 后切备用模型成功救回时，Attempt 失败告警点亮提醒排查，用户交付失败仍为 0。
+        # 执行链最终交付结果：排除后面紧跟了自动重试（trigger='retry'）的中间失败 attempt；
+        # 模型主动调用 escalate 合规弃答单列为 abstained，既不虚增 valid 也不误报基础设施故障。
         deliveries_5m = {k: 0 for k in DELIVERY_OUTCOMES}
         for outcome, cnt in conn.execute(
             text(
@@ -262,6 +320,7 @@ def _collect_pg_snapshot(engine: Engine, settings: Settings) -> PgSnapshot:
                 "    WHEN a.status = 'cancelled' THEN 'cancelled' "
                 "    WHEN a.status = 'failed' OR a.violation IS NOT NULL OR a.final IS NULL "
                 "      THEN 'failed' "
+                "    WHEN a.final->>'name' = 'escalate' THEN 'abstained' "
                 "    WHEN COALESCE(jsonb_exists(a.final->'written', 'error'), false) "
                 "      THEN 'degraded' "
                 "    ELSE 'valid' "
@@ -313,16 +372,14 @@ def _collect_pg_snapshot(engine: Engine, settings: Settings) -> PgSnapshot:
             )
         ).one()
 
+        abort_sql = ", ".join(f"'{s}'" for s in _LOCAL_ABORT_STATUSES)
         llm_agg = conn.execute(
             text(
                 "SELECT "
                 "  count(*) FILTER (WHERE status = 'ok'), "
+                f"  count(*) FILTER (WHERE status IN ({abort_sql})), "
                 "  count(*) FILTER ("
-                "    WHERE status IN ('LLMCallAborted', 'LeaseLost', 'SlotWaitCancelled')"
-                "  ), "
-                "  count(*) FILTER ("
-                "    WHERE status <> 'ok' "
-                "      AND status NOT IN ('LLMCallAborted', 'LeaseLost', 'SlotWaitCancelled')"
+                f"    WHERE status <> 'ok' AND status NOT IN ({abort_sql})"
                 "  ), "
                 "  count(*) FILTER (WHERE http_retry > 0), "
                 "  count(*) FILTER (WHERE turn_retry > 0 AND http_retry = 0), "
@@ -348,8 +405,7 @@ def _collect_pg_snapshot(engine: Engine, settings: Settings) -> PgSnapshot:
                     "  purpose, "
                     "  CASE "
                     "    WHEN status = 'ok' THEN 'ok' "
-                    "    WHEN status IN ('LLMCallAborted', 'LeaseLost', 'SlotWaitCancelled') "
-                    "      THEN 'aborted' "
+                    f"    WHEN status IN ({abort_sql}) THEN 'aborted' "
                     "    ELSE 'error' "
                     "  END AS outcome, "
                     "  count(*) "
@@ -447,73 +503,106 @@ def _collect_redis_snapshot(redis_url: str, settings: Settings) -> RedisSnapshot
     return RedisSnapshot(slots_in_use=in_use, slots_limit=limits)
 
 
+@dataclass(frozen=True)
+class _CollectorBinding:
+    engine: Engine
+    redis_url: str
+    cache_ttl: float
+
+
 class ClusterSnapshotCollector:
-    """按需收集 PG + Redis 集群快照（带单互斥锁与 4s 短缓存）。"""
+    """按需收集 PG + Redis 集群快照（非阻塞刷新锁 + 4s 短缓存 + 3.2s 总预算保护）。"""
 
     def __init__(self) -> None:
-        self._engine: Engine | None = None
-        self._redis_url: str | None = None
-        self._cache_ttl = SNAPSHOT_CACHE_TTL_SECONDS
+        self._binding: _CollectorBinding | None = None
+        self._refresh_lock = threading.Lock()
         self._cached_key: tuple[int, str] | None = None
         self._cached: ClusterSnapshot | None = None
 
     def bind(self, engine: Engine, redis_url: str, *, cache_ttl: float | None = None) -> None:
-        self._engine = engine
-        self._redis_url = redis_url
-        self._cache_ttl = SNAPSHOT_CACHE_TTL_SECONDS if cache_ttl is None else cache_ttl
+        ttl = SNAPSHOT_CACHE_TTL_SECONDS if cache_ttl is None else cache_ttl
+        self._binding = _CollectorBinding(engine=engine, redis_url=redis_url, cache_ttl=ttl)
 
     def invalidate(self) -> None:
         self._cached = None
         self._cached_key = None
 
-    def _get_snapshot(self) -> ClusterSnapshot | None:
-        if self._engine is None or self._redis_url is None:
-            return None
+    def _get_snapshot(self, binding: _CollectorBinding) -> ClusterSnapshot:
         now = time.monotonic()
-        key = (id(self._engine), self._redis_url)
+        key = (id(binding.engine), binding.redis_url)
+        cached = self._cached
         if (
-            self._cached is not None
+            cached is not None
             and self._cached_key == key
-            and (now - self._cached.captured_at) < self._cache_ttl
+            and (now - cached.captured_at) < binding.cache_ttl
         ):
-            return self._cached
+            return cached
 
-        settings = get_settings()
-        pg_up = False
-        pg_data: PgSnapshot | None = None
+        # 非阻塞抢刷新权：若已有前序抓取正在慢依赖上等待，后续并发抓取不跟着排队卡死，
+        # 直接复用近期缓存（或返回降级空快照），确保进程内 HTTP / SSE / 连接池水位始终毫秒级返回。
+        if not self._refresh_lock.acquire(blocking=False):
+            if (
+                cached is not None
+                and self._cached_key == key
+                and (now - cached.captured_at) < STALE_FALLBACK_MAX_SECONDS
+            ):
+                return cached
+            return ClusterSnapshot(
+                captured_at=now, pg_up=False, pg=None, redis_up=False, redis_data=None
+            )
+
         try:
-            pg_data = _collect_pg_snapshot(self._engine, settings)
-            pg_up = True
-        except Exception:
-            log.warning("采集 PostgreSQL 监控快照失败", exc_info=True)
+            now = time.monotonic()
+            cached = self._cached
+            if (
+                cached is not None
+                and self._cached_key == key
+                and (now - cached.captured_at) < binding.cache_ttl
+            ):
+                return cached
 
-        redis_up = False
-        redis_data: RedisSnapshot | None = None
-        try:
-            redis_data = _collect_redis_snapshot(self._redis_url, settings)
-            redis_up = True
-        except Exception:
-            log.warning("采集 Redis 监控快照失败", exc_info=True)
+            started = time.monotonic()
+            settings = get_settings()
+            pg_up = False
+            pg_data: PgSnapshot | None = None
+            try:
+                pg_data = _collect_pg_snapshot(binding.engine, settings)
+                pg_up = True
+            except Exception:
+                log.warning("采集 PostgreSQL 监控快照失败", exc_info=True)
 
-        snap = ClusterSnapshot(
-            captured_at=time.monotonic(),
-            pg_up=pg_up,
-            pg=pg_data,
-            redis_up=redis_up,
-            redis_data=redis_data,
-        )
-        self._cached_key = key
-        self._cached = snap
-        return snap
+            redis_up = False
+            redis_data: RedisSnapshot | None = None
+            if (time.monotonic() - started) < SCRAPE_BUDGET_SECONDS:
+                try:
+                    redis_data = _collect_redis_snapshot(binding.redis_url, settings)
+                    redis_up = True
+                except Exception:
+                    log.warning("采集 Redis 监控快照失败", exc_info=True)
+            else:
+                log.warning("PG 监控快照耗时已逼近抓取总预算，跳过本轮 Redis 快照防抓取超时")
+
+            snap = ClusterSnapshot(
+                captured_at=time.monotonic(),
+                pg_up=pg_up,
+                pg=pg_data,
+                redis_up=redis_up,
+                redis_data=redis_data,
+            )
+            self._cached_key = key
+            self._cached = snap
+            return snap
+        finally:
+            self._refresh_lock.release()
 
     def collect(self) -> Iterator[GaugeMetricFamily]:
-        snap = self._get_snapshot()
-        if snap is None or self._engine is None:
+        binding = self._binding
+        if binding is None:
             return
 
-        # 进程内连接池水位直接从内存读取，不依赖 PG 查询成功：
-        # 这样即使连接池被打满导致下方 PG 快照跳过，MarginDBPoolHigh 告警依然能准确拿到 15/15 数据。
-        checked_out, cap = _engine_pool_stats(self._engine)
+        # 进程内连接池水位始终在锁外从业务 Engine 内存直接导出，不等待任何网络或数据库锁：
+        # 即使业务池 15/15 耗尽或 PG 建连卡住，MarginDBPoolHigh 告警也能无阻塞拿到实时水位。
+        checked_out, cap = _engine_pool_stats(binding.engine)
         yield GaugeMetricFamily(
             "margin_db_pool_checked_out",
             "当前 API 进程已从连接池借出的连接数",
@@ -524,6 +613,8 @@ class ClusterSnapshotCollector:
             "当前 API 进程连接池最大容量（pool_size + max_overflow）",
             value=cap,
         )
+
+        snap = self._get_snapshot(binding)
 
         yield GaugeMetricFamily(
             "margin_pg_up", "API 能否正常查询 PostgreSQL（1=正常，0=故障）", value=int(snap.pg_up)
@@ -567,7 +658,7 @@ class ClusterSnapshotCollector:
             )
             yield GaugeMetricFamily(
                 "margin_outbox_oldest_pending_age_seconds",
-                "Outbox 最早一条待发记录的排队等待秒数",
+                "Outbox 当前待发记录自首次创建以来的最大年龄（秒，含接管/补投复用行）",
                 value=pg.outbox_oldest_pending_age_seconds,
             )
 
@@ -582,7 +673,7 @@ class ClusterSnapshotCollector:
 
             deliveries_5m = GaugeMetricFamily(
                 "margin_runs_delivery_5m",
-                "最近 5 分钟走完执行链的终端交付分布（valid/degraded/failed/cancelled）",
+                "最近 5 分钟走完执行链的终端交付分布（valid/degraded/abstained/failed/cancelled）",
                 labels=["outcome"],
             )
             for outcome in DELIVERY_OUTCOMES:
@@ -683,13 +774,11 @@ class ClusterSnapshotCollector:
 
 _CLUSTER_COLLECTOR = ClusterSnapshotCollector()
 API_REGISTRY.register(_CLUSTER_COLLECTOR)
-_API_RENDER_LOCK = threading.Lock()
 
 
 def invalidate_api_metrics_cache() -> None:
     """清空 API 监控的 4s 快照缓存（供测试写入新账本后立即抓取验证）。"""
-    with _API_RENDER_LOCK:
-        _CLUSTER_COLLECTOR.invalidate()
+    _CLUSTER_COLLECTOR.invalidate()
 
 
 def render_api_metrics(
@@ -699,9 +788,8 @@ def render_api_metrics(
     cache_ttl: float | None = None,
 ) -> tuple[bytes, str]:
     """生成 API /metrics 响应体（Prometheus 文本格式）与 Content-Type。"""
-    with _API_RENDER_LOCK:
-        _CLUSTER_COLLECTOR.bind(engine, redis_url, cache_ttl=cache_ttl)
-        return generate_latest(API_REGISTRY), CONTENT_TYPE_LATEST
+    _CLUSTER_COLLECTOR.bind(engine, redis_url, cache_ttl=cache_ttl)
+    return generate_latest(API_REGISTRY), CONTENT_TYPE_LATEST
 
 
 # ================================================================ Dispatcher 端点指标

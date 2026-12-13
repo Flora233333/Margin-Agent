@@ -69,10 +69,7 @@ def iter_sse_frames(lines: Iterable[str | bytes]) -> Iterator[SseFrame]:
             event_name = line.removeprefix("event:").strip()
         elif line.startswith("data:"):
             data_lines.append(line.removeprefix("data:").strip())
-
-    tail = flush()
-    if tail is not None:
-        yield tail
+    # 按 WHATWG SSE 标准：连接 EOF 时若末尾残帧尚未遇到空行结束符，必须丢弃而非强制 flush
 
 
 def is_terminal_sse_frame(frame: SseFrame) -> tuple[bool, str | None]:
@@ -163,17 +160,28 @@ def classify_run_records(
     elif seqs != list(range(1, len(seqs) + 1)):
         inv_errors.append(f"events.seq 不连续：{seqs[:10]}")
 
+    att_nos = [int(a["attempt_no"]) for a in attempts]
+    if att_nos != list(range(1, len(attempts) + 1)):
+        inv_errors.append(f"attempts.attempt_no 不连续：{att_nos}")
+    for prior in attempts[:-1]:
+        if str(prior["status"]) not in ("failed", "cancelled", "completed"):
+            inv_errors.append(
+                f"前序 attempt {prior['id']} 未收口（status={prior['status']}）"
+            )
+
     last = attempts[-1]
     att_id = int(last["id"])
     steps = steps_by_attempt.get(att_id, [])
-    step_nos = [int(st["step_no"]) for st in steps]
-    if len(step_nos) != len(set(step_nos)):
-        inv_errors.append(f"steps.step_no 存在重复：{step_nos}")
 
     # 只统计当前 run 下各 attempt（含 L3 自动重试前的失败轮次）的调用账本，绝不跨 run 串账
     all_calls: list[dict[str, Any]] = []
     for att in attempts:
-        all_calls.extend(calls_by_attempt.get(int(att["id"]), []))
+        aid = int(att["id"])
+        all_calls.extend(calls_by_attempt.get(aid, []))
+        att_step_nos = [int(st["step_no"]) for st in steps_by_attempt.get(aid, [])]
+        if len(att_step_nos) != len(set(att_step_nos)):
+            inv_errors.append(f"attempt {aid} steps.step_no 存在重复：{att_step_nos}")
+
     l1_retries = sum(1 for c in all_calls if int(c.get("http_retry") or 0) > 0)
     l2_retries = sum(
         1
@@ -188,18 +196,17 @@ def classify_run_records(
         and int((ev.get("payload") or {}).get("epoch") or 0) > 1
     )
 
-    # 已收口终态的 attempt 不应残留 checkpoint 或未结清的 pending/sent outbox
+    # 已收口终态的 attempt 必须存在 outbox，且不应残留 checkpoint 或未结清的 pending/sent outbox
     for att in attempts:
         aid = int(att["id"])
         st = str(att["status"])
         if st in ("completed", "failed", "cancelled"):
             if att.get("checkpoint") is not None:
                 inv_errors.append(f"attempt {aid} 已结束但 checkpoint 未清空")
-            lingering = [
-                ob["status"]
-                for ob in outbox_by_attempt.get(aid, [])
-                if ob["status"] in ("pending", "sent")
-            ]
+            obs = outbox_by_attempt.get(aid, [])
+            if not obs:
+                inv_errors.append(f"attempt {aid} 缺少 outbox 记录")
+            lingering = [ob["status"] for ob in obs if ob["status"] in ("pending", "sent")]
             if lingering:
                 inv_errors.append(f"attempt {aid} 已结束但 outbox 残留 {lingering}")
 
@@ -212,6 +219,8 @@ def classify_run_records(
     )
 
     term_status = str(last["status"])
+    if run_status in ("completed", "failed", "cancelled") and term_status != run_status:
+        inv_errors.append(f"run.status={run_status} 与终轮 attempt.status={term_status} 不一致")
     violation = last.get("violation")
     final = last.get("final")
     expected_terminal_event = {
@@ -219,10 +228,13 @@ def classify_run_records(
         "failed": "attempt_failed",
         "cancelled": "attempt_cancelled",
     }.get(term_status)
-    if expected_terminal_event and events and events[-1].get("type") != expected_terminal_event:
-        inv_errors.append(
-            f"末尾事件 {events[-1].get('type')} 与终态 {term_status} 不匹配"
-        )
+    if expected_terminal_event and events:
+        tail_ev = events[-1]
+        if tail_ev.get("type") != expected_terminal_event:
+            inv_errors.append(f"末尾事件 {tail_ev.get('type')} 与终态 {term_status} 不匹配")
+        tail_aid = (tail_ev.get("payload") or {}).get("attempt_id")
+        if tail_aid != att_id:
+            inv_errors.append(f"末尾事件 payload.attempt_id={tail_aid} 与终轮 {att_id} 不匹配")
 
     if run_status == "cancelled" and term_status == "cancelled":
         outcome, reason = "cancelled", "user_cancelled"
@@ -239,17 +251,32 @@ def classify_run_records(
     elif require_grounded_cite and grounded_cites < 1:
         outcome, reason = "invalid", "missing_grounded_citation"
     else:
+        has_finalize_step = any(
+            st.get("tool_name") == "finalize" and bool((st.get("result") or {}).get("ok", True))
+            for st in steps
+        )
+        if not has_finalize_step:
+            inv_errors.append(f"attempt {att_id} 缺少成功的 finalize 步骤")
+        has_answer_written = any(
+            ev.get("type") == "answer_written"
+            and (ev.get("payload") or {}).get("attempt_id") == att_id
+            for ev in events
+        )
+        if not has_answer_written:
+            inv_errors.append(f"attempt {att_id} 缺少对应的 answer_written 事件")
+
         written = final.get("written")
         if isinstance(written, dict) and written.get("error"):
             outcome, reason = "degraded", f"compose_error_{written['error']}"
         elif not isinstance(written, dict) or not str(written.get("text") or "").strip():
             outcome, reason = "invalid", "missing_composed_text"
         else:
-            if not calls_by_attempt.get(att_id):
-                inv_errors.append(f"attempt {att_id} 正常完成但 llm_calls 为空")
+            att_calls = calls_by_attempt.get(att_id, [])
+            if not any(c.get("status") == "ok" for c in att_calls):
+                inv_errors.append(f"attempt {att_id} 正常完成但无成功的 llm_calls 记录")
             outcome, reason = "valid", "ok"
 
-    if inv_errors and outcome == "valid":
+    if inv_errors and outcome in ("valid", "degraded"):
         outcome, reason = "invalid", "ledger_invariant_failed"
 
     return RunAuditRow(
@@ -351,9 +378,12 @@ def verify_runs_in_db(
     for c in call_rows:
         calls_by_att.setdefault(c.attempt_id, []).append(
             {
+                "lease_epoch": c.lease_epoch,
                 "purpose": c.purpose,
+                "step_no": c.step_no,
                 "turn_retry": c.turn_retry,
                 "http_retry": c.http_retry,
+                "model": c.model,
                 "status": c.status,
             }
         )
@@ -414,6 +444,22 @@ def verify_runs_in_db(
     non_cancelled = max(1, len(audited) - counts["cancelled"])
     inv_violations = sum(1 for row in audited if row.invariant_errors)
 
+    l3_traces: dict[str, list[dict[str, Any]]] = {}
+    for row in audited:
+        if row.l3_retried:
+            trace_items: list[dict[str, Any]] = []
+            for att in attempts_by_run.get(row.run_id, []):
+                for c in calls_by_att.get(int(att["id"]), []):
+                    trace_items.append(
+                        {
+                            "attempt_no": att["attempt_no"],
+                            "attempt_status": att["status"],
+                            "attempt_error": att["error"],
+                            **c,
+                        }
+                    )
+            l3_traces[str(row.run_id)] = trace_items
+
     return {
         "total_runs": len(audited),
         "counts": counts,
@@ -428,6 +474,7 @@ def verify_runs_in_db(
             "l3_retried_runs": sum(1 for r in audited if r.l3_retried),
             "l4_takeover_epochs": sum(r.takeover_epochs for r in audited),
         },
+        "l3_call_traces": l3_traces,
         "rows": [asdict(r) for r in audited],
     }
 

@@ -34,9 +34,16 @@ from loadtest.verify_run_batch import verify_runs_in_db, write_audit_outputs  # 
 from margin.auth import set_password  # noqa: E402
 from margin.db import get_engine  # noqa: E402
 
-DEFAULT_GATEWAY = "http://localhost:8080"
+# 默认直连 127.0.0.1:8080 绕开 Windows Winsock 对 localhost 的 2s IPv6 [::1] SYN 回退开销，
+# 同时 Origin 头保持 http://localhost:8080，与生产同源白名单契约一致。
+DEFAULT_GATEWAY = "http://127.0.0.1:8080"
 DEFAULT_PROMETHEUS = "http://127.0.0.1:9090"
 DEFAULT_MOCK_ADMIN = "http://127.0.0.1:18090"
+
+
+def _gateway_origin(gateway: str) -> str:
+    base = gateway.rstrip("/")
+    return base.replace("://127.0.0.1", "://localhost", 1)
 ALL_LT_USERS = [
     *[f"lt_user_{i:02d}" for i in range(1, 17)],
     "lt_burst",
@@ -125,9 +132,10 @@ def _login_client(
       2. httpx 0.28+ 在首次发送请求后已将客户端置为 OPENED 状态，调用方搭配 contextlib.closing()
          确保退出时关闭连接池，避免二次调用 Client.__enter__ 报错。
     """
-    origin = gateway.rstrip("/")
+    base = gateway.rstrip("/")
+    origin = _gateway_origin(base)
     client = httpx.Client(
-        base_url=origin,
+        base_url=base,
         headers={"Origin": origin},
         timeout=30.0,
         transport=transport,
@@ -175,29 +183,42 @@ def _wait_runs_settled(
     return settled
 
 
-def run_warmup(gateway: str, password: str) -> dict[str, Any]:
-    """压测前单题预热：确认 BM25 索引缓存、embedding 服务与 Worker 池全部热身就绪。"""
-    seed_users(password, ["lt_user_01"])
+def run_warmup(gateway: str, password: str, *, workers: int = 4) -> dict[str, Any]:
+    """压测前并发预热：同时向各 prefork Worker 子进程派题，确保全池 BM25 索引与检索组件热身就绪。"""
+    users = [f"lt_user_{i:02d}" for i in range(1, workers + 1)]
+    seed_users(password, users)
     t0 = time.perf_counter()
-    with closing(_login_client(gateway, "lt_user_01", password)) as client:
-        resp = client.post(
-            "/api/runs",
-            json={"question": CORPUS_QUESTIONS[0]},
-            headers={"Idempotency-Key": f"warmup-{uuid.uuid4().hex}"},
-        )
-        resp.raise_for_status()
-        rid = int(resp.json()["run_id"])
-        settled = _wait_runs_settled(client, [rid], timeout_sec=180.0)
-    audit = verify_runs_in_db(get_engine(), [rid])
+    run_ids: list[int] = []
+    clients = [_login_client(gateway, u, password) for u in users]
+    try:
+        for idx, client in enumerate(clients):
+            resp = client.post(
+                "/api/runs",
+                json={"question": CORPUS_QUESTIONS[idx % len(CORPUS_QUESTIONS)]},
+                headers={"Idempotency-Key": f"warmup-{idx}-{uuid.uuid4().hex}"},
+            )
+            resp.raise_for_status()
+            run_ids.append(int(resp.json()["run_id"]))
+        settled: dict[int, str] = {}
+        for client, rid in zip(clients, run_ids, strict=True):
+            settled.update(_wait_runs_settled(client, [rid], timeout_sec=240.0))
+    finally:
+        for c in clients:
+            c.close()
+    audit = verify_runs_in_db(get_engine(), run_ids)
+    outcomes = [r["outcome"] for r in audit["rows"]]
+    all_ok = len(outcomes) == workers and all(o == "valid" for o in outcomes)
     return {
-        "warmup_run_id": rid,
-        "status": settled.get(rid),
+        "warmup_run_ids": run_ids,
+        "workers_warmed": workers,
+        "status": "completed" if all(v == "completed" for v in settled.values()) else "incomplete",
         "elapsed_sec": round(time.perf_counter() - t0, 2),
-        "outcome": audit["rows"][0]["outcome"] if audit["rows"] else "missing",
+        "outcome": "valid" if all_ok else f"partial_{outcomes}",
     }
 
 
 def _query_prom(prom_url: str, expr: str) -> float | None:
+    """查询 Prometheus 瞬时标量：空集或抓取失败一律返回 None，绝不伪造 0.0 假绿。"""
     try:
         resp = httpx.get(
             f"{prom_url.rstrip('/')}/api/v1/query", params={"query": expr}, timeout=3.0
@@ -206,7 +227,7 @@ def _query_prom(prom_url: str, expr: str) -> float | None:
             return None
         result = (resp.json().get("data") or {}).get("result") or []
         if not result:
-            return 0.0
+            return None
         return float(result[0]["value"][1])
     except Exception:
         return None
@@ -226,6 +247,7 @@ def run_locust_experiment(
     prom_url: str,
     password: str,
     out_dir: Path,
+    mock_admin: str | None = None,
     users: int = 16,
     spawn_rate: int = 4,
     duration_sec: int = 45,
@@ -247,6 +269,9 @@ def run_locust_experiment(
             samples.append(
                 {
                     "ts": round(time.time(), 2),
+                    "api_up": _query_prom(prom_url, 'max(up{job="margin-api"})'),
+                    "dispatcher_up": _query_prom(prom_url, 'max(up{job="margin-dispatcher"})'),
+                    "rabbitmq_up": _query_prom(prom_url, "max(margin_rabbitmq_up)"),
                     "mq_ready": _query_prom(prom_url, "max(margin_rabbitmq_messages_ready)"),
                     "redeliveries": _query_prom(prom_url, "max(margin_outbox_redeliveries_total)"),
                     "outbox_pending": _query_prom(prom_url, "max(margin_outbox_pending_rows)"),
@@ -262,7 +287,7 @@ def run_locust_experiment(
     env = {
         **os.environ,
         "LOADTEST_PASSWORD": password,
-        "LOADTEST_ORIGIN": gateway.rstrip("/"),
+        "LOADTEST_ORIGIN": _gateway_origin(gateway),
         "LOADTEST_USER_COUNT": str(max(16, users)),
         "LOADTEST_RUNS_FILE": str(runs_file),
         "LOADTEST_ENABLE_BURST": "1" if enable_burst else "0",
@@ -321,26 +346,49 @@ def run_locust_experiment(
         if unfinished == 0:
             break
         time.sleep(1.0)
+    if enable_cancel:
+        # 留出 1s（大于 0.5s 流式读片周期），让刚收到取消信号的失权 Worker 完成退牌与免围栏记账
+        time.sleep(1.0)
+
+    mock_state: dict[str, Any] | None = None
+    if mock_admin:
+        try:
+            st_resp = httpx.get(f"{mock_admin.rstrip('/')}/__admin/state", timeout=3.0)
+            if st_resp.status_code == 200:
+                mock_state = st_resp.json()
+        except Exception:
+            mock_state = None
 
     audit = verify_runs_in_db(engine, run_ids)
     write_audit_outputs(audit, out_dir / f"{tag}_audit")
 
     ready_vals = [s["mq_ready"] for s in samples if s["mq_ready"] is not None]
     redeliv_vals = [s["redeliveries"] for s in samples if s["redeliveries"] is not None]
+    counter_reset = any(b < a for a, b in zip(redeliv_vals, redeliv_vals[1:], strict=False))
     redeliv_delta = (
-        (redeliv_vals[-1] - redeliv_vals[0]) if len(redeliv_vals) >= 2 else 0.0
+        (redeliv_vals[-1] - redeliv_vals[0])
+        if len(redeliv_vals) >= 2 and not counter_reset
+        else None
     )
+    locust_stats = _parse_locust_stats_csv(Path(f"{csv_prefix}_stats.csv"))
+    agg_row = next((r for r in locust_stats if r.get("Name") == "Aggregated"), {})
+    locust_failures = int(agg_row.get("Failure Count") or 0)
 
     summary = {
         "experiment": tag,
         "locust_returncode": proc.returncode,
+        "locust_failures": locust_failures,
         "duration_sec": elapsed,
         "users": users,
         "total_runs_recorded": len(set(run_ids)),
+        "mq_ready_valid_samples": len(ready_vals),
+        "mq_ready_missing_samples": len(samples) - len(ready_vals),
         "mq_ready_max": max(ready_vals) if ready_vals else None,
         "mq_ready_end": ready_vals[-1] if ready_vals else None,
         "redeliveries_delta": redeliv_delta,
-        "locust_stats": _parse_locust_stats_csv(Path(f"{csv_prefix}_stats.csv")),
+        "redeliveries_counter_reset": counter_reset,
+        "mock_gateway_state": mock_state,
+        "locust_stats": locust_stats,
         "prometheus_samples": samples,
         "audit_summary": {k: v for k, v in audit.items() if k != "rows"},
     }
@@ -615,6 +663,87 @@ def run_l2_quota_atomicity(gateway: str, password: str, out_dir: Path) -> dict[s
     return result
 
 
+def validate_experiment(action: str, res: dict[str, Any]) -> list[str]:
+    """对实验输出报告执行通过/失败门禁断言（报告已先落盘；返回空列表代表验收通过）。"""
+    errors: list[str] = []
+    if action == "warmup":
+        if res.get("status") != "completed" or res.get("outcome") != "valid":
+            errors.append(f"warmup 未有效完成：{res}")
+    elif action in ("l1a", "l3b"):
+        audit = res.get("audit_summary") or {}
+        counts = audit.get("counts") or {}
+        if res.get("locust_returncode") != 0:
+            errors.append(f"Locust 退出码非 0：{res.get('locust_returncode')}")
+        if int(res.get("locust_failures") or 0) > 0:
+            errors.append(f"Locust 记录了失败请求：{res.get('locust_failures')}")
+        if int(counts.get("valid") or 0) <= 0:
+            errors.append(f"未记录到任何 valid 有效交付：{counts}")
+        if int(counts.get("degraded") or 0) > 0:
+            errors.append(f"稳态/混压出现预期外 degraded 降级交付：{counts}")
+        if int(counts.get("invalid") or 0) > 0:
+            errors.append(f"存在 invalid 交付：{counts}")
+        if int(audit.get("invariant_violations") or 0) > 0:
+            errors.append(f"存在账本不变量违例：{audit.get('invariant_violations')}")
+        if int(res.get("mq_ready_valid_samples") or 0) < 2:
+            errors.append("Prometheus 有效 MQ 采样数不足（< 2），无法判定队列积压")
+        mq_max = res.get("mq_ready_max")
+        if mq_max is None or float(mq_max) > 2.0:
+            errors.append(f"RabbitMQ ready 队列积压超标（预期 <= 2，实测 {mq_max}）")
+        if res.get("redeliveries_delta") is None:
+            errors.append("Prometheus 补发计数采样不足或发生重置，无法判定补发增量")
+        if action == "l1a" and res.get("redeliveries_delta") != 0.0:
+            errors.append(f"L1a 稳态发生了异常补发：{res.get('redeliveries_delta')}")
+        if action == "l3b":
+            fault_hits = ((res.get("mock_gateway_state") or {}).get("fault_hits")) or {}
+            for rule_id in ("chaos_l1_429", "chaos_l2_eof", "chaos_l5_compose"):
+                if int(fault_hits.get(rule_id) or 0) <= 0:
+                    errors.append(f"L3b 故障规则 {rule_id} 未命中（fault_hits={fault_hits}）")
+            defenses = audit.get("defense_totals") or {}
+            l1_db = int(defenses.get("l1_http_retries") or 0)
+            l2_db = int(defenses.get("l2_turn_retries") or 0)
+            h_l1 = int(fault_hits.get("chaos_l1_429") or 0) + int(
+                fault_hits.get("chaos_l5_compose") or 0
+            )
+            h_l2 = int(fault_hits.get("chaos_l2_eof") or 0)
+            if l1_db <= 0 or l1_db > h_l1:
+                errors.append(f"PG L1 重试账本 ({l1_db}) 与网关 429/502 命中数 ({h_l1}) 不自洽")
+            if l2_db <= 0 or l2_db > h_l2:
+                errors.append(f"PG L2 重做账本 ({l2_db}) 与网关残流命中数 ({h_l2}) 不自洽")
+    elif action == "l1b":
+        audit = res.get("audit_summary") or {}
+        counts = audit.get("counts") or {}
+        if int(res.get("max_burst_active_observed") or 99) > 3:
+            errors.append(f"大户在途超过上限 3：{res.get('max_burst_active_observed')}")
+        if int(res.get("burst_queued_runs_overtaken_by_newcomer") or 0) <= 0:
+            errors.append("新用户未能优先于大户后续排队任务派发")
+        if int(counts.get("invalid") or 0) > 0 or int(audit.get("invariant_violations") or 0) > 0:
+            errors.append(f"L1b 账本核验未通过：{audit}")
+    elif action == "l2":
+        target = int(res.get("remaining_before_race") or 0)
+        total = int(res.get("concurrent_requests") or 0)
+        if int(res.get("accepted_202_count") or -1) != target:
+            errors.append(f"202 数量 {res.get('accepted_202_count')} != 预期剩余配额 {target}")
+        if int(res.get("rejected_429_count") or -1) != total - target:
+            errors.append(f"429 数量 {res.get('rejected_429_count')} != {total - target}")
+        if int(res.get("unexpected_status_count") or 0) != 0:
+            errors.append(f"出现非 202/429 状态码：{res.get('unexpected_status_count')}")
+        if not res.get("all_429_have_positive_retry_after"):
+            errors.append("存在未携带正整数 Retry-After 的 429 响应")
+        replay_ok = res.get("idempotent_replay_when_full") or {}
+        if replay_ok.get("status_code") != 202 or not replay_ok.get("same_run_id"):
+            errors.append(f"满额同键重放未命中幂等 202：{replay_ok}")
+        conflict = res.get("idempotent_conflict_when_full") or {}
+        if conflict.get("status_code") != 409:
+            errors.append(f"满额同键篡改题干未返 409：{conflict}")
+    return errors
+
+
+def _enforce_gate(action: str, res: dict[str, Any]) -> None:
+    errs = validate_experiment(action, res)
+    if errs:
+        raise SystemExit(f"实验 {action} 验收门禁未通过：\n- " + "\n- ".join(errs))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Margin M6 压测与治理实验编排器")
     parser.add_argument(
@@ -639,7 +768,9 @@ def main() -> None:
     elif args.action == "cleanup":
         print(json.dumps(cleanup_loadtest_data(), ensure_ascii=False))
     elif args.action == "warmup":
-        print(json.dumps(run_warmup(args.gateway, password), ensure_ascii=False, indent=2))
+        res = run_warmup(args.gateway, password)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        _enforce_gate("warmup", res)
     elif args.action == "l1a":
         httpx.post(f"{args.mock_admin}/__admin/reset", timeout=5.0).raise_for_status()
         res = run_locust_experiment(
@@ -648,10 +779,12 @@ def main() -> None:
             prom_url=args.prometheus,
             password=password,
             out_dir=args.out_dir,
+            mock_admin=args.mock_admin,
             users=args.users,
             duration_sec=args.duration,
         )
         print(json.dumps(res["audit_summary"], ensure_ascii=False, indent=2))
+        _enforce_gate("l1a", res)
     elif args.action == "l1b":
         httpx.post(f"{args.mock_admin}/__admin/reset", timeout=5.0).raise_for_status()
         res = run_l1b_fairness(args.gateway, password, args.out_dir)
@@ -662,9 +795,11 @@ def main() -> None:
                 indent=2,
             )
         )
+        _enforce_gate("l1b", res)
     elif args.action == "l2":
         res = run_l2_quota_atomicity(args.gateway, password, args.out_dir)
         print(json.dumps(res, ensure_ascii=False, indent=2))
+        _enforce_gate("l2", res)
     elif args.action == "l3b":
         # L3b 混压：按比例同时注入首包前 429 (L1)、流缺 [DONE] (L2) 与 compose 502 (L5)
         httpx.post(
@@ -701,6 +836,7 @@ def main() -> None:
                 prom_url=args.prometheus,
                 password=password,
                 out_dir=args.out_dir,
+                mock_admin=args.mock_admin,
                 users=min(args.users, 12),
                 duration_sec=args.duration,
                 enable_burst=True,
@@ -709,6 +845,7 @@ def main() -> None:
         finally:
             httpx.post(f"{args.mock_admin}/__admin/reset", timeout=5.0)
         print(json.dumps(res["audit_summary"], ensure_ascii=False, indent=2))
+        _enforce_gate("l3b", res)
 
 
 if __name__ == "__main__":

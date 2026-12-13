@@ -278,7 +278,7 @@ def _plan_harness_action(messages: list[dict[str, Any]]) -> tuple[str, str, dict
                 1 for m in messages if m.get("role") == "tool" and m.get("name") == "cite"
             )
             if prev_read is not None and prior_cites < 2:
-                tried = str((result.get("message") or {}).get("raw_quote") or "")
+                tried = str((result.get("detail") or {}).get("raw_quote") or "")
                 alt_quote = _pick_unique_quote(str(prev_read.get("text") or ""), {tried})
                 return (
                     "调整引文范围以确保在整段内唯一。",

@@ -216,6 +216,10 @@ def test_verify_run_batch_strictly_distinguishes_four_outcomes_and_sse_will_retr
         "event: attempt_finished",
         'data: {"attempt_id": 11}',
         "",
+        # 未以空行结尾的截断残帧：按 WHATWG SSE 标准必须丢弃，不得误判为已收口
+        "id: 4",
+        "event: attempt_finished",
+        'data: {"attempt_id": 12}',
     ]
     frames = list(iter_sse_frames(raw_sse))
     assert len(frames) == 4
@@ -225,8 +229,9 @@ def test_verify_run_batch_strictly_distinguishes_four_outcomes_and_sse_will_retr
     assert is_terminal_sse_frame(frames[3]) == (True, "completed")
 
     finished_events = [
-        {"seq": 1, "type": "attempt_queued", "payload": {}},
-        {"seq": 2, "type": "attempt_finished", "payload": {}},
+        {"seq": 1, "type": "attempt_queued", "payload": {"attempt_id": 1}},
+        {"seq": 2, "type": "answer_written", "payload": {"attempt_id": 1, "text": "120.5 [1]"}},
+        {"seq": 3, "type": "attempt_finished", "payload": {"attempt_id": 1}},
     ]
     valid_steps = {
         1: [
@@ -234,7 +239,12 @@ def test_verify_run_batch_strictly_distinguishes_four_outcomes_and_sse_will_retr
                 "step_no": 0,
                 "tool_name": "cite",
                 "result": {"ok": True, "data": {"grounded": True}},
-            }
+            },
+            {
+                "step_no": 1,
+                "tool_name": "finalize",
+                "result": {"ok": True, "data": {"submitted": ["120.5"]}},
+            },
         ]
     }
     # 故意在同批字典塞入另一题（attempt_id=99）的重试账单，验证绝不串账到 attempt_id=1
@@ -355,12 +365,61 @@ def test_verify_run_batch_strictly_distinguishes_four_outcomes_and_sse_will_retr
         calls_by_attempt={},
         outbox_by_attempt={1: [{"status": "cancelled"}]},
         events=[
-            {"seq": 1, "type": "attempt_queued", "payload": {}},
-            {"seq": 2, "type": "attempt_cancelled", "payload": {}},
+            {"seq": 1, "type": "attempt_queued", "payload": {"attempt_id": 1}},
+            {"seq": 2, "type": "attempt_cancelled", "payload": {"attempt_id": 1}},
         ],
     )
     assert cancelled.outcome == "cancelled"
     assert cancelled.invariant_errors == []
+
+    # 5. 前序 attempt 仍处于 running 或缺少 outbox / 末尾事件 attempt_id 错位 -> 严判 invalid
+    dangling_prior = classify_run_records(
+        run_id=6,
+        owner_id=1,
+        run_status="completed",
+        attempts=[
+            {
+                "id": 10,
+                "attempt_no": 1,
+                "trigger": "submit",
+                "model": "DeepSeek",
+                "status": "running",
+                "checkpoint": None,
+                "final": None,
+                "violation": None,
+                "error": None,
+            },
+            {
+                "id": 11,
+                "attempt_no": 2,
+                "trigger": "retry",
+                "model": "GLM",
+                "status": "completed",
+                "checkpoint": None,
+                "final": {
+                    "name": "finalize",
+                    "submitted": ["120.5"],
+                    "written": {"text": "营收为 120.5 亿元 [1]。", "citations": [1]},
+                },
+                "violation": None,
+                "error": None,
+            },
+        ],
+        steps_by_attempt={
+            11: valid_steps[1],
+        },
+        calls_by_attempt={11: batch_calls[1]},
+        outbox_by_attempt={11: [{"status": "claimed"}]},
+        events=[
+            {"seq": 1, "type": "attempt_queued", "payload": {"attempt_id": 10}},
+            {"seq": 2, "type": "answer_written", "payload": {"attempt_id": 11}},
+            {"seq": 3, "type": "attempt_finished", "payload": {"attempt_id": 10}},
+        ],
+    )
+    assert dangling_prior.outcome == "invalid"
+    assert dangling_prior.reason == "ledger_invariant_failed"
+    assert any("前序 attempt 10 未收口" in e for e in dangling_prior.invariant_errors)
+    assert any("attempt_id=10 与终轮 11 不匹配" in e for e in dangling_prior.invariant_errors)
 
     missing_terminal_ev = classify_run_records(
         run_id=5,
@@ -417,3 +476,124 @@ def test_login_client_tolerates_transient_gateway_502_and_closes_cleanly():
         assert resp.status_code == 200
     assert login_calls == 2
     assert client.is_closed is True
+
+
+def test_mock_gateway_quote_ambiguous_retry_reads_detail_raw_quote_and_picks_alternate():
+    """cite 工具返回 quote_ambiguous 时，错误字段位于 detail.raw_quote，假网关重试必须换另一句。"""
+    import json
+
+    text = (
+        "第一行重复短句用于测试引文消歧。\n"
+        "第二行唯一财务指标披露营业收入120.5亿元。"
+    )
+    first_quote = mock_llm_gateway._pick_unique_quote(text)
+    messages = [
+        {"role": "user", "content": "甲公司情况？"},
+        {
+            "role": "tool",
+            "name": "read_section",
+            "content": json.dumps(
+                {
+                    "ok": True,
+                    "data": {
+                        "doc_id": "jia_2023",
+                        "block_id": "jia_2023_b0001",
+                        "text": text,
+                    },
+                },
+                ensure_ascii=False,
+            ),
+        },
+        {
+            "role": "tool",
+            "name": "cite",
+            "content": json.dumps(
+                {
+                    "ok": False,
+                    "error": "quote_ambiguous",
+                    "detail": {
+                        "raw_quote": first_quote,
+                        "suggested_quote": None,
+                    },
+                },
+                ensure_ascii=False,
+            ),
+        },
+    ]
+    _, tool_name, args = mock_llm_gateway._plan_harness_action(messages)
+    assert tool_name == "cite"
+    assert args["quote"] != first_quote
+    assert args["quote"] == "第二行唯一财务指标披露营业收入120.5亿元。"
+
+
+def test_query_prom_returns_none_on_empty_vector_and_gate_rejects_missing_samples(monkeypatch):
+    """Prometheus 空集必须返回 None（防失联假绿 0 积压），且实验门禁对缺失样本与违例返回错误。"""
+    from loadtest import run_suite
+
+    def fake_get(_url: str, **_kwargs):
+        return httpx.Response(200, json={"status": "success", "data": {"result": []}})
+
+    monkeypatch.setattr(httpx, "get", fake_get)
+    prom_val = run_suite._query_prom("http://127.0.0.1:9090", "max(margin_rabbitmq_messages_ready)")
+    assert prom_val is None
+
+    bad_l1a = {
+        "locust_returncode": 0,
+        "locust_failures": 0,
+        "mq_ready_valid_samples": 0,
+        "redeliveries_delta": None,
+        "audit_summary": {"counts": {"valid": 10, "invalid": 0}, "invariant_violations": 0},
+    }
+    errs = run_suite.validate_experiment("l1a", bad_l1a)
+    assert any("有效 MQ 采样数不足" in e for e in errs)
+    assert any("补发计数采样不足" in e for e in errs)
+
+    good_l3b = {
+        "locust_returncode": 0,
+        "locust_failures": 0,
+        "mq_ready_valid_samples": 10,
+        "mq_ready_max": 0.0,
+        "redeliveries_delta": 0.0,
+        "mock_gateway_state": {
+            "fault_hits": {"chaos_l1_429": 4, "chaos_l2_eof": 2, "chaos_l5_compose": 1}
+        },
+        "audit_summary": {
+            "counts": {"valid": 10, "degraded": 0, "invalid": 0},
+            "invariant_violations": 0,
+            "defense_totals": {"l1_http_retries": 5, "l2_turn_retries": 2},
+        },
+    }
+    assert run_suite.validate_experiment("l3b", good_l3b) == []
+
+    # 任一混沌规则未命中、重试账本与网关命中不自洽、或出现预期外 degraded / MQ 积压超标均须拦截
+    missing_rule = {
+        **good_l3b,
+        "mock_gateway_state": {
+            "fault_hits": {"chaos_l1_429": 5, "chaos_l2_eof": 2, "chaos_l5_compose": 0}
+        },
+    }
+    missing_errs = run_suite.validate_experiment("l3b", missing_rule)
+    assert any("chaos_l5_compose 未命中" in e for e in missing_errs)
+
+    mismatch_ledger = {
+        **good_l3b,
+        "audit_summary": {
+            **good_l3b["audit_summary"],
+            "defense_totals": {"l1_http_retries": 9, "l2_turn_retries": 0},
+        },
+    }
+    mismatch_errs = run_suite.validate_experiment("l3b", mismatch_ledger)
+    assert any("L1 重试账本" in e for e in mismatch_errs)
+    assert any("L2 重做账本" in e for e in mismatch_errs)
+
+    degraded_or_backlog_l1a = {
+        **good_l3b,
+        "mq_ready_max": 5.0,
+        "audit_summary": {
+            "counts": {"valid": 9, "degraded": 1, "invalid": 0},
+            "invariant_violations": 0,
+        },
+    }
+    l1a_errs = run_suite.validate_experiment("l1a", degraded_or_backlog_l1a)
+    assert any("预期外 degraded" in e for e in l1a_errs)
+    assert any("RabbitMQ ready 队列积压超标" in e for e in l1a_errs)

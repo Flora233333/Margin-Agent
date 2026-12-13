@@ -150,15 +150,15 @@ figcaption { font-size: 13px; color: var(--muted); margin-top: 4px; }
 <p class="sub">2026-12-13 · Margin 项目里程碑 M6 收官复盘（对应决策 <a href="../docs/DECISIONS.md">D36</a> · 代码导读 <a href="02_代码导读/M6_部署压测与监控交付.md">M6_部署压测与监控交付.md</a>）</p>
 
 <div class="card lead">
-  <b>一句话总结 M6 做了什么：</b>把前后端、数据库、队列与监控告警收束进 <b><code>docker compose up -d --build --wait</code> 一条命令（1 个迁移容器 0 退出 + 10 个常驻服务全部 healthy）</b>，由 <b>Nginx 同源网关（<code>:8080</code>）</b> 统一承接静态资源与零缓冲 SSE 事件流；通过 <b><code>api:8000/metrics</code> + <code>dispatcher:9101/metrics</code> + 16 条经 <code>promtool</code> 单测的告警规则 + Grafana 四行十六面板全景大盘</b> 将系统内建的 <b>L1～L5 五层正交容错防线</b> 完整暴露；再用 <b>零改动 <code>.env</code> 的真实五步工具协议假网关 + Locust 三类虚拟用户</b> 压穿全链路——实证 16 并发稳态 <code>195/195 (100%)</code> 与 12 并发三角色混沌混压 <code>118/118 (100%)</code> 有效交付、<code>0</code> 账本不变量违例，并正式关闭 <code>STATUS.md</code> 未决问题 #7。
+  <b>一句话总结 M6 做了什么：</b>把前后端、数据库、队列与监控告警收束进 <b><code>docker compose up -d --build --wait</code> 一条命令（1 个迁移容器 0 退出 + 10 个常驻服务运行、9 个健康探针服务全部 healthy）</b>，由 <b>Nginx 同源网关（<code>:8080</code>）</b> 统一承接静态资源与零缓冲 SSE 事件流；通过 <b><code>api:8000/metrics</code> + <code>dispatcher:9101/metrics</code> + 16 条经 <code>promtool</code> 单测的告警规则 + Grafana 四分组 12 数据面板（41 条 PromQL）大盘</b> 将系统内建的 <b>L1～L5 五层正交容错防线</b> 完整暴露；再用 <b>零改动 <code>.env</code> 的真实五步工具协议假网关 + Locust 三类虚拟用户</b> 压穿全链路——实证 16 并发稳态 <code>226/226 (100%)</code> 与 12 并发三角色混沌混压 <code>129/129 (100%)</code> 非取消题有效交付、闭合核验项 <code>0</code> 账本不变量违例，并正式关闭 <code>STATUS.md</code> 未决问题 #7。
 </div>
 
 <div class="stats">
-  <div class="stat"><b>351 / 351</b><span>全栈自动化测试通过<br>（单元120 + 集成148 + 前端37 + E2E 46）</span></div>
-  <div class="stat"><b>10 + 1</b><span>一键 Compose 服务栈<br>（10 常驻 healthy + migrate 0 退出）</span></div>
-  <div class="stat"><b>16 条 / 40 式</b><span>Prometheus 告警 + Grafana 查询<br>（全部纳入 CI promtool 门禁）</span></div>
-  <div class="stat"><b>195 / 195</b><span>L1a 16 并发稳态有效交付<br>（MQ ready 峰值 0 · 误补发 0）</span></div>
-  <div class="stat"><b>118 / 118</b><span>L3b 混沌混压非取消题有效交付<br>（L1 63 + L2 30 + L3 1 次接力）</span></div>
+  <div class="stat"><b>354 / 354</b><span>全栈自动化测试通过<br>（单元122 + 集成149 + 前端37 + E2E 46）</span></div>
+  <div class="stat"><b>10 + 1</b><span>一键 Compose 服务栈<br>（10 常驻服务 + migrate 0 退出）</span></div>
+  <div class="stat"><b>16 条 / 41 式</b><span>Prometheus 告警 + Grafana 查询<br>（全部纳入 CI promtool 门禁）</span></div>
+  <div class="stat"><b>226 / 226</b><span>L1a 16 并发稳态有效交付<br>（MQ ready &le; 1 终归 0 · 误补发 0）</span></div>
+  <div class="stat"><b>129 / 129</b><span>L3b 混沌混压非取消题有效交付<br>（L1 72 + L2 30 精确吻合网关命中）</span></div>
   <div class="stat"><b>10 × 202 / 429</b><span>L2 20 会话栅栏抢 10 配额<br>（0 死锁 · 满额幂等 202 / 冲突 409）</span></div>
 </div>
 
@@ -191,7 +191,8 @@ figcaption { font-size: 13px; color: var(--muted); margin-top: 4px; }
     <span class="id">3c2d1e4</span><span><b>M6-2</b>：迁移 <code>0012</code>（4 张表 5m 滑窗时间索引）、双端点 <code>/metrics</code>（纯 ASGI 流生命周期中间件 + 4s 缓存/2s 超时集群快照 + Redis <code>ZCOUNT (now_ms +inf</code> + 四类交付与 L1～L5 指标）、16 条跨 Job <code>on()</code> 告警规则 + 6 组 <code>promtool</code> 单测、Grafana 四行十六面板自动加载大盘。</span>
     <span class="id">11e658d</span><span><b>M6-3</b>：无侵入 <code>compose.loadtest.yaml</code>（零改动 <code>.env</code>）、真实五步工具协议状态机假网关 <code>mock_llm_gateway.py</code>、Locust 三角色压测套件与 PG 四分类硬性账本核验器。</span>
     <span class="id">7414d7b</span><span><b>M6-4</b>：修复编排器对网关 DNS 切换窗口 <code>502</code> 的平滑重试与 <code>httpx 0.28+</code> <code>closing()</code> 关闭；跑通 <code>G1</code> + <code>L1a/b</code> + <code>L2</code> + <code>L3a(1～7)/b</code> 全套实测，清理全部临时账号并恢复默认栈。</span>
-    <span class="id">M6-5</span><span><b>M6-5</b>：实录门面演示动图 <code>docs/assets/margin-demo.gif</code>、重写门面 <code>README.md</code>、补齐导读总览与本阶段报告、同步 <code>PLAN / STATUS / DECISIONS (D36)</code> 并纳入 GitHub Actions 三路并行 CI 门禁。</span>
+    <span class="id">c74f232</span><span><b>M6-5</b>：实录门面演示动图 <code>docs/assets/margin-demo.gif</code>、重写门面 <code>README.md</code>、补齐导读总览与本阶段报告、同步 <code>PLAN / STATUS / DECISIONS (D36)</code> 并跑通 GitHub Actions 三路并行 CI 门禁。</span>
+    <span class="id">M6-6</span><span><b>M6-6</b>：事后 <code>gpt-6.3-astra (xhigh)</code> 全局深度审计收官修复——校准 README 四组 E80 执行 P95 真实值、监控独立 1 连接只读池与非阻塞锁、测试 Redis 随机键隔离、Locust SSE 显式关流与真实 E2E 计时、Prom 空集防假绿门禁与账本闭合校验，并重跑刷新 <code>L1a (226/226)</code> 与 <code>L3b (129/129)</code> 成绩单。</span>
   </div>
 </div>
 
@@ -336,47 +337,47 @@ figcaption { font-size: 13px; color: var(--muted); margin-top: 4px; }
 
 <div class="svg-box">
 <svg viewBox="0 0 880 265" width="100%" xmlns="http://www.w3.org/2000/svg" style="min-width:740px">
-  <text x="14" y="22" font-size="13.5" font-weight="700" fill="var(--fg)">A. L1a 稳态 16 并发（195 题）客户端分位数延迟（毫秒）</text>
-  <text x="14" y="42" font-size="11.5" fill="var(--muted)">经 Nginx :8080 同源网关 · Worker=4 · 模型并发牌=4 · MQ ready 全程 0.0</text>
+  <text x="14" y="22" font-size="13.5" font-weight="700" fill="var(--fg)">A. L1a 稳态 16 并发（226 题）客户端分位数延迟（毫秒）</text>
+  <text x="14" y="42" font-size="11.5" fill="var(--muted)">经 Nginx :8080 同源网关 · 4 Worker 全池预热 · 详情拉取 P50 11ms · MQ ready &le; 1</text>
 
   <!-- Bars for L1a latencies -->
   <text x="14" y="74" font-size="12" fill="var(--fg)" font-weight="600">SSE 首帧到达 (sse_first_event)</text>
   <rect x="218" y="62" width="14" height="14" rx="3" fill="var(--web)"/>
-  <rect x="218" y="78" width="40" height="8" rx="2" fill="var(--disp)" opacity="0.65"/>
-  <text x="266" y="74" font-size="11.5" fill="var(--web)" font-weight="700">P50 = 7ms · P95 = 20ms · P99 = 26ms</text>
+  <rect x="218" y="78" width="36" height="8" rx="2" fill="var(--disp)" opacity="0.65"/>
+  <text x="266" y="74" font-size="11.5" fill="var(--web)" font-weight="700">P50 = 7ms · P95 = 18ms · P99 = 23ms</text>
 
   <text x="14" y="114" font-size="12" fill="var(--fg)" font-weight="600">幂等交题响应 (submit_ms)</text>
   <rect x="218" y="102" width="57" height="14" rx="3" fill="var(--disp)"/>
-  <rect x="218" y="118" width="64" height="8" rx="2" fill="var(--pg)" opacity="0.65"/>
-  <text x="290" y="114" font-size="11.5" fill="var(--disp)" font-weight="700">P50 = 57ms · P95 = 64ms · P99 = 73ms</text>
+  <rect x="218" y="118" width="67" height="8" rx="2" fill="var(--pg)" opacity="0.65"/>
+  <text x="292" y="114" font-size="11.5" fill="var(--disp)" font-weight="700">P50 = 57ms · P95 = 67ms · P99 = 80ms</text>
 
-  <text x="14" y="150" font-size="12" fill="var(--fg)" font-weight="600">模型首字输出 (first_output)</text>
-  <rect x="218" y="138" width="76" height="12" rx="3" fill="var(--pg)"/>
+  <text x="14" y="150" font-size="12" fill="var(--fg)" font-weight="600">排队至首字产出 (first_output)</text>
+  <rect x="218" y="138" width="110" height="12" rx="3" fill="var(--pg)"/>
   <rect x="218" y="152" width="148" height="7" rx="2" fill="var(--pg)" opacity="0.45"/>
-  <text x="218" y="173" font-size="11.2" fill="var(--pg)" font-weight="700">P50 = 100ms · P95 = 640ms · P99 = 870ms（含等牌）</text>
+  <text x="218" y="173" font-size="11.2" fill="var(--pg)" font-weight="700">P50 = 2,000ms · P95 = 2,600ms（含 12 题 Outbox 排队）</text>
 
-  <text x="14" y="200" font-size="12" fill="var(--fg)" font-weight="600">五步工具链完题 (e2e_run)</text>
-  <rect x="218" y="188" width="118" height="12" rx="3" fill="var(--worker)"/>
+  <text x="14" y="200" font-size="12" fill="var(--fg)" font-weight="600">含提交端到端完题 (e2e_run)</text>
+  <rect x="218" y="188" width="150" height="12" rx="3" fill="var(--worker)"/>
   <rect x="218" y="202" width="196" height="7" rx="2" fill="var(--worker)" opacity="0.45"/>
-  <text x="218" y="224" font-size="11.2" fill="var(--worker)" font-weight="700">P50 = 760ms · P95 = 1,500ms · P99 = 1,700ms（195/195 valid）</text>
+  <text x="218" y="224" font-size="11.2" fill="var(--worker)" font-weight="700">P50 = 2,700ms · P95 = 3,400ms · P99 = 3,700ms（226/226 valid）</text>
 
   <line x1="452" y1="14" x2="452" y2="250" stroke="var(--border)"/>
 
   <!-- Right half: L3b Chaos Funnel -->
-  <text x="470" y="22" font-size="13.5" font-weight="700" fill="var(--fg)">B. L3b 三角色 12 并发混沌混压容错漏斗（129 题 / 40s）</text>
+  <text x="470" y="22" font-size="13.5" font-weight="700" fill="var(--fg)">B. L3b 三角色 12 并发混沌混压容错漏斗（141 题 / 40s）</text>
   <text x="470" y="42" font-size="11.5" fill="var(--muted)">同时注入 8% HTTP 429 + 6% 流缺 [DONE] + 8% compose 502 + 随机取消</text>
 
   <rect x="470" y="56" width="392" height="32" rx="6" fill="var(--disp-bg)" stroke="var(--disp)"/>
-  <text x="482" y="77" font-size="12" fill="var(--disp)" font-weight="700">① 总提交 129 题（571 次真实 HTTP 请求，0 网络失败）· 主动取消 11 题 (P50 60ms)</text>
+  <text x="482" y="77" font-size="12" fill="var(--disp)" font-weight="700">① 总提交 141 题（635 次真实 HTTP 请求，0 失败）· 主动取消 12 题 (受理 P50 59ms)</text>
 
   <rect x="486" y="98" width="360" height="32" rx="6" fill="var(--mq-bg)" stroke="var(--mq)"/>
-  <text x="498" y="119" font-size="12" fill="var(--mq)" font-weight="700">② L1 首包前退牌退避重试自动拦截 63 次 429 / compose 502</text>
+  <text x="498" y="119" font-size="12" fill="var(--mq)" font-weight="700">② L1 退牌重试消化全部 58 次 429 + 14 次 compose 502（合计 72 次）</text>
 
   <rect x="502" y="140" width="328" height="32" rx="6" fill="var(--pg-bg)" stroke="var(--pg)"/>
-  <text x="514" y="161" font-size="12" fill="var(--pg)" font-weight="700">③ L2 单轮流中断原地重做拦截 30 次 · 1 题连续两次断流自动升级 L3 切 GLM!</text>
+  <text x="514" y="161" font-size="12" fill="var(--pg)" font-weight="700">③ L2 单轮流中断原地重做精准消化全部 30 次残流（初跑另捕获 L2→L3 切 GLM）</text>
 
   <rect x="518" y="184" width="296" height="36" rx="6" fill="var(--worker-bg)" stroke="var(--worker)"/>
-  <text x="530" y="207" font-size="12.5" fill="var(--worker)" font-weight="700">④ 非取消题 118 / 118 (100.0%) valid 正常交付 · 0 账本不变量违例</text>
+  <text x="530" y="207" font-size="12.5" fill="var(--worker)" font-weight="700">④ 非取消题 129 / 129 (100.0%) valid 正常交付 · 0 账本不变量违例</text>
 </svg>
 </div>
 
@@ -396,14 +397,14 @@ figcaption { font-size: 13px; color: var(--muted); margin-top: 4px; }
 </tr>
 <tr>
   <td><b>L1a</b><br>稳态多租户背压</td>
-  <td>16 并发用户经 Nginx 交题读流 45s（601 次真实 HTTP 请求）</td>
-  <td><b><code>195 / 195 (100.0%) valid</code></b>，<code>0</code> 账本违例；全程采样 <code>RabbitMQ ready</code> 峰值 <b><code>0.0</code></b>、<code>redeliveries_delta = 0</code>；<code>submit</code> P50/P95 <code>57/64ms</code>，<code>sse_first_event</code> P50/P95 <code>7/20ms</code>，完题 P50/P95 <code>760/1500ms</code></td>
+  <td>4 Worker 全池预热后，16 并发用户经 Nginx 交题读流 45s（694 次真实 HTTP 请求）</td>
+  <td><b><code>226 / 226 (100.0%) valid</code></b>，<code>0</code> 账本违例；23 次采样 <code>RabbitMQ ready</code> 峰值仅 <b><code>1.0</code></b>（结束归 <code>0.0</code>）、<code>redeliveries_delta = 0</code>；<code>submit</code> P50/P95 <code>57/67ms</code>，<code>sse_first_event</code> P50/P95 <code>7/18ms</code>，详情拉取 P50/P95 <code>11/31ms</code>，含排队端到端完题 P50/P95 <code>2,700/3,400ms</code></td>
   <td><span class="tag t-pass">通过</span></td>
 </tr>
 <tr>
-  <td><b>L1b</b><br>突发大户公平调度</td>
+  <td><b>L1b</b><br>多租户隔离与防饿死</td>
   <td><code>lt_burst</code> 连交 15 题占满单人槽位，无历史记录的 <code>lt_newcomer</code> 交 1 题</td>
-  <td>PG 高频采样核验大户在途严格 <b><code>&le; 3</code></b>；新用户按 <code>(pending_rn=1, NULLS FIRST)</code> 排第 8 顺位发出，<b>成功插队越过大户后 8 道排队题</b>，<code>16/16 valid</code></td>
+  <td>PG 高频采样核验大户在途严格 <b><code>&le; 3</code></b>；新用户在单人槽位隔离与 <code>(pending_rn=1, NULLS FIRST)</code> 共同作用下排第 8 顺位发出，<b>越过大户后 8 道排队题</b>，<code>16/16 valid</code></td>
   <td><span class="tag t-pass">通过</span></td>
 </tr>
 <tr>
@@ -426,19 +427,19 @@ figcaption { font-size: 13px; color: var(--muted); margin-top: 4px; }
 </tr>
 <tr>
   <td><b>L3b</b><br>三角色混沌混压</td>
-  <td>12 并发（普通 + 大户 + 取消）叠加 L1/L2/L5 比例故障混压 40s（571 次 HTTP 请求）</td>
-  <td>主动取消 <code>11</code> 题（P50 <code>60ms</code>），其余 <b><code>118 / 118 (100.0%) valid</code></b>；自动触发 L1 <code>63</code> 次 + L2 <code>30</code> 次 + L3 <code>1</code> 次跨层切 <code>GLM</code> 救回，<code>0</code> 账本违例</td>
+  <td>12 并发（普通 + 大户 + 取消）叠加 L1/L2/L5 比例故障混压 40s（635 次 HTTP 请求）</td>
+  <td>主动取消 <code>12</code> 题（取消受理延迟 P50/P95 <code>59/73ms</code>），其余 <b><code>129 / 129 (100.0%) valid</code></b>；假网关命中 <code>58</code> 次 429 + <code>14</code> 次 compose 502 + <code>30</code> 次残流，PG 账本精确吻合 L1 <code>72</code> 次 + L2 <code>30</code> 次，<code>0</code> 账本违例</td>
   <td><span class="tag t-pass">通过</span></td>
 </tr>
 </table>
 </div>
 
 <details open>
-<summary>实测截图 1：Grafana 四行十六面板全景监控大盘（覆盖 L1～L5 防线曲线、四类终端交付、Outbox 背压与连接池水位）</summary>
+<summary>实测截图 1：Grafana 四分组十二数据面板全景监控大盘（覆盖 L1～L5 防线曲线、终端交付、Outbox 背压与连接池水位）</summary>
 <div class="body">
   <figure>
-    <img src="../docs/assets/grafana-m6-overview.png" alt="Grafana 四行十六面板全景监控大盘实拍">
-    <figcaption><b>Grafana (:3000) 全景实拍</b>：第一行展示 5 大核心组件全绿存活与 5m 终端交付（<code>valid=341, failed=0, cancelled=11</code>）；第二行展示 Outbox 排队峰值 7 而 RabbitMQ Ready 恒为 0、DeepSeek 信号量严格封顶 4；第三行完整记录 L1(63)、L2(30)、L3(3)、L4 接管与 L5 撰写降级/队列补发曲线；第四行展示 2.41K 成功调用、TTFT P95 与 API 连接池低水位。</figcaption>
+    <img src="../docs/assets/grafana-m6-overview.png" alt="Grafana 全景监控大盘实拍">
+    <figcaption><b>Grafana (:3000) 全景实拍（摄于 M6-4 全套故障演练收尾时刻；M6-6 随后在此基础上将合规弃答 <code>abstained</code> 拆出独立卡片并复跑刷新了上方 L1a/L3b 统计表）</b>：第一行展示 5 大核心组件全绿存活与 5m 终端交付（<code>valid=341, failed=0, cancelled=11</code>）；第二行展示 Outbox 排队背压与 DeepSeek 信号量严格封顶 4；第三行完整记录 L1、L2、L3、L4 接管与 L5 撰写降级/队列补发曲线；第四行展示成功调用、TTFT P95 与 API 连接池低水位。</figcaption>
   </figure>
 </div>
 </details>
@@ -542,6 +543,15 @@ figcaption { font-size: 13px; color: var(--muted); margin-top: 4px; }
   </td>
   <td>采纳 Astra 建议：明确标注 <code>lt_</code> 开发库命名空间边界即可，不为此额外引入第二套独立压测数据库。</td>
 </tr>
+<tr>
+  <td><b>M6-6 事后总审</b><br>(<code>xhigh</code>)</td>
+  <td>
+    ① 修正 <code>README.md</code> 四组 E80 单轮执行耗时 P95 真实值（<code>354.2s / 243.7s / 216.2s / 230.9s</code>）；<br>
+    ② <code>test_metrics_pg.py</code> 改用随机专属模型名防误删开发机 <code>DeepSeek</code> 令牌，<code>metrics.py</code> 升级为独立 1 连接只读监控池（<code>REPEATABLE READ</code>）+ 非阻塞刷新锁 + <code>escalate → abstained</code> 分离；<br>
+    ③ 修复 Locust SSE 读尽 EOF + <code>finally: resp.close()</code> 与真实提交前 E2E 计时（详情拉取 P50 从 <code>2,012ms</code> 降至 <code>11ms</code>，<code>L1a</code> 吞吐提升至 <code>226</code> 题），补齐 Prom 空集返 <code>None</code> 门禁、假网关 <code>detail.raw_quote</code> 字段及账本闭合校验。
+  </td>
+  <td>不拆独立 Exporter 服务，也不过度形式化重写账本核验器；用 ~150 行清晰改动堵住全部假绿与连接复用问题。</td>
+</tr>
 </table>
 </div>
 
@@ -581,12 +591,12 @@ figcaption { font-size: 13px; color: var(--muted); margin-top: 4px; }
 
 <div class="qa-card">
   <h4>Q5：你们全链路压测是怎么做的？如果没有几十张 GPU 卡跑大模型，怎么测出后端的真实并发瓶颈？</h4>
-  <p><b>答法骨架（不 mock Worker，只替换最外层 HTTP 模型网关）：</b>很多项目压测把 Worker 改成 <code>sleep(1)</code> 直接写成功，那样根本压不到混合检索、引文逐字校验、笔记压缩、Redis Lua 抢牌和 PG JSONB 断点落库。我写了一个兼容 OpenAI 流式协议的<b>五步状态机假网关 <code>mock_llm_gateway.py</code></b>，通过独立的 <code>compose.loadtest.yaml</code> 注入容器内网（零改动 <code>.env</code>）：Worker 照常跑 100% 真实生产代码（BM25 + pgvector 检索真实语料 → 假网关从工具返回里挑整行唯一原文调 <code>cite</code> → <code>write_note</code> 压缩上下文 → <code>finalize</code> → <code>compose</code> 校验引用与数字），并用三类 Locust 用户（普通读流、连交 15 题突发大户、中途点停止取消用户）配独立 PG 账本核验器。16 并发稳态 195 题与 12 并发故障混压 118 题非取消交付率均为 <code>100%</code>，且严防把 <code>violation</code> 伪成功算进有效交付。</p>
+  <p><b>答法骨架（不 mock Worker，只替换最外层 HTTP 模型网关）：</b>很多项目压测把 Worker 改成 <code>sleep(1)</code> 直接写成功，那样根本压不到混合检索、引文逐字校验、笔记压缩、Redis Lua 抢牌和 PG JSONB 断点落库。我写了一个兼容 OpenAI 流式协议的<b>五步状态机假网关 <code>mock_llm_gateway.py</code></b>，通过独立的 <code>compose.loadtest.yaml</code> 注入容器内网（零改动 <code>.env</code>）：Worker 照常跑 100% 真实生产代码（BM25 + pgvector 检索真实语料 → 假网关从工具返回里挑整行唯一原文调 <code>cite</code> → <code>write_note</code> 压缩上下文 → <code>finalize</code> → <code>compose</code> 校验引用与数字），并用三类 Locust 用户（普通读流、连交 4～15 题突发大户、中途点停止取消用户）配独立 PG 账本核验器。16 并发稳态 226 题与 12 并发故障混压 129 题非取消交付率均为 <code>100%</code>，且严防把 <code>violation</code> 伪成功算进有效交付。</p>
 </div>
 
 <div class="qa-card">
   <h4>Q6：多租户高并发下，怎么防止一个大户把队列塞满饿死别人，又怎么防止并发抢配额穿限？</h4>
-  <p><b>答法骨架（有空位才按用户公平轮转 + 用户行锁配额）：</b>① <b>背压留在 PG Outbox 而非塞进 RabbitMQ</b>：Dispatcher 先看 Worker 空位数才派单（<code>L1a</code> 195 题压测全程 <code>RabbitMQ ready = 0</code>，从根源消除队列堆积误判丢消息）；② <b>单人 3 槽封顶 + 跨轮公平游标</b>：窗口函数限制单用户未结束任务最多排前 3 名，并按独立表 <code>user_dispatch(last_sent_at NULLS FIRST)</code> 轮转，<code>L1b</code> 实测大户连发 15 题在途严格 <code>&le; 3</code>，新用户第 1 题直接插队越过大户后 8 题；③ <b>配额原子性</b>：交题事务先对 <code>users</code> 行加 <code>FOR NO KEY UPDATE</code>（不与外键冲突），先放行幂等重放再查近 1 小时非自动重试（<code>trigger != 'retry'</code>）次数，<code>L2</code> 20 会话栅栏并发抢 10 个剩余额度精确打出 <code>10×202 + 10×429</code> 零穿限。</p>
+  <p><b>答法骨架（有空位才按用户公平轮转 + 用户行锁配额）：</b>① <b>背压留在 PG Outbox 而非塞进 RabbitMQ</b>：Dispatcher 先看 Worker 空位数才派单（<code>L1a</code> 226 题满负荷压测中 12+ 道排队背压留在 Outbox，23 次采样 <code>RabbitMQ ready &le; 1</code> 且结束归 0，从根源消除队列堆积误判丢消息）；② <b>单人 3 槽封顶 + 跨轮公平游标</b>：窗口函数限制单用户未结束任务最多排前 3 名，并按独立表 <code>user_dispatch(last_sent_at NULLS FIRST)</code> 轮转，<code>L1b</code> 实测大户连发 15 题在途严格 <code>&le; 3</code>，新用户第 1 题直接越过大户后 8 题优先发出；③ <b>配额原子性</b>：交题事务先对 <code>users</code> 行加 <code>FOR NO KEY UPDATE</code>（不与外键冲突），先放行幂等重放再查近 1 小时非自动重试（<code>trigger != 'retry'</code>）次数，<code>L2</code> 20 会话栅栏并发抢 10 个剩余额度精确打出 <code>10×202 + 10×429</code> 零穿限。</p>
 </div>
 
 <!-- ============================================================ -->
@@ -616,11 +626,11 @@ figcaption { font-size: 13px; color: var(--muted); margin-top: 4px; }
   </div>
 
   <div class="tcard">
-    <div class="check"><input type="checkbox" id="t76"><label for="t76"><b>76. 集群指标采用 API 进程内单互斥锁 + <code>4s</code> 缓存 + <code>2s statement_timeout</code> + 连接池满快速跳过（独立暴露进程内池水位），不另起独立 Exporter 容器</b>（M6-2）</label></div>
+    <div class="check"><input type="checkbox" id="t76"><label for="t76"><b>76. 集群指标采用 API 进程内独立 1 连接只读监控池（<code>REPEATABLE READ</code>）+ 非阻塞刷新锁 + <code>4s</code> 缓存 + 锁外直读业务池水位，不另起独立 Exporter 容器</b>（M6-2 / M6-6）</label></div>
     <dl class="kv">
-      <dt>这是什么</dt><dd>Prometheus 每 5s 抓取一次 PG 5m 滑窗指标与 Redis 活跃令牌数，怎样既不增加组件复杂度、又绝不在高负载或存储故障时拖垮业务连接池。</dd>
-      <dt>我选了</dt><dd>在 <code>api:8000/metrics</code> 用 <code>ClusterSnapshotCollector</code> 加锁缓存 4s，事务级 2s 超时；连接池借满时立即跳过 SQL 并置 <code>margin_pg_up=0</code>（不输出伪造的 <code>0</code> 业务值），而进程内 <code>margin_db_pool_checked_out / capacity</code> 在锁外无阻塞照常输出；Redis 用 <code>TIME + ZCOUNT (now_ms +inf</code> 只读过滤未过期令牌。</dd>
-      <dt>另一种</dt><dd>单独再起一个 Exporter 容器或第二套专用 DB 连接池。</dd>
+      <dt>这是什么</dt><dd>Prometheus 每 5s 抓取一次 PG 5m 滑窗指标与 Redis 活跃令牌数，怎样既不增加组件复杂度、又绝不在业务连接池耗尽或慢依赖时卡死监控响应。</dd>
+      <dt>我选了</dt><dd>在 <code>api:8000/metrics</code> 为监控分配独立 1 连接短超时（借连 0.5s、建连 2s、单句 2s）<code>REPEATABLE READ</code> 只读池，配非阻塞刷新锁、<code>4s</code> 缓存与 <code>3.2s</code> 总抓取预算；进程内业务连接池 <code>margin_db_pool_checked_out / capacity</code> 始终在锁外从内存直接输出；Redis 用 <code>TIME + ZCOUNT (now_ms +inf</code> 只读过滤未过期令牌。</dd>
+      <dt>另一种</dt><dd>直接向业务连接池借连接并持有全局阻塞渲染锁（业务池满默认等 30s 反噬监控，连内存池水位也吐不出来），或单独再部署一套 Exporter 容器。</dd>
       <dt>代价</dt><dd>多 API 副本水平扩容时，各副本各自有最多 4s 缓存（对 5m 滑窗 Gauge 完全幂等同值）。</dd>
       <dt>我的建议</dt><dd><b>同意。</b>零多余容器，且通过了连接池耗尽与端口失联的故障隔离集成测试。</dd>
     </dl>
@@ -773,10 +783,10 @@ figcaption { font-size: 13px; color: var(--muted); margin-top: 4px; }
     ],
     cascade: [
       {
-        title: '第 1～2 道防线（L1 + L2）：单次调用退牌退避 63 次 + 流缺 [DONE] 原地重做 30 次',
-        desc: 'L3b 12 并发混压中，遇到首包前 429 或偶发 compose 502 时，L1 先退还 Redis 并发牌再退避重借（拦截 63 次）；遇到已进 200 流后漏 [DONE] EOF 时，L2 推 retry=1 清残片并原地重做本轮（拦截 30 次），此前已写步骤毫发无损。',
+        title: '第 1～2 道防线（L1 + L2）：单次调用退牌退避 72 次 + 流缺 [DONE] 原地重做 30 次',
+        desc: 'L3b 12 并发混压中，假网关注入的 58 次 429 与 14 次偶发 compose 502 全部由 L1 先退还 Redis 并发牌再退避重借消化（72 次）；30 次流缺 [DONE] EOF 全部由 L2 推 retry=1 清残片并原地重做消化，此前已写步骤毫发无损。',
         hl: { worker: 'node-ok', pg: 'node-pg' },
-        tx: { 'worker-1': ['L1 退牌重试 63 次 · L2 重做 30 次', 'good'], 'pg-2': ['先退牌防死锁 · retry=1 清残片', 'hi'] },
+        tx: { 'worker-1': ['L1 退牌重试 72 次 · L2 重做 30 次', 'good'], 'pg-2': ['先退牌防死锁 · retry=1 清残片', 'hi'] },
         beams: [['worker', 'pg']]
       },
       {

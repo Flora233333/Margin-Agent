@@ -10,8 +10,8 @@
 四项分离上报的客户端指标（避免把毫秒级的排队事件误当成模型首字延迟）：
     - submit_ms                POST /api/runs 受理耗时
     - sse_first_event_ms       连上 SSE 到收到首条持久事件（通常为 attempt_queued）耗时
-    - time_to_first_output_ms  从提交完成到收到首个思考/正文 delta 或首个 step 的真实产出耗时
-    - e2e_run_completion_ms    从提交到整个执行链（含自动重试）收口终态的端到端总耗时
+    - time_to_first_output_ms  从提交受理完成到收到首个思考/正文 delta 或首个 step 的产出耗时
+    - e2e_run_completion_ms    从发起 POST /api/runs 到整个执行链收口终态的真实端到端总耗时
 """
 
 from __future__ import annotations
@@ -99,9 +99,9 @@ class _BaseMarginUser(HttpUser):
             exception=exc,
         )
 
-    def _submit_question(self, question: str) -> int | None:
+    def _submit_question(self, question: str) -> tuple[int, float, float] | None:
         idem_key = f"lt-{self.username}-{uuid.uuid4().hex}"
-        t0 = time.perf_counter()
+        submitted_at = time.perf_counter()
         with self.client.post(
             "/api/runs",
             json={"question": question},
@@ -109,7 +109,8 @@ class _BaseMarginUser(HttpUser):
             name="POST /api/runs",
             catch_response=True,
         ) as resp:
-            submit_ms = (time.perf_counter() - t0) * 1000.0
+            accepted_at = time.perf_counter()
+            submit_ms = (accepted_at - submitted_at) * 1000.0
             if resp.status_code != 202:
                 err = RuntimeError(f"POST /api/runs HTTP {resp.status_code}")
                 resp.failure(str(err))
@@ -119,7 +120,7 @@ class _BaseMarginUser(HttpUser):
             run_id = int(resp.json()["run_id"])
         self._fire_custom("submit_ms", submit_ms)
         _record_run_id(run_id)
-        return run_id
+        return run_id, submitted_at, accepted_at
 
 
 class NormalReaderUser(_BaseMarginUser):
@@ -130,11 +131,10 @@ class NormalReaderUser(_BaseMarginUser):
     @task
     def ask_and_read_stream(self) -> None:
         question = random.choice(CORPUS_QUESTIONS)
-        t_submit_done = time.perf_counter()
-        run_id = self._submit_question(question)
-        if run_id is None:
+        sub = self._submit_question(question)
+        if sub is None:
             return
-        t_submit_done = time.perf_counter()
+        run_id, submitted_at, accepted_at = sub
 
         last_seq = 0
         first_event_recorded = False
@@ -147,6 +147,7 @@ class NormalReaderUser(_BaseMarginUser):
                 break
             t_open = time.perf_counter()
             settled_status: str | None = None
+            t_settled: float | None = None
             with self.client.get(
                 f"/api/runs/{run_id}/events?after={last_seq}",
                 stream=True,
@@ -154,11 +155,11 @@ class NormalReaderUser(_BaseMarginUser):
                 name="GET /api/runs/{id}/events",
                 catch_response=True,
             ) as resp:
-                if resp.status_code != 200:
-                    resp.failure(f"SSE HTTP {resp.status_code}")
-                    time.sleep(0.5)
-                    continue
                 try:
+                    if resp.status_code != 200:
+                        resp.failure(f"SSE HTTP {resp.status_code}")
+                        time.sleep(0.5)
+                        continue
                     for frame in iter_sse_frames(resp.iter_lines()):
                         now = time.perf_counter()
                         if now >= deadline:
@@ -171,20 +172,32 @@ class NormalReaderUser(_BaseMarginUser):
                         if not first_output_recorded and is_first_output_frame(frame):
                             first_output_recorded = True
                             self._fire_custom(
-                                "time_to_first_output_ms", (now - t_submit_done) * 1000.0
+                                "time_to_first_output_ms", (now - accepted_at) * 1000.0
                             )
                         done, status = is_terminal_sse_frame(frame)
                         if done:
                             settled_status = status
+                            t_settled = now
                             break
-                    resp.success()
+                    if settled_status is not None:
+                        # 收到终态帧后后端已收尾，读尽尾部 EOF 让连接归还 Keep-Alive 池复用
+                        for _ in resp.iter_lines():
+                            pass
+                        resp.success()
+                    else:
+                        resp.failure("SSE closed before terminal event")
+                        time.sleep(0.3)
+                        continue
                 except Exception as exc:
                     resp.failure(f"SSE stream interrupted: {type(exc).__name__}")
                     time.sleep(0.5)
                     continue
+                finally:
+                    # Locust 的 __exit__ 不会自动调 close()，显式兜底防连接泄漏
+                    resp.close()
 
-            if settled_status is not None:
-                e2e_ms = (time.perf_counter() - t_submit_done) * 1000.0
+            if settled_status is not None and t_settled is not None:
+                e2e_ms = (t_settled - submitted_at) * 1000.0
                 # 详情瘦身拉取一次，贴合前端 RunPage 真实终态行为
                 self.client.get(
                     f"/api/runs/{run_id}?include_steps=false",
@@ -196,7 +209,7 @@ class NormalReaderUser(_BaseMarginUser):
 
         self._fire_custom(
             "e2e_run_completion_ms",
-            (time.perf_counter() - t_submit_done) * 1000.0,
+            (time.perf_counter() - submitted_at) * 1000.0,
             exc=TimeoutError(f"run {run_id} 未在预算内收口"),
         )
 
@@ -211,9 +224,10 @@ class BurstNoisyNeighborUser(_BaseMarginUser):
         burst_size = int(os.environ.get("LOADTEST_BURST_SIZE", "4"))
         submitted: list[tuple[int, float]] = []
         for _ in range(burst_size):
-            rid = self._submit_question(random.choice(CORPUS_QUESTIONS))
-            if rid is not None:
-                submitted.append((rid, time.perf_counter()))
+            sub = self._submit_question(random.choice(CORPUS_QUESTIONS))
+            if sub is not None:
+                rid, submitted_at, _ = sub
+                submitted.append((rid, submitted_at))
 
         pending = dict(submitted)
         deadline = time.perf_counter() + 240.0
@@ -248,9 +262,10 @@ class MidRunCancelUser(_BaseMarginUser):
 
     @task
     def ask_then_cancel_midstream(self) -> None:
-        run_id = self._submit_question(random.choice(CORPUS_QUESTIONS))
-        if run_id is None:
+        sub = self._submit_question(random.choice(CORPUS_QUESTIONS))
+        if sub is None:
             return
+        run_id, _, _ = sub
         cancelled_ok = False
         terminal_status: str | None = None
         deadline = time.perf_counter() + 60.0
@@ -261,33 +276,39 @@ class MidRunCancelUser(_BaseMarginUser):
             name="GET /api/runs/{id}/events",
             catch_response=True,
         ) as resp:
-            if resp.status_code != 200:
-                resp.failure(f"SSE HTTP {resp.status_code}")
-                return
-            for frame in iter_sse_frames(resp.iter_lines()):
-                if time.perf_counter() >= deadline:
-                    resp.failure(f"cancel run {run_id} 超过 60s 未收口")
+            try:
+                if resp.status_code != 200:
+                    resp.failure(f"SSE HTTP {resp.status_code}")
                     return
-                if not cancelled_ok and is_first_output_frame(frame):
-                    t_cancel = time.perf_counter()
-                    c_resp = self.client.post(
-                        f"/api/runs/{run_id}/cancel",
-                        json={},
-                        name="POST /api/runs/{id}/cancel",
+                for frame in iter_sse_frames(resp.iter_lines()):
+                    if time.perf_counter() >= deadline:
+                        resp.failure(f"cancel run {run_id} 超过 60s 未收口")
+                        return
+                    if not cancelled_ok and is_first_output_frame(frame):
+                        t_cancel = time.perf_counter()
+                        c_resp = self.client.post(
+                            f"/api/runs/{run_id}/cancel",
+                            json={},
+                            name="POST /api/runs/{id}/cancel",
+                        )
+                        # 记录 POST /cancel 接口事务落库并发出停止广播的取消受理延迟
+                        cancel_ms = (time.perf_counter() - t_cancel) * 1000.0
+                        cancelled_ok = c_resp.status_code == 200 and bool(
+                            c_resp.json().get("cancelled")
+                        )
+                        c_err = None if cancelled_ok else RuntimeError("cancel returned false")
+                        self._fire_custom("cancel_ms", cancel_ms, exc=c_err)
+                    done, status = is_terminal_sse_frame(frame)
+                    if done:
+                        terminal_status = status
+                        break
+                if cancelled_ok and terminal_status == "cancelled":
+                    for _ in resp.iter_lines():
+                        pass
+                    resp.success()
+                else:
+                    resp.failure(
+                        f"中途取消未命中预期终态：ok={cancelled_ok}, terminal={terminal_status}"
                     )
-                    cancel_ms = (time.perf_counter() - t_cancel) * 1000.0
-                    cancelled_ok = c_resp.status_code == 200 and bool(
-                        c_resp.json().get("cancelled")
-                    )
-                    c_err = None if cancelled_ok else RuntimeError("cancel returned false")
-                    self._fire_custom("cancel_ms", cancel_ms, exc=c_err)
-                done, status = is_terminal_sse_frame(frame)
-                if done:
-                    terminal_status = status
-                    break
-            if cancelled_ok and terminal_status == "cancelled":
-                resp.success()
-            else:
-                resp.failure(
-                    f"中途取消未命中预期终态：ok={cancelled_ok}, terminal={terminal_status}"
-                )
+            finally:
+                resp.close()

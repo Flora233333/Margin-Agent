@@ -10,9 +10,9 @@
 
 ## 一、核心工程与算法指标一览
 
-- **351 项全栈自动化测试 + 三路并行 CI 门禁**（`120` 项后端单测 + `148` 项隔离 PG/Redis 集成测试 + `37` 项 Vitest 前端单测 + `46` 项 Playwright 真浏览器 E2E，`backend / frontend / deploy` 并行校验镜像构建、Nginx 反代安全契约与 `promtool` 告警单测）。
-- **自训 4B 准确率追平商用大模型且 Token 降低 42.5%**：在 `1.76` 万块真实金融语料与 E80 生产同链路评测中，多轮改写搜索将多文档目标全找齐率从单轮 `25.0%` 推升至 **`95.0%`（`+70.0pp`）**；LoRA + GRPO 自训 `Qwen3.5-4B (C3)` 以 **`76.2% (61/80)`** 追平 `DeepSeek`，推理步数降低 **`26.8%`**、Token 消耗降低 **`42.5%`**、P95 耗时降低 **`31.2%`**。
-- **五层正交容错与 100% 账本状态一致**：在 16 并发稳态压测（`195` 题）与 12 并发三角色多层故障混压（`129` 题：注入 `429`、流中断、`compose 502` 与主动取消）下，非取消任务有效交付率 **`100.0%`**，数据库账本不变量违例 **`0`**，`RabbitMQ ready` 队列堆积峰值 **`0`**。
+- **354 项全栈自动化测试 + 三路并行 CI 门禁**（`122` 项后端单测 + `149` 项隔离 PG/Redis 集成测试 + `37` 项 Vitest 前端单测 + `46` 项 Playwright 真浏览器 E2E，`backend / frontend / deploy` 并行校验镜像构建、Nginx 反代安全契约与 `promtool` 告警及 41 条大盘 PromQL）。
+- **自训 4B 准确率追平商用大模型且 Token 降低 42.5%**：在 `1.76` 万块真实金融语料与 E80 生产同链路评测中，多轮改写搜索将多文档目标全找齐率从单轮 `25.0%` 推升至 **`95.0%`（`+70.0pp`）**；LoRA + GRPO 自训 `Qwen3.5-4B (C3)` 以 **`76.2% (61/80)`** 追平 `DeepSeek`，推理步数降低 **`26.8%`**、Token 消耗降低 **`42.5%`**、单轮执行 P95 耗时降低 **`31.2%`**。
+- **五层正交容错与压测账本核验零违例**：在 16 并发稳态压测（`226` 题）与 12 并发三角色多层故障混压（`141` 题：注入 `429`、流中断、`compose 502` 与主动取消）下，非取消任务有效交付率均为 **`100.0%`**（`226/226` 与 `129/129`），四分类账本核验器未发现任何不变量违例（`0` 违例），巡检采样 `RabbitMQ ready` 队列峰值 **`<= 1`**（结束归 `0`、误补发 `0`）。
 
 ---
 
@@ -44,7 +44,7 @@ flowchart LR
 
 1. **环境变量**：复制 [.env.example](.env.example) 为 `.env`，填入上游 OpenAI 兼容模型地址 `MARGIN_LLM_BASE_URL` 与密钥 `MARGIN_LLM_API_KEY`（绝不入库）。
 2. **语料、向量持久化索引与 Embedding 模型**：
-   - `compose.yaml` 默认将宿主机相邻目录 `../finetune/data` 只读挂载到 `worker` 容器 `/data:ro`（由 `.env` 中的 `MARGIN_BLOCKS_PATH`、`MARGIN_MANIFEST_PATH`、`MARGIN_ALIAS_PATH` 指定文件路径，默认对齐 `/data/...`）；
+   - `compose.yaml` 默认将宿主机相邻目录 `../finetune/data` 只读挂载到 `worker` 容器 `/data:ro`，并在 `worker` 容器环境变量中固定指向 `/data/blocks/blocks.jsonl` 与 `/data/canonical/h1.1.0-rc/{manifest.json,entity_alias_catalog.jsonl}`（宿主机直接跑脚本时则读取 `.env` 中的 `MARGIN_BLOCKS_PATH` 等本地路径）；
    - 将 `Qwen3-Embedding-0.6B-Q8_0.gguf` 放入 `models/` 目录（`compose.yaml` 只读挂载给 `embedding` 容器）；
    - 准备离线预计算的文档块向量 Chroma 持久化目录（集合 `afacpt_canonical_blocks_v1`，默认路径 `.cache/chroma/rc6-local-qwen3emb06b-q8_0-v2/chroma`），供下方脚本一次性导入 PostgreSQL `pgvector`。
 3. **本地 Python 环境**（含一次性向量导入可选组 `dense` 与开发测试组 `dev`）：
@@ -56,7 +56,8 @@ flowchart LR
 ### 2. 一键构建并启动全栈容器
 
 ```bash
-# 构建前后端镜像，自动跑完 Alembic 0001~0012 迁移（migrate 0 退出），并拉起 10 个常驻服务直至全部 healthy
+# 构建前后端镜像，自动跑完 Alembic 0001~0012 迁移（migrate 0 退出），并拉起 10 个常驻服务（其中配置健康探针的 9 个服务全部 healthy）
+# （注：若在 Windows + WSL2 环境下开发，docker compose 在 WSL 内执行，下方 conda 脚本在安装了 margin 环境的终端执行）
 docker compose up -d --build --wait
 
 # 首次启动后导入一次文档块向量到 pgvector，并给预置账号 dev 设置登录密码（至少 8 位，终端不回显）
@@ -96,12 +97,12 @@ conda run -n margin --no-capture-output python scripts/create_user.py dev
 
 ### 1. 生产同链路 E80 在线评测与 A/B 消融（M5，4 批共 320 次完整在线 Run）
 
-| 模型与协议配置 | 部署硬件环境 | 标准自动容错准确率 | 跨文档多选 `multi` | 平均工具步数 | 题均总 Token | 执行耗时 P95 | 单请求解码吞吐 |
+| 模型与协议配置 | 部署硬件环境 | 标准自动容错准确率 | 跨文档多选 `multi` | 平均工具步数 | 题均总 Token | 单轮执行耗时 P95（不含排队） | 单请求解码吞吐 |
 |---|---|---:|---:|---:|---:|---:|---:|
-| **`DeepSeek` (`rc6c`)** | 商用模型网关 | **`76.2% (61/80)`** | `66.0% (31/47)` | `18.34` | `436.3K` | `86.3s` | — |
-| **`Qwen3.5-4B C3` (`rc6c`)** | 实验室 `4×RTX 3080`（2 副本×TP2） | **`76.2% (61/80)`** | `66.0% (31/47)` | **`13.43` (`-26.8%`)** | **`250.9K` (`-42.5%`)** | **`59.4s` (`-31.2%`)** | `44.87 tok/s` |
-| **`Qwen3.5-4B G4_NoteRL` (`rc6c`)** | Colab 单卡 `NVIDIA L4 24GB` + MTP `k=3` | `71.2% (57/80)` | `63.8% (30/47)` | `13.12` | `247.5K` | `67.1s` | `43.75 tok/s` |
-| **`Qwen3.5-4B G4_NoteRL` (`rc6c_v2`)** | Colab 单卡 `NVIDIA L4 24GB` + MTP `k=3` | `72.5% (58/80)` | **`70.2% (33/47)`** | **`12.70`** | **`241.4K`** | `71.5s`（跨洋隧道） | **`44.63 tok/s`**（破 L4 `34.1` 带宽墙） |
+| **`DeepSeek` (`rc6c`)** | 商用模型网关 | **`76.2% (61/80)`** | `66.0% (31/47)` | `18.34` | `436.2K` | `354.2s` | — |
+| **`Qwen3.5-4B C3` (`rc6c`)** | 实验室 `4×RTX 3080`（2 副本×TP2） | **`76.2% (61/80)`** | `66.0% (31/47)` | **`13.43` (`-26.8%`)** | **`250.9K` (`-42.5%`)** | **`243.7s` (`-31.2%`)** | `44.87 tok/s` |
+| **`Qwen3.5-4B G4_NoteRL` (`rc6c`)** | Colab 单卡 `NVIDIA L4 24GB` + MTP `k=3` | `71.2% (57/80)` | `63.8% (30/47)` | `13.12` | `247.5K` | **`216.2s` (`-39.0%`)** | `43.75 tok/s` |
+| **`Qwen3.5-4B G4_NoteRL` (`rc6c_v2`)** | Colab 单卡 `NVIDIA L4 24GB` + MTP `k=3` | `72.5% (58/80)` | **`70.2% (33/47)`** | **`12.70`** | **`241.4K`** | `230.9s`（`-34.8%`，跨洋隧道） | **`44.63 tok/s`**（破 L4 `34.1` 带宽墙） |
 
 > 补充消融结论：① 四路检索对照中，多轮改写搜索将 40 道多文档题目标全找齐率从单轮 `25.0%` 推升至 `92.5%～97.5%`（突破单次原问题直查 `62.5%` 天花板）；② 双自训 4B 模型互补并集 `C3 ∪ G4_v2` 达 `68/80 (85.0%)`；③ 20 题逐句语义审计中 `DeepSeek` 与 `C3` 已挂引文逐字真实存在率均为 **`100%`**。
 
@@ -109,12 +110,12 @@ conda run -n margin --no-capture-output python scripts/create_user.py dev
 
 | 实验代号 | 压测 / 故障演练内容 | 核心实测数据与一致性结论 |
 |---|---|---|
-| **G1 网关热恢复 & 双路径续传** | 不重启 `web` 重建 `api` 换 IP；真模型运行中分别杀 Nginx worker 与停 `api` `4.2s` | `api` 换 IP 后 **`2.05s`** 自动重解析恢复 `200`；CDP 抓包实证浏览器原生 `Last-Event-ID: 7 → seq=8` 续传与 `502 → ?after=8 → seq=9..12` 回退全程零重零漏 |
-| **L1a 稳态多租户背压** | `16` 并发用户经 Nginx 交题读流 `45s`（`worker=4`，并发牌 `=4`） | 完成 **`195 / 195 (100.0%)` `valid`**，`0` HTTP 失败、`0` 账本违例；`RabbitMQ ready` 峰值 **`0.0`**、误补发 **`0`**；`submit` P50/P95 **`57 / 64 ms`**，`sse_first_event` P50/P95 **`7 / 20 ms`**，全链路完题 P50/P95 **`760 / 1,500 ms`** |
-| **L1b 公平调度防饿死** | 大户一口气连交 `15` 题占满个人槽位，新用户随后交 `1` 题 | 大户在途严格封顶 **`<= 3`**；新用户按 `(pending_rn=1, NULLS FIRST)` 在第 `8` 顺位发出，**成功插队越过大户后 `8` 道排队题** |
+| **G1 网关热恢复 & 双路径续传** | 不重启 `web` 重建 `api` 换 IP；真模型运行中分别杀 Nginx worker 与停 `api` `4.2s` | `api` 换 IP 后本次实测 **`2.05s`** 自动重解析恢复 `200`；CDP 抓包实证浏览器原生 `Last-Event-ID: 7 → seq=8` 续传与 `502 → ?after=8 → seq=9..12` 回退全程零重零漏 |
+| **L1a 稳态多租户背压** | `16` 并发用户经 Nginx 交题读流 `45s`（4 Worker 全池预热，并发牌 `=4`） | 完成 **`226 / 226 (100.0%)` `valid`**（`694` 次真实 HTTP 请求，`0` 失败、`0` 账本违例）；12+ 道排队背压留在 PG `Outbox`，23 次采样 `RabbitMQ ready` 峰值仅 **`1.0`**（结束归 `0.0`）、误补发 **`0`**；`submit` P50/P95 **`57 / 67 ms`**，`sse_first_event` P50/P95 **`7 / 18 ms`**，终态详情拉取 P50/P95 **`11 / 31 ms`**，含排队端到端完题 P50/P95 **`2,700 / 3,400 ms`** |
+| **L1b 多租户隔离与防饿死** | 大户一口气连交 `15` 题占满个人槽位，新用户随后交 `1` 题 | 大户在途严格封顶 **`<= 3`**；新用户在单人槽位隔离与 `(pending_rn=1, NULLS FIRST)` 轮转下于第 `8` 顺位发出，**越过大户后 `8` 道排队题**，`16/16 valid` |
 | **L2 配额行锁原子性** | `10/h` 配额下 `20` 会话 `Barrier(20)` 同步并发异键提交 + 满额幂等校验 | 精确返回 **`10 × 202` + `10 × 429`**（`10` 个 `429` 响应均带正整数 `Retry-After`，`0` 死锁 / `5xx`）；满额后同键同体重放仍返 **`202`**、同键篡改题干返 **`409`** |
-| **L3a 七项单故障告警闭环** | 逐项注入 `429`、流缺 `[DONE]`、主模型全 `502`、`compose 502`、`SIGKILL` 持牌 Worker、清空 MQ、停 `dispatcher` | 主模型全 `502` 时免费切 `GLM` **`3/3 valid`**（仅 `MarginAttemptFailureRateHigh` 点亮，`MarginFinalDeliveryFailureRateHigh` 保持 `inactive`）；`SIGKILL` 持牌子进程后 **`99.55s`** 以 `epoch=2` 零重复接管完题、死牌 **`216.91s`** TTL 自动回收；清空 MQ 后 **`65.69s`** `resend_lost` 补发完题；`dispatcher` 停启完整走通 `pending → firing → resolved` |
-| **L3b 三角色混沌混压** | `12` 并发（普通读流 + 突发大户 + 中途取消）叠加 `8% 429` + `6% 残流` + `8% compose 502` 混压 `40s` | 共 `129` 题：主动取消 `11` 题（`cancel` P50 **`60 ms`**），其余 **`118 / 118 (100.0%)` 全部 `valid`**！后台自动触发 `63` 次 L1 退牌重试 + `30` 次 L2 单轮重做 + `1` 次 L2→L3 跨层升级切 `GLM` 救回，`0` 账本违例 |
+| **L3a 七项单故障告警闭环** | 逐项注入 `429`、流缺 `[DONE]`、主模型全 `502`、`compose 502`、`SIGKILL` 持牌 Worker、清空 MQ、停 `dispatcher` | 主模型全 `502` 时免费切 `GLM` **`3/3 valid`**（仅 `MarginAttemptFailureRateHigh` 点亮，`MarginFinalDeliveryFailureRateHigh` 保持 `inactive`）；`SIGKILL` 持牌子进程后 **`99.55s`** 以 `epoch=2` 零重复接管完题、死牌 **`216.91s`** 探针确认跨过 `210s` TTL 回收；清空 MQ 后 **`65.69s`** `resend_lost` 补发完题；`dispatcher` 停启完整走通 `pending → firing → resolved` |
+| **L3b 三角色混沌混压** | `12` 并发（普通读流 + 突发大户 + 中途取消）叠加 `8% 429` + `6% 残流` + `8% compose 502` 混压 `40s` | 共 `141` 题：主动取消 `12` 题（取消受理延迟 `cancel_ms` P50/P95 **`59 / 73 ms`**），其余 **`129 / 129 (100.0%)` 全部 `valid`**！假网关命中 `58` 次 `429` + `14` 次 `compose 502` + `30` 次残流，PG 账本精确吻合 `72` 次 L1 退牌重试 + `30` 次 L2 单轮重做，`0` 账本违例 |
 
 ---
 
@@ -131,7 +132,7 @@ src/margin/
   semaphore.py   Redis ZSET + Lua 带 TTL 分布式并发信号量、第一顺位退牌与 L1 退避重试
   dispatcher.py  有空位才按用户公平轮转派单、过期租约补投、60s 丢消息对账、:9101/metrics
   worker.py      Celery prefork 执行入口（并行理解题目 + 主循环 + 撰写带 [n] 回答）
-  metrics.py     纯 ASGI 流耗时中间件 + 4s 缓存 / 2s 超时集群快照与五层容错指标采集器
+  metrics.py     纯 ASGI 流耗时中间件 + 独立 1 连接只读监控池 / 非阻塞锁 4s 缓存集群快照与五层容错指标采集器
   eval.py        answer-contract-v3 八类格式评分器与三套准确率评测汇总
 deploy/          Nginx 反代配置、Prometheus 抓取与 16 条告警规则（含 promtool 单测）、Grafana Provisioning 大盘
 scripts/         建账号、导向量、在线评测回放（eval_replay.py）、真实工具协议假网关与 Locust 压测套件
@@ -157,6 +158,9 @@ conda run -n margin pytest -m integration
 docker compose -f compose.yaml -f compose.loadtest.yaml up -d --wait
 LOADTEST_PASSWORD='<临时随机密码>' conda run -n margin --no-capture-output python scripts/loadtest/run_suite.py warmup
 LOADTEST_PASSWORD='<临时随机密码>' conda run -n margin --no-capture-output python scripts/loadtest/run_suite.py l1a --users 16 --duration 45
+LOADTEST_PASSWORD='<临时随机密码>' conda run -n margin --no-capture-output python scripts/loadtest/run_suite.py l1b
+LOADTEST_PASSWORD='<临时随机密码>' conda run -n margin --no-capture-output python scripts/loadtest/run_suite.py l3b --users 12 --duration 40
+# 若需单独以空账本 10/h 配额复现 L2，可在 up 时传 LOADTEST_HOURLY_LIMIT=10 后执行 run_suite.py l2
 conda run -n margin --no-capture-output python scripts/loadtest/run_suite.py cleanup
 docker compose up -d --remove-orphans --wait
 ```

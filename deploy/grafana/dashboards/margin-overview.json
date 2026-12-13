@@ -35,6 +35,7 @@
           "mappings": [
             {
               "options": {
+                "-1": { "color": "orange", "index": 2, "text": "未知" },
                 "0": { "color": "red", "index": 1, "text": "故障" },
                 "1": { "color": "green", "index": 0, "text": "正常" }
               },
@@ -44,7 +45,8 @@
           "thresholds": {
             "mode": "absolute",
             "steps": [
-              { "color": "red", "value": null },
+              { "color": "orange", "value": null },
+              { "color": "red", "value": 0 },
               { "color": "green", "value": 1 }
             ]
           }
@@ -69,16 +71,16 @@
           "legendFormat": "Dispatcher",
           "refId": "B"
         },
-        { "expr": "max(margin_pg_up) or vector(0)", "instant": true, "legendFormat": "PostgreSQL", "refId": "C" },
-        { "expr": "max(margin_redis_up) or vector(0)", "instant": true, "legendFormat": "Redis", "refId": "D" },
-        { "expr": "max(margin_rabbitmq_up) or vector(0)", "instant": true, "legendFormat": "RabbitMQ", "refId": "E" }
+        { "expr": "max(margin_pg_up) or vector(-1)", "instant": true, "legendFormat": "PostgreSQL", "refId": "C" },
+        { "expr": "max(margin_redis_up) or vector(-1)", "instant": true, "legendFormat": "Redis", "refId": "D" },
+        { "expr": "max(margin_rabbitmq_up) or vector(-1)", "instant": true, "legendFormat": "RabbitMQ", "refId": "E" }
       ],
       "title": "核心组件存活状态",
       "type": "stat"
     },
     {
       "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "description": "走完整个执行链（含 L3 自动重试后）的用户最终四类交付结果：valid（正常有效）、degraded（撰写降级）、failed（未有效交付）、cancelled（用户主动停止）",
+      "description": "走完整个执行链（含 L3 自动重试后）的用户最终五类交付结果：valid（正常有效）、degraded（撰写降级）、abstained（主动弃答）、failed（未有效交付）、cancelled（用户主动停止）",
       "fieldConfig": {
         "defaults": { "color": { "mode": "palette-classic" }, "unit": "short" },
         "overrides": [
@@ -89,6 +91,10 @@
           {
             "matcher": { "id": "byName", "options": "撰写降级 (degraded)" },
             "properties": [{ "id": "color", "value": { "fixedColor": "orange", "mode": "fixed" } }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "主动弃答 (abstained)" },
+            "properties": [{ "id": "color", "value": { "fixedColor": "yellow", "mode": "fixed" } }]
           },
           {
             "matcher": { "id": "byName", "options": "未有效交付 (failed)" },
@@ -113,6 +119,7 @@
       "targets": [
         { "expr": "max(margin_runs_delivery_5m{outcome=\"valid\"})", "legendFormat": "正常有效 (valid)", "refId": "A" },
         { "expr": "max(margin_runs_delivery_5m{outcome=\"degraded\"})", "legendFormat": "撰写降级 (degraded)", "refId": "B" },
+        { "expr": "max(margin_runs_delivery_5m{outcome=\"abstained\"})", "legendFormat": "主动弃答 (abstained)", "refId": "E" },
         { "expr": "max(margin_runs_delivery_5m{outcome=\"failed\"})", "legendFormat": "未有效交付 (failed)", "refId": "C" },
         { "expr": "max(margin_runs_delivery_5m{outcome=\"cancelled\"})", "legendFormat": "主动取消 (cancelled)", "refId": "D" }
       ],
@@ -141,7 +148,7 @@
         { "expr": "max(margin_sse_active_connections)", "legendFormat": "活跃 SSE 长连接数", "refId": "A" },
         { "expr": "max(margin_attempts_inflight{status=\"running\"})", "legendFormat": "正在运行 Attempt 数", "refId": "B" },
         {
-          "expr": "1000 * histogram_quantile(0.95, sum by (le) (rate(margin_http_request_duration_seconds_bucket[1m])))",
+          "expr": "1000 * histogram_quantile(0.95, sum by (le) (rate(margin_http_request_duration_seconds_bucket{route!=\"/health\"}[1m])))",
           "legendFormat": "非流式 HTTP P95 (ms)",
           "refId": "C"
         }
@@ -347,9 +354,9 @@
         "tooltip": { "mode": "multi", "sort": "none" }
       },
       "targets": [
-        { "expr": "max(margin_llm_duration_p95_ms_5m)", "legendFormat": "HTTP 总耗时 P95", "refId": "A" },
-        { "expr": "max(margin_llm_ttft_p95_ms_5m)", "legendFormat": "流式首字 TTFT P95", "refId": "B" },
-        { "expr": "max(margin_llm_slot_wait_p95_ms_5m)", "legendFormat": "信号量等牌耗时 P95", "refId": "C" }
+        { "expr": "max(margin_llm_duration_p95_ms_5m) and on() (sum(margin_llm_requests_5m) > 0)", "legendFormat": "HTTP 总耗时 P95", "refId": "A" },
+        { "expr": "max(margin_llm_ttft_p95_ms_5m) and on() (max(margin_llm_ttft_samples_5m) > 0)", "legendFormat": "流式首字 TTFT P95", "refId": "B" },
+        { "expr": "max(margin_llm_slot_wait_p95_ms_5m) and on() (sum(margin_llm_requests_5m) > 0)", "legendFormat": "信号量等牌耗时 P95", "refId": "C" }
       ],
       "title": "5m 模型调用 P95 耗时、TTFT 与等牌延迟",
       "type": "timeseries"
