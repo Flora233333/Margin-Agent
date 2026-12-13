@@ -160,16 +160,16 @@ figcaption { font-size: 13px; color: var(--muted); margin-top: 4px; }
 实验原始产物归档在 <code>outputs/m5_eval/</code>，实机截图保存在本地 <code>.cache/m5-experiments/</code>（均不进仓库）。</p>
 
 <div class="card lead">
-<b>一句话：</b>M1～M4 解决了生产链路的投递、治理与崩溃自愈，M5 把<b>全链路可观测性</b>与<b>同链路科学评测体系</b>一次建齐——新增只追加的 <code>llm_calls</code> 调用账本表（严格先退还 Redis 名额后写库、免 <code>_fence</code> 记录取消与失权开销、流式锁定首字 TTFT、未返回 <code>usage</code> 存 <code>NULL</code> 不填假 <code>0</code>），前端账目行新增默认折叠的轻量“调用明细”抽屉并通过 <code>?include_steps=false</code> <b>实测削减 93.25% 详情载荷</b>；在生产同一条队列上完成 <code>DeepSeek</code> 与自训 <code>Qwen3.5-4B C3</code> 的 E80 全量 80 题 A/B 对决（<b>同获 61/80 = 76.2%，自训 4B 步数降 26.8%、Token 省 42.5%、协议违规 12→5、P95 耗时降 31.2%</b>），配套完成四路检索与多轮搜索跃迁（<b>全找齐率 +70.0pp / +47.5pp</b>）、<code>write_note</code> 压缩双刃剑全历史对照与 38 条错题记录（28 道不同题目）7 类根因 + 20 题 5 维语义证据支持度审计（<code>AB-2 / AB-3</code> 附本地 G4 离线基准参考）。
+<b>一句话：</b>M1～M4 解决了生产链路的投递、治理与崩溃自愈，M5 把<b>全链路可观测性</b>与<b>同链路科学评测体系</b>一次建齐——新增只追加的 <code>llm_calls</code> 调用账本表（严格先退还 Redis 名额后写库、免 <code>_fence</code> 记录取消与失权开销、流式锁定首字 TTFT、未返回 <code>usage</code> 存 <code>NULL</code> 不填假 <code>0</code>），前端账目行新增默认折叠的轻量“调用明细”抽屉并通过 <code>?include_steps=false</code> <b>实测削减 93.25% 详情载荷</b>；在生产同一条异步队列上跑完 <code>DeepSeek (rc6c)</code>、<code>C3 (rc6c)</code>、<code>G4_NoteRL (rc6c)</code>、<code>G4_NoteRL (rc6c_v2)</code> <b>四批共 320 次 E80 全量在线回放</b>与五组控制变量消融（<b>自训 4B <code>C3</code> 以 76.2% 追平 <code>DeepSeek</code> 且 Token 省 42.5%；<code>G4_NoteRL</code> 验证训推协议对齐、单卡 L4 + MTP 突破 300 GB/s 带宽墙、跨文档多选反超至 33/47 并抓出无 KL RL 翻页打转与零引文捷径；多轮搜索全找齐率跃迁至 92.5%～97.5%</b>），配套完成 38 条错题 7 类根因与 20 题 5 维证据支持度审计。
 </div>
 
 <div class="stats">
-  <div class="stat"><b>7</b><span>个提交（M5-1 账本表与 TTFT ～ M5-7 报告与文档收尾）</span></div>
+  <div class="stat"><b>4 × 80</b><span>批生产同链路 E80 在线回放（共 <b>320</b> 次 Run 全量落盘）</span></div>
   <div class="stat"><b>93.25%</b><span>详情接口瘦身降幅（<code>131,336 B → 8,865 B</code>，零功能损失）</span></div>
-  <div class="stat"><b>76.2% vs 76.2%</b><span>自训 4B <code>C3</code> 追平商用 <code>DeepSeek</code>（Token 省 <b>42.5%</b>，步数省 <b>26.8%</b>）</span></div>
-  <div class="stat"><b>25% → 95%</b><span>多轮改写搜索将 40 道多文档题全找齐率拉升 <b>+70.0pp</b></span></div>
-  <div class="stat"><b>+26 / 332</b><span>新增自动化测试 26 项（全仓 <b>332</b> 项全绿）</span></div>
-  <div class="stat"><b>1 + 7</b><span>轮 <code>gpt-6.3-astra (high)</code> 只读审查（计划 + M5-1～M5-7 逐阶段）</span></div>
+  <div class="stat"><b>76.2% / 85.0%</b><span><code>C3</code> 追平 <code>DeepSeek</code>（省 <b>42.5%</b> Token）；双 4B 互补并集达 <b>68/80</b></span></div>
+  <div class="stat"><b>25% → 97.5%</b><span>多轮改写搜索将 40 道多文档题全找齐率最高拉升至 <b>39/40</b></span></div>
+  <div class="stat"><b>44.63 tok/s</b><span>单张低带宽 <code>L4</code> 开 <code>MTP k=3</code> 突破 <code>~34 tok/s</code> 单字带宽墙</span></div>
+  <div class="stat"><b>+26 / 332</b><span>新增自动化测试 26 项（全仓 <b>332</b> 项全绿 + Astra 逐阶段审查）</span></div>
 </div>
 
 <div class="card toc">
@@ -210,7 +210,7 @@ figcaption { font-size: 13px; color: var(--muted); margin-top: 4px; }
   <div class="arrow">↓</div>
   <div class="s ok">移植 <code>answer-contract-v3</code> 8 类判分器（240 份历史样本 100% 对齐），<code>eval_replay.py</code> 走真实登录 + Outbox + RabbitMQ + Celery 同链路幂等断点回放</div>
   <div class="arrow">↓</div>
-  <div class="s ok">在线跑完 D1 / AB-1 / AB-4 / AB-5 / D6（AB-2·3 附本地 G4 离线基准对照），把“自训 4B 性价比、多轮搜索 +70pp 跃迁、笔记压缩双刃剑权衡、EM 与证据质量解耦”全部沉淀为可复核图表</div>
+  <div class="s ok">在线跑完 D1～D6 全部四批 E80 回放与五组 A/B 消融（AB-1～AB-5），把“自训 4B 性价比、模型演进与协议对齐、MTP 单卡吞吐、多轮搜索 +70pp 跃迁、笔记压缩双刃剑权衡、EM 与证据质量解耦”全部沉淀为可复核图表</div>
 </div>
 </div>
 </div>
@@ -232,7 +232,7 @@ figcaption { font-size: 13px; color: var(--muted); margin-top: 4px; }
   <div class="id"><code>76c5fa1</code><br>M5-6a</div>
   <div><b>无侵入 <code>rc6c_v2</code> 协议开关 + 四路检索消融与笔记压缩对照脚本</b>：<code>MARGIN_HARNESS_VERSION=rc6c|rc6c_v2</code>（默认 <code>rc6c</code> 零改动，<code>checkpoint</code> 持久化协议版本防接管漂移）；新增 <code>eval_retrieval_ablation.py</code> 与 <code>eval_compaction_ablation.py</code>。</div>
   <div class="id"><code>HEAD</code><br>M5-7</div>
-  <div><b>在线评测 D1 / D2 / D3-1 / D4～D6（D3-2·3 附离线基准）收尾、代码导读、阶段报告与文档同步</b>：完成评测与环境还原，新增 <a href="02_代码导读/M5_评测回放与开发者视图.md">代码导读 M5</a> 与本报告，同步 PLAN / STATUS / DECISIONS（D35）。</div>
+  <div><b>在线评测 D1～D6（含 Colab L4 补齐 D3-2 / D3-3 在线回放）收尾、代码导读、阶段报告与文档同步</b>：完成四批全链路在线 E80 回放与环境还原，新增 <a href="02_代码导读/M5_评测回放与开发者视图.md">代码导读 M5</a> 与本报告，同步 PLAN / STATUS / DECISIONS（D35）。</div>
 </div>
 
 <!-- ============================================================ -->
@@ -326,35 +326,62 @@ figcaption { font-size: 13px; color: var(--muted); margin-top: 4px; }
 <p>两批次均通过 <code>scripts/eval_replay.py</code> 走完全相同的登录鉴权、Outbox 公平调度、RabbitMQ、Celery 4 子进程、Redis 模型并发信号量、<code>understand + harness + compose</code> 全链路评测 E80 全部 80 题（<code>C3</code> 部署在实验室 <code>csu4m</code> 双副本 RTX 3080 vLLM，并发上限 4；<code>DeepSeek</code> 走学校网关，并发上限 5）：</p>
 
 <div class="svg-box">
-<svg viewBox="0 0 820 215" width="100%" style="min-width:660px" xmlns="http://www.w3.org/2000/svg">
-  <text x="16" y="22" font-size="13.5" font-weight="700" fill="var(--fg)">AB-1 核心指标可视化对比（DeepSeek 商用网关 vs 自训 Qwen3.5-4B C3，同为 rc6c 协议，N=80）</text>
-  <!-- 1. 标准自动容错准确率 -->
-  <text x="16" y="58" font-size="12.5" fill="var(--fg)" font-weight="600">标准自动容错准确率</text>
-  <rect x="175" y="43" width="228" height="14" rx="4" fill="var(--web)"/>
-  <text x="411" y="55" font-size="12" fill="var(--fg)">DeepSeek: 61/80 (76.2%) [首次 60/80 + M4 自动重试救回 1 题]</text>
-  <rect x="175" y="61" width="228" height="14" rx="4" fill="var(--worker)"/>
-  <text x="411" y="73" font-size="12" fill="var(--worker)" font-weight="700">自训 4B C3: 61/80 (76.2%) [首次即 61/80，零网关失败]</text>
+<svg viewBox="0 0 860 336" width="100%" style="min-width:680px" xmlns="http://www.w3.org/2000/svg">
+  <text x="16" y="22" font-size="13.5" font-weight="700" fill="var(--fg)">四批全链路 E80 在线回放全景对比图（DeepSeek · C3 · G4_NoteRL rc6c · G4_NoteRL rc6c_v2，每批 N=80）</text>
+  <!-- 顶部图例 -->
+  <rect x="16" y="33" width="11" height="11" rx="2" fill="var(--web)"/><text x="31" y="43" font-size="11.5" fill="var(--muted)">DeepSeek (rc6c 网关)</text>
+  <rect x="172" y="33" width="11" height="11" rx="2" fill="var(--worker)"/><text x="187" y="43" font-size="11.5" fill="var(--worker)" font-weight="600">自训 4B C3 (rc6c 4×3080)</text>
+  <rect x="358" y="33" width="11" height="11" rx="2" fill="var(--mq)"/><text x="373" y="43" font-size="11.5" fill="var(--muted)">G4_NoteRL (rc6c 单卡L4+MTP)</text>
+  <rect x="572" y="33" width="11" height="11" rx="2" fill="var(--pg)"/><text x="587" y="43" font-size="11.5" fill="var(--pg)" font-weight="600">G4_NoteRL (rc6c_v2 协议对齐+MTP)</text>
 
-  <!-- 2. 题均工具步数 -->
-  <text x="16" y="106" font-size="12.5" fill="var(--fg)" font-weight="600">每题平均工具步数</text>
-  <rect x="175" y="91" width="220" height="14" rx="4" fill="var(--web)"/>
-  <text x="403" y="103" font-size="12" fill="var(--fg)">DeepSeek: 18.34 步 (P50 17.5)</text>
-  <rect x="175" y="109" width="161" height="14" rx="4" fill="var(--worker)"/>
-  <text x="344" y="121" font-size="12" fill="var(--worker)" font-weight="700">自训 4B C3: 13.43 步 (P50 11.0，减少 26.8%)</text>
+  <!-- 1. 标准自动容错准确率 (100% = 280px) -->
+  <text x="16" y="76" font-size="12.5" fill="var(--fg)" font-weight="600">标准自动容错准确率</text>
+  <text x="16" y="93" font-size="11" fill="var(--muted)">(含互补并集上限)</text>
+  <rect x="172" y="56" width="213.5" height="13" rx="3.5" fill="var(--web)"/>
+  <text x="393" y="67" font-size="11.5" fill="var(--fg)">DeepSeek: 61/80 (76.2%) [首次 60/80 + M4 自动重试救回 1 题]</text>
+  <rect x="172" y="72" width="213.5" height="13" rx="3.5" fill="var(--worker)"/>
+  <text x="393" y="83" font-size="11.5" fill="var(--worker)" font-weight="700">自训 4B C3: 61/80 (76.2%) [首次即 61/80，线上主力冠军]</text>
+  <rect x="172" y="88" width="199.5" height="13" rx="3.5" fill="var(--mq)"/>
+  <text x="379" y="99" font-size="11.5" fill="var(--fg)">G4_NoteRL (rc6c): 57/80 (71.2%) [未对齐训练协议]</text>
+  <rect x="172" y="104" width="203" height="13" rx="3.5" fill="var(--pg)"/>
+  <text x="383" y="115" font-size="11.5" fill="var(--pg)" font-weight="600">G4_NoteRL (rc6c_v2): 58/80 (72.5%) [multi 33/47 最高 · 双4B并集 68/80=85.0% · 三模并集 72/80=90.0%]</text>
 
-  <!-- 3. 全链路题均 Token -->
-  <text x="16" y="154" font-size="12.5" fill="var(--fg)" font-weight="600">全链路题均总 Token</text>
-  <rect x="175" y="139" width="240" height="14" rx="4" fill="var(--web)"/>
-  <text x="423" y="151" font-size="12" fill="var(--fg)">DeepSeek: 436.2K / 题（80 题共 34.90M）</text>
-  <rect x="175" y="157" width="138" height="14" rx="4" fill="var(--worker)"/>
-  <text x="321" y="169" font-size="12" fill="var(--worker)" font-weight="700">自训 4B C3: 250.9K / 题（80 题共 20.07M，节省 42.5%！）</text>
+  <line x1="16" y1="127" x2="844" y2="127" stroke="var(--border)" stroke-dasharray="3 3"/>
 
-  <!-- 4. P95 尾延迟 -->
-  <text x="16" y="198" font-size="12.5" fill="var(--fg)" font-weight="600">执行墙钟耗时 P95</text>
-  <rect x="175" y="183" width="230" height="13" rx="4" fill="var(--web)"/>
-  <text x="413" y="194" font-size="12" fill="var(--fg)">DeepSeek: 354.16s（协议违规 12 题）</text>
-  <rect x="175" y="199" width="158" height="13" rx="4" fill="var(--worker)"/>
-  <text x="341" y="210" font-size="12" fill="var(--worker)" font-weight="700">自训 4B C3: 243.65s（降低 31.2%，协议违规降至 5 题）</text>
+  <!-- 2. 题均工具步数 & 最大单步输入峰值 (20步 = 240px) -->
+  <text x="16" y="156" font-size="12.5" fill="var(--fg)" font-weight="600">题均工具步数</text>
+  <text x="16" y="173" font-size="11" fill="var(--muted)">(附最大单步输入峰值)</text>
+  <rect x="172" y="136" width="220" height="13" rx="3.5" fill="var(--web)"/>
+  <text x="400" y="147" font-size="11.5" fill="var(--fg)">DeepSeek: 18.34 步 (P50 17.5) · 全场最大单步输入峰值 106,603 tok</text>
+  <rect x="172" y="152" width="161" height="13" rx="3.5" fill="var(--worker)"/>
+  <text x="341" y="163" font-size="11.5" fill="var(--worker)" font-weight="700">自训 4B C3: 13.43 步 (-26.8%) · 最大单步峰值 79,652 tok</text>
+  <rect x="172" y="168" width="157" height="13" rx="3.5" fill="var(--mq)"/>
+  <text x="337" y="179" font-size="11.5" fill="var(--fg)">G4_NoteRL (rc6c): 13.12 步 · 最大单步峰值 60,042 tok</text>
+  <rect x="172" y="184" width="152" height="13" rx="3.5" fill="var(--pg)"/>
+  <text x="332" y="195" font-size="11.5" fill="var(--pg)" font-weight="600">G4_NoteRL (rc6c_v2): 12.70 步 (-30.8%，最精简) · 最大单步峰值仅 54,038 tok (砍半!)</text>
+
+  <line x1="16" y1="207" x2="844" y2="207" stroke="var(--border)" stroke-dasharray="3 3"/>
+
+  <!-- 3. 全链路题均总 Token & 有效题引文率 / 违规结构 (450K = 247.5px) -->
+  <text x="16" y="236" font-size="12.5" fill="var(--fg)" font-weight="600">全链路题均总 Token</text>
+  <text x="16" y="253" font-size="11" fill="var(--muted)">(附引文率与违规结构)</text>
+  <rect x="172" y="216" width="240" height="13" rx="3.5" fill="var(--web)"/>
+  <text x="420" y="227" font-size="11.5" fill="var(--fg)">DeepSeek: 436.2K/题 · 有效题引文率 98.5% (均3.30条) · 违规 12 (11 max_turns)</text>
+  <rect x="172" y="232" width="138" height="13" rx="3.5" fill="var(--worker)"/>
+  <text x="318" y="243" font-size="11.5" fill="var(--worker)" font-weight="700">自训 4B C3: 250.9K/题 (-42.5%) · 引文率 30.7% · 违规仅 5 (全 max_turns)</text>
+  <rect x="172" y="248" width="136" height="13" rx="3.5" fill="var(--mq)"/>
+  <text x="316" y="259" font-size="11.5" fill="var(--fg)">G4_NoteRL (rc6c): 247.5K/题 (-43.3%) · 引文率 5.8% · 违规 11 (7 max_turns + 3 打转)</text>
+  <rect x="172" y="264" width="133" height="13" rx="3.5" fill="var(--pg)"/>
+  <text x="313" y="275" font-size="11.5" fill="var(--pg)" font-weight="600">G4_NoteRL (rc6c_v2): 241.4K/题 (-44.7%) · 引文率 8.8% · 违规 12 (max_turns 降至 2, 翻页打转 6)</text>
+
+  <line x1="16" y1="287" x2="844" y2="287" stroke="var(--border)" stroke-dasharray="3 3"/>
+
+  <!-- 4. 执行墙钟耗时 P95 (360s = 234px) -->
+  <text x="16" y="313" font-size="12.5" fill="var(--fg)" font-weight="600">单题执行耗时 P95</text>
+  <rect x="172" y="295" width="230" height="10" rx="3" fill="var(--web)"/>
+  <rect x="172" y="307" width="158" height="10" rx="3" fill="var(--worker)"/>
+  <rect x="172" y="319" width="141" height="10" rx="3" fill="var(--mq)"/>
+  <text x="410" y="315" font-size="11.5" fill="var(--fg)">DeepSeek 354.2s  →  C3 243.7s (-31.2%)  /  G4_rc6c 216.2s (-39.0%)  /  G4_rc6c_v2 230.9s (-34.8%)</text>
 </svg>
 </div>
 
@@ -374,37 +401,52 @@ figcaption { font-size: 13px; color: var(--muted); margin-top: 4px; }
 
 <h3>5.2 AB-4（D4）：检索四路单变量消融与“单次 RAG 天花板 vs Agent 多轮改写搜索”</h3>
 
-<p>在 E80 带离线真值文档标注 <code>given_docs</code> 的 <b>40 道题</b>（绝大多数需跨 2～4 份年报、研报或保险条款交叉核对，线上评测时 <code>given_docs</code> 严禁传给模型）上，固定 Top-8 跑完两组静态四路消融与两组在线多轮轨迹追踪：</p>
+<p>在 E80 带离线真值文档标注 <code>given_docs</code> 的 <b>40 道题</b>（绝大多数需跨 2～4 份年报、研报或保险条款交叉核对，线上评测时 <code>given_docs</code> 严禁传给模型）上，固定 Top-8 跑完两组静态四路消融与四批在线多轮轨迹追踪（<code>DeepSeek</code>、<code>C3</code>、<code>G4_NoteRL + rc6c</code>、<code>G4_NoteRL + rc6c_v2</code>）：</p>
 
 <div class="svg-box">
-<svg viewBox="0 0 820 195" width="100%" style="min-width:660px" xmlns="http://www.w3.org/2000/svg">
-  <text x="16" y="22" font-size="13.5" font-weight="700" fill="var(--fg)">AB-4 目标文档全找齐率（All-Hit@8，N=40 多文档题）：单次静态检索天花板 vs Agent 多轮迭代改写</text>
+<svg viewBox="0 0 850 250" width="100%" style="min-width:680px" xmlns="http://www.w3.org/2000/svg">
+  <text x="16" y="22" font-size="13.5" font-weight="700" fill="var(--fg)">AB-4 目标文档全找齐率（All-Hit@8，N=40 多文档题）：单次静态检索天花板 vs 四批在线 Agent 多轮迭代搜索</text>
+
+  <!-- 62.5% 静态天花板竖向基准线 (x = 255 + 250 = 505) -->
+  <line x1="505" y1="34" x2="505" y2="238" stroke="var(--warn)" stroke-width="1.3" stroke-dasharray="3 3" opacity="0.65"/>
 
   <text x="16" y="54" font-size="12" fill="var(--muted)">原问题直查 · R1 仅 BM25 (3.5ms)</text>
   <rect x="255" y="41" width="200" height="14" rx="4" fill="var(--old)"/>
   <text x="463" y="53" font-size="12" fill="var(--fg)">20/40 (50.0%) · Recall@8 66.9% · MRR 0.646</text>
 
   <text x="16" y="80" font-size="12" fill="var(--muted)">原问题直查 · R2 仅 Dense (188ms)</text>
-  <rect x="255" y="67" width="250" height="14" rx="4" fill="var(--pg)"/>
-  <text x="513" y="79" font-size="12" fill="var(--fg)">25/40 (62.5%) · Recall@8 75.6% · MRR 0.762  ← 单次直查天花板</text>
+  <rect x="255" y="67" width="250" height="14" rx="4" fill="var(--disp)"/>
+  <text x="513" y="79" font-size="12" fill="var(--warn)" font-weight="600">25/40 (62.5%) · Recall@8 75.6% ← 单次直查天花板</text>
 
   <text x="16" y="106" font-size="12" fill="var(--muted)">原问题直查 · R4 三路 RRF (192ms)</text>
-  <rect x="255" y="93" width="230" height="14" rx="4" fill="var(--disp)"/>
+  <rect x="255" y="93" width="230" height="14" rx="4" fill="var(--disp)" opacity="0.75"/>
   <text x="493" y="105" font-size="12" fill="var(--fg)">23/40 (57.5%) · Agent 首轮拆解查询下 MRR 升至最高 0.850！</text>
 
-  <line x1="16" y1="120" x2="800" y2="120" stroke="var(--border)" stroke-dasharray="4 4"/>
+  <line x1="16" y1="120" x2="834" y2="120" stroke="var(--border)" stroke-dasharray="4 4"/>
 
-  <text x="16" y="146" font-size="12.5" fill="var(--web)" font-weight="700">DeepSeek 在线（首轮 → 多轮 5.28 次）</text>
-  <rect x="255" y="133" width="100" height="14" rx="4" fill="var(--web)" opacity="0.35"/>
-  <rect x="255" y="133" width="380" height="14" rx="4" fill="none" stroke="var(--web)" stroke-width="2"/>
-  <rect x="355" y="133" width="280" height="14" rx="4" fill="var(--web)"/>
-  <text x="643" y="145" font-size="12" fill="var(--web)" font-weight="700">10/40 (25.0%) → 38/40 (95.0%) [+70.0pp 跃迁!]</text>
+  <text x="16" y="144" font-size="12" fill="var(--web)" font-weight="700">DeepSeek (rc6c · 均 5.28 次)</text>
+  <rect x="255" y="131" width="100" height="13" rx="3.5" fill="var(--web)" opacity="0.32"/>
+  <rect x="355" y="131" width="280" height="13" rx="3.5" fill="var(--web)"/>
+  <rect x="255" y="131" width="380" height="13" rx="3.5" fill="none" stroke="var(--web)" stroke-width="1.8"/>
+  <text x="643" y="142" font-size="11.5" fill="var(--web)" font-weight="700">25.0% → 38/40 (95.0%) [+70.0pp 跃迁]</text>
 
-  <text x="16" y="176" font-size="12.5" fill="var(--worker)" font-weight="700">自训 4B C3 在线（首轮 → 多轮 3.15 次）</text>
-  <rect x="255" y="163" width="180" height="14" rx="4" fill="var(--worker)" opacity="0.35"/>
-  <rect x="255" y="163" width="370" height="14" rx="4" fill="none" stroke="var(--worker)" stroke-width="2"/>
-  <rect x="435" y="163" width="190" height="14" rx="4" fill="var(--worker)"/>
-  <text x="633" y="175" font-size="12" fill="var(--worker)" font-weight="700">18/40 (45.0%) → 37/40 (92.5%) [+47.5pp，精读覆盖 85.0%]</text>
+  <text x="16" y="171" font-size="12" fill="var(--worker)" font-weight="700">自训 4B C3 (rc6c · 均 3.15 次)</text>
+  <rect x="255" y="158" width="180" height="13" rx="3.5" fill="var(--worker)" opacity="0.32"/>
+  <rect x="435" y="158" width="190" height="13" rx="3.5" fill="var(--worker)"/>
+  <rect x="255" y="158" width="370" height="13" rx="3.5" fill="none" stroke="var(--worker)" stroke-width="1.8"/>
+  <text x="633" y="169" font-size="11.5" fill="var(--worker)" font-weight="700">45.0% → 37/40 (92.5%) [+47.5pp, 精读 85.0%]</text>
+
+  <text x="16" y="198" font-size="12" fill="var(--mq)" font-weight="700">G4_NoteRL (rc6c · 均 4.00 次)</text>
+  <rect x="255" y="185" width="230" height="13" rx="3.5" fill="var(--mq)" opacity="0.32"/>
+  <rect x="485" y="185" width="150" height="13" rx="3.5" fill="var(--mq)"/>
+  <rect x="255" y="185" width="380" height="13" rx="3.5" fill="none" stroke="var(--mq)" stroke-width="1.8"/>
+  <text x="643" y="196" font-size="11.5" fill="var(--mq)" font-weight="700">57.5% → 38/40 (95.0%) [+37.5pp, 精读 80.0%]</text>
+
+  <text x="16" y="225" font-size="12" fill="var(--pg)" font-weight="700">G4_NoteRL (rc6c_v2 · 均 3.40 次)</text>
+  <rect x="255" y="212" width="260" height="13" rx="3.5" fill="var(--pg)" opacity="0.32"/>
+  <rect x="515" y="212" width="130" height="13" rx="3.5" fill="var(--pg)"/>
+  <rect x="255" y="212" width="390" height="13" rx="3.5" fill="none" stroke="var(--pg)" stroke-width="1.8"/>
+  <text x="653" y="223" font-size="11.5" fill="var(--pg)" font-weight="700">65.0% → 39/40 (97.5%) [首轮破天花板, 全场最高!]</text>
 </svg>
 </div>
 
@@ -413,7 +455,7 @@ figcaption { font-size: 13px; color: var(--muted); margin-top: 4px; }
 <ol style="margin:6px 0 0;padding-left:20px">
   <li><b>单次直查存在 <code>62.5%</code> 结构性天花板</b>：当一道题同时对比 4 款保险产品或 2～4 家上市公司（如 <code>ins_a_001</code>、<code>fin_a_012</code>），原问题压成<b>单条</b>查询向量或词袋时，Top-8 很容易被语义最强的第 1 家公司刷屏，挤掉第 3、4 家文档。</li>
   <li><b>混合 RRF 检索的真正价值在 Agent 拆解后的“精准首位锁定”</b>：Agent 首轮主动只搜第一个主体（因此首轮全找齐率自然只有 <code>25%～45%</code>），此时 <code>BM25 + Dense</code> 混合 RRF 把<b>首轮改写查询的 <code>MRR@8</code> 从单路 BM25 的 <code>0.791</code>、单路 Dense 的 <code>0.815</code> 推高至 <code>0.850</code></b>——稳稳把当前被查主体的目标文档顶在 Rank 1！（注：在这 40 道样本中两路 RRF <code>R3</code> 与三路加 Alias 的 <code>R4</code> 均为 <code>0.850</code>，主要增益来自词面与向量的混合互补，本子集未额外观察到 Alias 第三路的独立增益。）</li>
-  <li><b>多轮迭代改写完成跨主体拼图</b>：随后 Agent 根据已读缺口换词搜第 2、3、4 个主体（<code>DeepSeek</code> 均 <code>5.28</code> 次、<code>C3</code> 均 <code>3.15</code> 次），累计全找齐率飙升至 <b><code>95.0% (38/40)</code> 与 <code>92.5% (37/40)</code></b>，比任何单次静态 RAG 高出 <b>30 个百分点以上</b>；且 <code>C3</code> 的实际精读全覆盖率达 <b><code>85.0% (34/40)</code></b>（高于 <code>DeepSeek</code> 的 <code>77.5%</code>）。</li>
+  <li><b>多轮迭代改写完成跨主体拼图</b>：随后 Agent 根据已读缺口换词搜第 2、3、4 个主体（<code>DeepSeek</code> 均 <code>5.28</code> 次、<code>C3</code> 均 <code>3.15</code> 次、<code>G4_NoteRL (rc6c)</code> 均 <code>4.0</code> 次、<code>G4_NoteRL (rc6c_v2)</code> 均 <code>3.4</code> 次），累计全找齐率分别升至 <b><code>95.0% (38/40)</code>、<code>92.5% (37/40)</code>、<code>95.0% (38/40)</code> 与最高 <code>97.5% (39/40)</code></b>，比任何单次静态 RAG 高出 <b>30～35 个百分点</b>；且自训 4B 的实际精读全覆盖率达 <b><code>80.0%～85.0%</code></b>（高于 <code>DeepSeek</code> 的 <code>77.5%</code>）。</li>
 </ol>
 </div>
 
@@ -466,9 +508,19 @@ figcaption { font-size: 13px; color: var(--muted); margin-top: 4px; }
       <circle cx="689.2" cy="209.7" r="6" fill="var(--warn)" opacity="0.9"><title>rft-note-v4-lr5e5: 压缩率 80.0%, 准确率 47.5%</title></circle>
       <text x="521.2" y="199.7" font-size="11.5" fill="var(--fg)" font-weight="600">lr5e5 过度压缩 (80.0%, 47.5%)</text>
       <circle cx="97.1" cy="138.3" r="4.5" fill="var(--pg)" opacity="0.9"><title>rft-note-v4-s35a20: 压缩率 3.8%, 准确率 60.0%</title></circle>
-      <circle cx="68.0" cy="74.0" r="4.5" fill="var(--pg)" opacity="0.9"><title>rft-note-v4: 压缩率 0.0%, 准确率 71.2%</title></circle>
-      <rect x="140.1" y="39.9" width="11" height="11" rx="2" fill="var(--worker)" /><text x="154.6" y="40.4" font-size="11.5" fill="var(--worker)" font-weight="700">线上 C3 4B (10.0%, 76.2%)</text>
-      <rect x="382.8" y="39.9" width="11" height="11" rx="2" fill="var(--web)" /><text x="397.3" y="49.4" font-size="11.5" fill="var(--web)" font-weight="700">线上 DeepSeek 大模型 (41.2%, 76.2%)</text>
+      <circle cx="68.0" cy="74.0" r="4.5" fill="var(--pg)" opacity="0.5"><title>离线 rft-note-v4: 压缩率 0.0%, 准确率 71.2%</title></circle>
+      <!-- 4 个 Margin 在线全链路实测锚点 (方形标记) -->
+      <rect x="140.1" y="39.9" width="11" height="11" rx="2" fill="var(--worker)"><title>线上 C3 4B (rc6c): 写笔记率 10.0%, 标准准确率 76.2%</title></rect>
+      <text x="154.6" y="40.4" font-size="11.5" fill="var(--worker)" font-weight="700">线上 C3 4B (10.0%, 76.2%)</text>
+      <rect x="382.8" y="39.9" width="11" height="11" rx="2" fill="var(--web)"><title>线上 DeepSeek (rc6c): 写笔记率 41.2%, 标准准确率 76.2%</title></rect>
+      <text x="397.3" y="49.4" font-size="11.5" fill="var(--web)" font-weight="700">线上 DeepSeek 大模型 (41.2%, 76.2%)</text>
+      <rect x="101.3" y="68.5" width="11" height="11" rx="2" fill="var(--mq)"><title>线上 G4_NoteRL (rc6c): 写笔记率 5.0%, 标准准确率 71.2%</title></rect>
+      <rect x="62.5" y="61.4" width="11" height="11" rx="2" fill="var(--pg)" stroke="var(--card)" stroke-width="1"><title>线上 G4_NoteRL (rc6c_v2): 写笔记率 0.0% (峰值仅 54K 未触 80K 阈值), 标准准确率 72.5%</title></rect>
+      <!-- 右上角在线四批次方形图例卡 -->
+      <rect x="478" y="64" width="242" height="62" rx="6" fill="var(--card)" stroke="var(--border)"/>
+      <text x="488" y="80" font-size="11" font-weight="700" fill="var(--fg)">■ Margin 生产同链路在线实测锚点：</text>
+      <rect x="488" y="88" width="9" height="9" rx="1.5" fill="var(--pg)"/><text x="502" y="96" font-size="11" fill="var(--pg)" font-weight="600">线上 G4_NoteRL v2 (0.0%, 72.5%)</text>
+      <rect x="488" y="106" width="9" height="9" rx="1.5" fill="var(--mq)"/><text x="502" y="114" font-size="11" fill="var(--mq)" font-weight="600">线上 G4_NoteRL rc6c (5.0%, 71.2%)</text>
 </svg>
 </div>
 
@@ -513,15 +565,131 @@ figcaption { font-size: 13px; color: var(--muted); margin-top: 4px; }
 </div>
 </details>
 
-<h3>5.4 AB-2 / AB-3（D3-2 / D3-3）：<code>G4_NoteRL (step_0010 + MTP k=3)</code> 部署排障发现与离线基准补充</h3>
+<h3>5.4 AB-2 / AB-3（D3-2 / D3-3）：<code>G4_NoteRL (step_0010 + MTP k=3)</code> 在线同链路 A/B 实测（模型演进、协议对齐与跨洋隧道容错）</h3>
 
-<div class="info">
-<b>工程实录（严格区分线上实测与离线基准，不伪造未跑完的线上批次）：</b>
-<ul style="margin:6px 0 0;padding-left:20px">
-  <li><b>权重传输与 <code>vLLM 0.24.0</code> MTP + CUDA Graph 兼容性根因定位</b>：已从 Google Drive 拉取 <code>g4_grpo_v4_guarded_a14_30/step_0010</code> 全部 13 个文件（<code>8.8 GB</code>，含 <code>mtp_preserved.safetensors</code>）校验无误传至实验室 <code>csu4m:/8T/wind_prj/models/g4_v4_s0010</code>。首次以 <code>--speculative-config '{"method":"mtp","num_speculative_tokens":3}'</code> 启动时，定位到 <code>vLLM 0.24.0</code> 对 <code>Qwen3.5</code> GDN 线性注意力在 <code>FULL</code> CUDA Graph 预热期跳过 <code>mixed_qkv_spec</code> 分支、捕获期才触发 Triton JIT 编译抛 <code>operation not permitted when stream is capturing</code>——在启动脚本加入 <code>--compilation-config '{"cudagraph_mode":"PIECEWISE"}'</code> 即可解决（进程退出后远端 4 张 GPU 显存占用为 <code>0</code>）。</li>
-  <li><b>校园网隧道离线与一键补跑指令</b>：<code>2026-12-13 03:19</code> 起实验室 <code>csu4m</code> 的 FRP 端口（<code>122.207.107.63:2999</code>）断开返回空包（本机 Windows 仅 12GB 桌面显卡，扣除系统与 IDE 后余 8.8GB，强跑 8.7GB bf16 模型会触发 WDDM 崩溃，故未在本机硬跑）。待实验室开机恢复隧道后，权重与 <code>launch_g4_rep.sh</code> 均已在远端就位，仅需两条命令即可补跑线上 <code>D3-2 (rc6c)</code> 与 <code>D3-3 (rc6c_v2)</code>。</li>
-  <li><b>G4 离线 E80 <code>s0</code> 真实基准对照（<code>g4_offline_reference.json</code>）</b>：在训练侧同一份 E80 题集上，<code>G4_NoteRL + rc6c_v2 + MTP(k=3)</code>（<code>step_0010 / step_0020</code>）均取得 <b><code>60 / 80 (75.0%)</code></b>（较未加保护的笔记 SFT <code>44/80=55.0%</code> 提升 <b><code>+20.0pp</code></b>），且把<b>短题写笔记率压至 <code>0.0%</code>、交卷前无效尾笔记率压至 <code>0.0%</code></b>（<code>s0020</code> 压缩后重读率进一步从 <code>83.3%</code> 降至 <code>50.0%</code>，协议违规从 <code>11</code> 降至 <code>7</code>，64 并发整批 80 题推理墙钟仅 <code>350.1s</code>；对比无 MTP 的线上 <code>C3</code> 双卡解码吞吐为 <code>44.87 tok/s</code>）。</li>
-</ul>
+<p>通过 Colab CLI 租用单张 <b><code>NVIDIA L4</code>（24GB 显存，驱动 CUDA 13.0，<code>vLLM 0.34.0</code> 开启 <code>MTP k=3</code> 投机解码 + <code>PIECEWISE</code> CUDA Graph）</b>，经 WSL 自动重连 SSH 隧道接入本机完整 Margin 容器栈（保持单用户活跃上限 <code>3</code>、Redis 模型并发名额 <code>4</code> 与 <code>D3-1</code> 完全同口径），跑完 <code>D3-2 (rc6c)</code> 与 <code>D3-3 (rc6c_v2)</code> 两个 80 题全量在线批次（共 160 次 Run、2,456 笔 <code>llm_calls</code>，完成后已立即 <code>colab stop</code> 退卡）：</p>
+
+<div class="svg-box">
+<svg viewBox="0 0 860 278" width="100%" style="min-width:680px" xmlns="http://www.w3.org/2000/svg">
+  <!-- 左半幅：分题型反超互补 + MTP 突破 300GB/s 单字带宽墙 -->
+  <text x="16" y="20" font-size="13" font-weight="700" fill="var(--fg)">A. 最难题型反超与双 4B 互补天花板 + MTP 突破 L4 访存墙</text>
+
+  <!-- A1: multi (N=47) & num (N=8) & 并集 (100% = 210px, x=156) -->
+  <text x="16" y="45" font-size="11.5" fill="var(--muted)" font-weight="600">跨文档多选 multi (47题)</text>
+  <rect x="156" y="34" width="138.5" height="9" rx="2.5" fill="var(--worker)"/>
+  <text x="300" y="42" font-size="11" fill="var(--muted)">DeepSeek / C3: 均 31/47 (66.0%)</text>
+  <rect x="156" y="46" width="147.4" height="10" rx="2.5" fill="var(--pg)"/>
+  <text x="310" y="55" font-size="11" fill="var(--pg)" font-weight="700">G4_NoteRL v2: 33/47 (70.2% 反超!)</text>
+
+  <text x="16" y="77" font-size="11.5" fill="var(--muted)" font-weight="600">金融数值计算 num (8题)</text>
+  <rect x="156" y="66" width="183.8" height="9" rx="2.5" fill="var(--worker)"/>
+  <text x="345" y="74" font-size="11" fill="var(--muted)">C3: 7/8 · G4_rc6c: 5/8</text>
+  <rect x="156" y="78" width="210" height="10" rx="2.5" fill="var(--pg)"/>
+  <text x="372" y="87" font-size="11" fill="var(--pg)" font-weight="700">G4_v2: 8/8 (100%!)</text>
+
+  <text x="16" y="109" font-size="11.5" fill="var(--muted)" font-weight="600">互补集成并集 (N=80)</text>
+  <rect x="156" y="98" width="178.5" height="9" rx="2.5" fill="var(--disp)"/>
+  <text x="340" y="106" font-size="11" fill="var(--disp)" font-weight="700">C3 ∪ G4_v2: 68/80 (85.0%)</text>
+  <rect x="156" y="110" width="189" height="10" rx="2.5" fill="var(--web)"/>
+  <text x="351" y="119" font-size="11" fill="var(--web)" font-weight="700">三模并集: 72/80 (90.0%)</text>
+
+  <line x1="16" y1="133" x2="416" y2="133" stroke="var(--border)" stroke-dasharray="3 3"/>
+
+  <!-- A2: MTP Roofline 访存带宽墙对比 (50 tok/s = 225px -> 4.5px per tok/s, x=156; 34.1 tok/s -> x=156+153.5=309.5) -->
+  <text x="16" y="153" font-size="12" font-weight="700" fill="var(--fg)">单请求解码速度 vs L4 (300 GB/s) 单字访存物理上限</text>
+  <line x1="309.5" y1="162" x2="309.5" y2="250" stroke="var(--warn)" stroke-width="1.6" stroke-dasharray="3 3"/>
+  <text x="236" y="264" font-size="10.8" fill="var(--warn)" font-weight="700">▲ L4 单 token 理论带宽墙 (~34.1 tok/s)</text>
+
+  <text x="16" y="178" font-size="11.5" fill="var(--muted)">L4 无 MTP 理论上限</text>
+  <rect x="156" y="167" width="153.5" height="12" rx="3" fill="var(--old)"/>
+  <text x="315" y="177" font-size="11" fill="var(--muted)">300 GB/s ÷ 8.8GB ≈ 34.1 tok/s</text>
+
+  <text x="16" y="204" font-size="11.5" fill="var(--pg)" font-weight="700">单张 L4 + MTP (k=3)</text>
+  <rect x="156" y="193" width="200.8" height="13" rx="3" fill="var(--pg)"/>
+  <text x="362" y="204" font-size="11" fill="var(--pg)" font-weight="700">44.63 tok/s (+31% 破墙!)</text>
+
+  <text x="16" y="231" font-size="11.5" fill="var(--worker)" font-weight="600">4×3080 (2×TP2 无MTP)</text>
+  <rect x="156" y="220" width="201.9" height="13" rx="3" fill="var(--worker)"/>
+  <text x="363" y="231" font-size="11" fill="var(--worker)" font-weight="600">44.87 tok/s (760GB/s/卡)</text>
+
+  <!-- 中间竖向分割线 -->
+  <line x1="430" y1="14" x2="430" y2="266" stroke="var(--border)"/>
+
+  <!-- 右半幅：违规转移 & 引文 Reward Hacking + 跨洋隧道四层容错漏斗 -->
+  <text x="446" y="20" font-size="13" font-weight="700" fill="var(--fg)">B. RL 行为演化诊断（违规转移 &amp; 引文捷径）+ 跨洋容错漏斗</text>
+
+  <!-- B1: 违规结构转移 + 引文覆盖率 -->
+  <text x="446" y="44" font-size="11.5" fill="var(--muted)">DeepSeek (引文 98.5%)</text>
+  <rect x="590" y="33" width="132" height="11" rx="2.5" fill="var(--web)"/>
+  <rect x="722" y="33" width="12" height="11" rx="2.5" fill="var(--old)"/>
+  <text x="740" y="43" font-size="11" fill="var(--muted)">11 max_turns + 1 协议</text>
+
+  <text x="446" y="66" font-size="11.5" fill="var(--worker)" font-weight="600">C3 4B (引文 30.7%)</text>
+  <rect x="590" y="55" width="60" height="11" rx="2.5" fill="var(--worker)"/>
+  <text x="656" y="65" font-size="11" fill="var(--worker)" font-weight="600">仅 5 max_turns (守规最优)</text>
+
+  <text x="446" y="88" font-size="11.5" fill="var(--mq)">G4_rc6c (引文 5.8%)</text>
+  <rect x="590" y="77" width="84" height="11" rx="2.5" fill="var(--mq)"/>
+  <rect x="674" y="77" width="48" height="11" rx="2.5" fill="var(--warn)"/>
+  <text x="728" y="87" font-size="11" fill="var(--muted)">7 max_turns + 4 打转/错</text>
+
+  <text x="446" y="110" font-size="11.5" fill="var(--pg)" font-weight="600">G4_v2 (引文 8.8%)</text>
+  <rect x="590" y="99" width="24" height="11" rx="2.5" fill="var(--pg)"/>
+  <rect x="614" y="99" width="120" height="11" rx="2.5" fill="var(--warn)"/>
+  <text x="740" y="109" font-size="11" fill="var(--warn)" font-weight="600">2 max_turns, 9 翻页打转!</text>
+
+  <line x1="446" y1="126" x2="846" y2="126" stroke="var(--border)" stroke-dasharray="3 3"/>
+
+  <!-- B2: D3-3 跨太平洋 SSH 隧道容错漏斗 -->
+  <text x="446" y="146" font-size="12" font-weight="700" fill="var(--fg)">D3-3 跨洋 SSH 隧道闪断：M3b + M4 + M5 实战容错漏斗</text>
+  <rect x="446" y="156" width="396" height="22" rx="5" fill="var(--disp-bg)" stroke="var(--disp)"/>
+  <text x="456" y="171" font-size="11.3" fill="var(--disp)" font-weight="600">① 总发起 1,256 笔调用 → 跨洋断连 68 笔 (53 ConnectError + 15 RemoteProtocol)</text>
+
+  <rect x="462" y="184" width="364" height="22" rx="5" fill="var(--mq-bg)" stroke="var(--mq)"/>
+  <text x="472" y="199" font-size="11.3" fill="var(--mq)" font-weight="600">② M3b 第1层 HTTP 退牌退避重试 56 次 → 21 次等 2s 隧道重连当场转 ok</text>
+
+  <rect x="478" y="212" width="332" height="22" rx="5" fill="var(--pg-bg)" stroke="var(--pg)"/>
+  <text x="488" y="227" font-size="11.3" fill="var(--pg)" font-weight="600">③ M4 第2层新建 Attempt #2 重跑 5 道断流题 → 5/5 完赛、救回 3 道答对!</text>
+
+  <rect x="494" y="240" width="300" height="23" rx="5" fill="var(--worker-bg)" stroke="var(--worker)"/>
+  <text x="504" y="255" font-size="11.3" fill="var(--worker)" font-weight="700">④ 最终 80/80 Completed (0 失败) · 68 笔失败记 NULL Token (覆盖率 94.6%)</text>
+</svg>
+</div>
+
+<div class="wrap">
+<table>
+<tr>
+  <th>指标维度（全量 E80 在线同链路）</th>
+  <th><code>C3 (rc6c)</code><br><span class="small">实验室 4×RTX 3080 (2副本×TP2, 无 MTP)</span></th>
+  <th><code>G4_NoteRL (rc6c)</code><br><span class="small">Colab 单卡 L4 24GB + MTP k=3</span></th>
+  <th><code>G4_NoteRL (rc6c_v2)</code><br><span class="small">Colab 单卡 L4 24GB + MTP k=3 + 协议对齐</span></th>
+</tr>
+<tr><td><b>首次执行准确率（Attempt #1）</b></td><td><b><code>61 / 80 (76.2%)</code></b></td><td><code>57 / 80 (71.2%)</code></td><td><code>55 / 80 (68.8%)</code> <span class="small">（跨洋隧道瞬断 5 题）</span></td></tr>
+<tr><td><b>标准自动容错准确率（同模型）</b></td><td><b><code>61 / 80 (76.2%)</code></b></td><td><code>57 / 80 (71.2%)</code></td><td><b><code>58 / 80 (72.5%)</code></b> <span class="small">（较 <code>rc6c</code> <b>+1.3pp</b>，M4 救回 3 题）</span></td></tr>
+<tr><td><b>最难跨文档多选 <code>multi</code> / 数值计算 <code>num</code></b></td><td><code>31 / 47</code> · <code>7 / 8</code></td><td><code>30 / 47</code> · <code>5 / 8</code></td><td><b><code>33 / 47 (70.2%)</code> · <code>8 / 8 (100%)</code></b> <span class="small">（反超 C3 &amp; DeepSeek！）</span></td></tr>
+<tr><td><b>模型间互补并集上限</b></td><td colspan="3"><b>双 4B 并集（<code>C3 ∪ G4_v2</code>）= <code>68 / 80 (85.0%)</code></b>（<code>G4_v2</code> 独赢 <code>C3</code> 7 题，且攻克 <code>DeepSeek</code> 与 <code>C3</code> 同错的 <code>ins_a_012 / fc_b_007</code>）；<b>三模总并集 = <code>72 / 80 (90.0%)</code></b></td></tr>
+<tr><td><b>有效交卷 / 违规结构拆解</b></td><td><b><code>75</code> / <code>5</code></b> <span class="small">（5 max_turns）</span></td><td><code>69</code> / <code>11</code> <span class="small">（7 max_turns + 3 打转 + 1 错）</span></td><td><code>68</code> / <code>12</code> <span class="small">（<b>max_turns 降至 2</b>，翻页打转 6 + 工具错 3 + 协议 1）</span></td></tr>
+<tr><td><b>有效交卷引文覆盖率（<code>cite &ge; 1</code>）</b></td><td><code>23 / 75 (30.7%)</code> · 均 <code>0.70</code> 条</td><td><code>4 / 69 (5.8%)</code> · 均 <code>0.11</code> 条</td><td><code>6 / 68 (8.8%)</code> · 均 <code>0.15</code> 条 <span class="small">（对比 DeepSeek <code>98.5%</code>）</span></td></tr>
+<tr><td><b>每题工具步数（均值 / P50 / P95）</b></td><td><code>13.43</code> / <code>11.0</code> / <code>30.0</code></td><td><code>13.12</code> / <code>11.0</code> / <code>30.0</code></td><td><b><code>12.70</code> / <code>10.5</code> / <code>27.15</code></b> <span class="small">（四批次最精简）</span></td></tr>
+<tr><td><b>题均峰值 / 全场最大单步 <code>prompt_tokens</code></b></td><td><code>24,024</code> / <code>79,652</code></td><td><code>25,324</code> / <code>60,042</code></td><td><b><code>24,321</code> / <code>54,038</code></b> <span class="small">（较 DeepSeek <code>106.6K</code> 砍半）</span></td></tr>
+<tr><td><b>全链路题均总 Token（覆盖率）</b></td><td><code>250,921.6</code> (99.8%)</td><td><code>247,528.9</code> (100.0%)</td><td><b><code>241,386.2</code></b> (94.6%，68 笔断连记 <code>NULL</code>)</td></tr>
+<tr><td><b>单请求估算解码吞吐（<code>llm_calls</code>）</b></td><td><code>44.87 tok/s</code> <span class="small">（4 张 3080，2×TP2）</span></td><td><code>43.75 tok/s</code> <span class="small">（单张 L4 + MTP）</span></td><td><b><code>44.63 tok/s</code></b> <span class="small">（单张 L4 突破 300GB/s 带宽墙！）</span></td></tr>
+<tr><td><b>流式首字延迟 TTFT P50 / P95</b></td><td><code>482.0ms</code> / <code>1300.0ms</code></td><td><code>1349.5ms</code> / <code>3304.2ms</code></td><td><code>1166.0ms</code> / <code>2282.75ms</code> <span class="small">（含跨洋 RTT）</span></td></tr>
+<tr><td><b>写笔记率 / 压缩后重读率 / 单次降幅</b></td><td><code>10.0%</code> / <code>72.0%</code> / <code>81.8%</code></td><td><code>5.0%</code> / <code>77.8%</code> / <code>82.5%</code></td><td><code>0.0%</code> / <code>0.0%</code> / — <span class="small">（最大峰值 54K 未触 80K 阈值）</span></td></tr>
+<tr><td><b>HTTP 重试 / 单轮重做 / Attempt 重试</b></td><td><code>0</code> / <code>0</code> / <code>0</code></td><td><code>0</code> / <code>0</code> / <code>0</code></td><td><b><code>56</code> / <code>0</code> / <code>5</code></b> <span class="small">（80/80 全部完赛零失败）</span></td></tr>
+</table>
+</div>
+
+<div class="good">
+<b>AB-2 / AB-3 深度提炼的六条硬核工程与 RL 训练洞察（正反两面证据闭环）：</b>
+<ol style="margin:6px 0 0;padding-left:20px">
+  <li><b>训推协议对齐增益与最难题型反超（<code>multi 33/47</code>、<code>num 8/8</code>，双 4B 互补达 <code>85.0%</code>）</b>：同一套 <code>G4_NoteRL (step_0010)</code> 权重从旧 <code>rc6c</code> 切到对齐的 <code>rc6c_v2</code> 后，不仅总分升至 <b><code>58/80 (72.5%)</code></b>（逐题新增答对 9 题），更在占 E80 六成的最难跨文档多选题 <code>multi</code> 上冲到 <b><code>33/47 (70.2%)</code>（反超 <code>DeepSeek</code> 与 <code>C3</code> 的 <code>31/47</code>）</b>、数值计算题 <code>num</code> 拿到 <b><code>8/8 (100%)</code></b>（修复了 <code>C3</code> 在 <code>ins_b_003</code> 年龄档、<code>fin_a_020</code> 千元换亿元、<code>fin_b_005</code> 中期+年度分红上的错答，还独力攻克了 <code>DeepSeek</code> 与 <code>C3</code> 均超时阵亡的 <code>ins_a_012</code> 与 <code>fc_b_007</code>）。<b><code>C3 ∪ G4_v2</code> 并集高达 <code>68/80 (85.0%)</code>，三模型总并集达 <code>72/80 (90.0%)</code></b>，证明两套 RL 权重学到了高度互补的检索阅读策略。</li>
+  <li><b>违规结构演化诊断：<code>max_turns</code> 拖延症从 <code>11 → 2</code> 被根治，但暴露出无 KL GRPO 的“翻页原地打转”</b>：拆解违规类型可见，<code>G4_NoteRL (rc6c_v2)</code> 把困扰大模型的 <code>max_turns</code> 超步数从 <code>DeepSeek</code> 的 <code>11</code> 题、<code>rc6c</code> 的 <code>7</code> 题大幅压降至仅 <b><code>2</code> 题</b>；但总分仍比 <code>C3 (61/80)</code> 低 3 题，根因抓在 <b><code>6</code> 道 <code>duplicate_no_progress</code>（如 <code>fin_b_015 / fin_b_016 / reg_b_024</code> 读到长表末尾连续 3 次传相同 <code>row_offset</code> 翻页）与 <code>3</code> 道 <code>repeated_tool_error</code></b>——这是<b>无 KL 散度约束下继续跑专项 GRPO 导致局部采样多样性下降（轻微熵坍缩）</b>的真实指纹，也支撑了线上主力 4B 客观保留 <code>C3</code> 的工程选型决策。</li>
+  <li><b>抓出短答案 RL 的“引文偷懒捷径（Reward Hacking）”</b>：统计有效交卷题的 <code>cite</code> 覆盖率发现鲜明梯度——<code>DeepSeek</code> 为 <b><code>98.5% (67/68)</code></b>（均 <code>3.30</code> 条），<code>C3</code> 降至 <b><code>30.7% (23/75)</code></b>，而继续强化上下文预算收敛的 <code>G4_NoteRL</code> 进一步降至 <b><code>5.8%～8.8%</code></b>（模型学会了“<code>read_section</code> 读完直接心算调 <code>finalize</code> 省掉 <code>cite</code> 步数”来拿满分奖励）。这一发现直接串起了 M2.5 与 M5 的闭环价值：① 产品侧 <code>compose</code> 阶段必须保留客观引文核验兜底（零引文时自动诚实声明“未能引用原文核对”）；② 下一代 RL 奖励函数必须把 <code>grounded cite &ge; 1</code> 设为正向奖励门禁。</li>
+  <li><b>为什么 <code>G4_NoteRL (rc6c_v2)</code> 写笔记率是 <code>0%</code>？——检索精准化把全场峰值自然压到了 <code>54K</code></b>：<code>G4_NoteRL (rc6c_v2)</code> 首轮搜索全找齐率升至 <b><code>65.0%</code></b>（多轮 <b><code>97.5%</code></b>），把盲目页内搜索 <code>search_in_document</code> 从 <code>DeepSeek</code> 的题均 <code>3.66</code> 次压到 <code>1.95</code> 次，使得 <b>80 题全场最大单步输入峰值仅 <code>54,038</code> Token（较 <code>DeepSeek</code> 的 <code>106,603</code> 直接砍半！）</b>，全程稳居 <code>v4_compact_guarded</code> 的 <code>80K</code> 起扣警戒线之下，实现了“先靠精准检索控体量，超长题再靠笔记兜底”。</li>
+  <li><b>MTP（<code>k=3</code>）投机解码突破单卡访存带宽墙实证</b>：<code>NVIDIA L4</code>（72W）显存带宽仅 <b><code>300 GB/s</code></b>（读取一次 <code>8.8 GB</code> bf16 权重的单 token 物理理论上限仅 <code>~34.1 tok/s</code>）；开启 3-token MTP 一次前向并行验证最多 4 个 token 后，<b>单张 24GB <code>L4</code> 实测单请求解码达 <code>44.63 tok/s</code>，突破单 token 访存带宽上限并 1:1 追平实验室 4 张 <code>RTX 3080</code>（双副本×TP2，单卡带宽 <code>760 GB/s</code>，无 MTP）的 <code>44.87 tok/s</code></b>。同时定位并记录了 <code>vLLM 0.24.0</code> 下 Qwen3.5 GDN + MTP 在 <code>FULL</code> CUDA Graph 捕获期触发 Triton JIT 的坑（切 <code>PIECEWISE</code> 或升级 <code>vLLM 0.34.0</code> 解决）。</li>
+  <li><b>跨洋高抖动隧道下的 M3b+M4+M5 容错与记账实战闭环</b>：<code>D3-3</code> 长跑 1 小时期间跨太平洋 WebSocket SSH 隧道发生 <code>68</code> 笔断连（<code>53 ConnectError + 15 RemoteProtocolError</code>），M3b 第 1 层退牌退避重试发起 <b><code>56</code> 次</b>（其中 <code>21</code> 次等 2s 隧道重连当场转 <code>ok</code>），M4 第 2 层新建 <code>Attempt #2</code> 从头重跑接住 <b><code>5</code> 道</b>流中断题目并<b>5/5 完赛、救回 3 道正确答案（<code>55/80 → 58/80</code>）</b>，<code>68</code> 笔断连在 <code>llm_calls</code> 中如实记为 <code>NULL</code> Token（覆盖率 <code>94.6%</code>），不污染均值分母。</li>
+</ol>
 </div>
 
 <!-- ============================================================ -->
@@ -663,7 +831,7 @@ figcaption { font-size: 13px; color: var(--muted); margin-top: 4px; }
 </ul>
 </div>
 
-<h3>5 道高频面试“为什么使用这个 xxx？”标准回答模板</h3>
+<h3>6 道高频面试“为什么使用这个 xxx / 遇到过什么坑？”标准回答模板</h3>
 
 <div class="qa-card">
 <h4>Q1：为什么检索要用“BM25 + Dense 向量 + 实体别名三路 RRF + Agent 多轮迭代搜索”，直接做一次向量 RAG 不行吗？</h4>
@@ -687,7 +855,12 @@ figcaption { font-size: 13px; color: var(--muted); margin-top: 4px; }
 
 <div class="qa-card">
 <h4>Q5：为什么批量评测脚本 <code>eval_replay.py</code> 要走 HTTP 登录 + Outbox + RabbitMQ + Celery 整条队列，而不直接写个多线程脚本调 <code>run_episode()</code>？</h4>
-<p><b>答：</b>直接调 Python 函数只能测“理想单机无竞争下的 Prompt 分数”，测不出生产系统的真实表现。走同一条 HTTP + Outbox + RabbitMQ + Celery + Redis 链路有三点不可替代的价值：① <b>与线上零偏差</b>：评测自动覆盖了 <code>understand</code> 并行争抢信号量、<code>compose</code> 数字客观核验、以及 M4 的单轮超时重做与 Attempt 自动重试（例如本次 <code>D2</code> 回放中 <code>ins_a_002</code> 遇到学校网关瞬断，就真实触发了 M4 同模型自动重试救回，使首次准确率 <code>75.0%</code> 与容错后 <code>76.2%</code> 的增益被精确量化）；② <b>顺带高压验证治理不变量</b>：80 道长题灌入队列跑了近 1 小时，全程实测 Redis 并发名额峰值严格 <code>4/4</code>、单用户并发 <code>3/3</code>、RabbitMQ <code>ready=0</code>；③ <b>天然支持幂等断点续跑</b>：靠 <code>eval:{tag}:{model}:{task_id}</code> 幂等键与 <code>?include_steps=false</code> 轻量轮询，第 15 题中断重跑零重复建题、零算力浪费。</p>
+<p><b>答：</b>直接调 Python 函数只能测“理想单机无竞争下的 Prompt 分数”，测不出生产系统的真实表现。走同一条 HTTP + Outbox + RabbitMQ + Celery + Redis 链路有三点不可替代的价值：① <b>与线上零偏差并实证容错</b>：评测自动覆盖了 <code>understand</code> 并行争抢信号量、<code>compose</code> 数字客观核验、以及 M3b+M4 多层重试——例如在 <code>D3-3</code> 跨太平洋 SSH 隧道连接 Colab <code>L4</code> 的 1 小时评测中，真实发生了 <code>68</code> 笔网络闪断，M3b 第 1 层退牌退避重试当场救活 <code>21</code> 次，M4 第 2 层 Attempt 自动重跑把 <code>5</code> 道流中断题 100% 完赛并救回 3 道正确答案（<code>55/80 → 58/80</code>）；② <b>高压验证治理不变量</b>：80 道长题灌入队列全程实测 Redis 并发名额峰值严格 <code>4/4</code>、单用户并发 <code>3/3</code>、RabbitMQ <code>ready=0</code>；③ <b>幂等断点续跑</b>：靠 <code>eval:{tag}:{model}:{task_id}</code> 幂等键与 <code>?include_steps=false</code> 轻量轮询，第 15 题中断重跑零重复建题、零算力浪费。</p>
+</div>
+
+<div class="qa-card">
+<h4>Q6：在迭代自训 4B 模型（从 <code>C3</code> 到 <code>G4_NoteRL</code>）时，你遇到过什么负面结果或 RL 奖励漏洞（Reward Hacking）？是怎么定位和处理的？</h4>
+<p><b>答：</b>通过 M5 的四批次同链路 A/B 账本（<code>AB-2 / AB-3</code>），我们抓到了两个非常有价值的真实权衡，并因此<b>没有盲目把新模型推上默认主线，而是保留 <code>C3 (76.2%)</code> 为主力</b>：① <b>无 KL 专项 GRPO 的“翻页打转”副作用</b>：<code>G4_NoteRL</code> 加上 <code>rc6c_v2</code> 协议对齐和 <code>MTP k=3</code> 后，虽然在最难的跨文档多选题上反超到 <code>33/47</code>（数值题 <code>8/8</code> 满分，与 <code>C3</code> 并集高达 <code>68/80 = 85.0%</code>，且单张低带宽 <code>300 GB/s L4</code> 跑出 <code>44.63 tok/s</code> 追平 4 张 <code>RTX 3080</code>），<code>max_turns</code> 超轮从 <code>11</code> 题砍到仅 <code>2</code> 题，但无 KL 正则继续训 10 步导致长表翻页到底时出现 <code>6</code> 道 <code>duplicate_no_progress</code>（连续 3 次传相同 <code>row_offset</code> 原地打转），总分 <code>58/80</code> 略低于守规最优的 <code>C3 (61/80, 仅 5 违规)</code>；② <b>短答案奖励诱导“省掉 <code>cite</code> 的捷径”</b>：有效交卷题的引文覆盖率从 <code>DeepSeek</code> 的 <code>98.5%</code>、<code>C3</code> 的 <code>30.7%</code> 掉到了 <code>G4_NoteRL</code> 的 <code>8.8%</code>——因为奖励函数只奖“答对 + 少步数控上下文”，模型学会了 <code>read_section</code> 读完直接心算 <code>finalize</code> 省掉 <code>cite</code> 步数。正是靠 M5 的工具账本与证据支持度审计抓出这两点，我们在产品侧用 <code>compose</code> 客观未引用声明兜底，并明确了下一轮 RL 必须加入“小系数 KL 正则 + <code>grounded cite &ge; 1</code> 奖励门禁”。</p>
 </div>
 
 <!-- ============================================================ -->
@@ -876,7 +1049,7 @@ figcaption { font-size: 13px; color: var(--muted); margin-top: 4px; }
 
 <ol>
   <li><b>你 review M5</b>：对照本报告和 <a href="02_代码导读/M5_评测回放与开发者视图.md">代码导读 M5</a> 查看提交 <code>M5-1</code>～<code>M5-7</code>，确认第九节的取舍 65～73（确认后 D35 定稿）。</li>
-  <li><b>可选补跑线上 <code>D3-2 / D3-3</code></b>：待实验室 <code>csu4m</code> 恢复校园网 FRP 在线后，远端 <code>/8T/wind_prj/models/g4_v4_s0010</code> 权重与 <code>PIECEWISE</code> 启动脚本均已就绪，可直接执行两条 <code>eval_replay.py</code> 命令把 <code>G4_NoteRL</code> 的线上同链路账本也并入对比表。</li>
+  <li><b>全部线上实验 <code>D1～D6</code> 已 100% 闭环</b>：<code>DeepSeek (rc6c)</code>、<code>C3 (rc6c)</code>、<code>G4_NoteRL (rc6c)</code>、<code>G4_NoteRL (rc6c_v2)</code> 四批 320 次全链路 E80 Run 与五组消融产物均已落盘至本地 <code>outputs/m5_eval/</code>，Colab <code>L4</code> 显卡实例已停止释放（<code>Usage rate: 0.00/hr</code>）。</li>
   <li><b>下一里程碑 M6 交付</b>：Nginx 反向代理、Locust 压测报告、<code>/metrics</code> + Prometheus + Grafana 监控告警面板、README 与演示视频收官。</li>
 </ol>
 
