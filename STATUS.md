@@ -4,7 +4,9 @@
 
 2026-12-12 steps 表调研（建议，未定案）：核对 M4 写入、接管和页面回放路径。按 12 份前端回放样本的 91 个 step 事件估算，详情与 SSE 共有的步骤字段合计约 547 KiB（未压缩 JSON）。建议先让页面按需省略详情中的步骤，M5 再按调用统计模型用量。未改代码及数据库，无新增阻塞。（注：已在 M5-1 / M5-3 / M5-5 通过 `llm_calls` 表与 `?include_steps=false` 完整兑现，D1 实测 26 步长题详情载荷从 `131,336 B` 降至 `8,865 B`，削减 `93.25%`。）
 
-## 所在阶段：M1.5、M2、M2 补完（A）、M2.5 回答形态、端到端测试和 CI、M1.6 投递与对账改造、M3a 登录和隔离、M3b 多用户资源治理、M4 可靠性、M5 评测回放 + 开发者视图全部完成；作者已 review 完 M1.5（2026-10-13）、M2 / M2.5 和 M1.6（2026-10-21）、M3a（2026-12-10，D32 定稿）、M3b（2026-12-11，D33 定稿）、M4（2026-12-12，D34 定稿）、M5（2026-12-13，D35 定稿）；下一步进入 M6 交付（暂缓 M4.5）
+## 所在阶段：M1.5、M2、M2 补完（A）、M2.5 回答形态、端到端测试和 CI、M1.6 投递与对账改造、M3a 登录和隔离、M3b 多用户资源治理、M4 可靠性、M5 评测回放 + 开发者视图、M6 交付全部完成；作者已 review 完 M1.5（2026-10-13）、M2 / M2.5 和 M1.6（2026-10-21）、M3a（2026-12-10，D32 定稿）、M3b（2026-12-11，D33 定稿）、M4（2026-12-12，D34 定稿）、M5（2026-12-13，D35 定稿）；下一步请作者 review M6 并确认取舍 74～81（M4.5 按需待定）
+
+2026-12-13 M6 交付完成（`c8eba56` … `M6-5`）：后端单测 **120** 项、隔离 PG / Redis 集成测试 **148** 项、前端单测 **37** 项、Playwright 端到端 **46** 项（全仓共 **351** 项自动化测试）全部通过，依赖检查、ruff、oxlint、类型检查、前端生产构建、双 Docker 镜像构建与 `promtool` 告警及 40 条 Grafana PromQL 校验全部通过；10 个常驻容器一键启动验收 `G1`（含 `api` 重建换 IP `2.05s` 自动恢复与真浏览器 CDP 抓包实证原生 `Last-Event-ID` 续传，关闭未决问题 #7）、Locust 多租户并发压测 `L1a / L1b / L2` 与五层容错告警演练 `L3a (1～7) / L3b`、门面 `README.md` 与核心演示动图 `docs/assets/margin-demo.gif` 全部完成，压测临时账号与数据已清理并恢复默认服务栈。
 
 2026-12-13 M5 完成并经作者 review 定稿（`3cf56d9` … `M5-8`）：后端单测 **116** 项、隔离 PG / Redis 集成测试 **138** 项、前端单测 **37** 项、Playwright 端到端 **45** 项（全仓共 **336** 项自动化测试）全部通过，依赖检查、ruff、oxlint、类型检查和前端生产构建全部通过；真容器在线评测 `D1`～`D6`（含 `DeepSeek`、实验室 `4×RTX 3080` `C3`、Colab `NVIDIA L4` `G4_NoteRL + MTP k=3` 在 `rc6c / rc6c_v2` 下的全部 4 批 320 次 E80 在线回放）与 `M5-8` 收尾改进（`CallLedger` `Write Note` 角标 + 进 `200` 流后 `RemoteProtocolError / ReadError` 单轮原地重做）全部完成，并已恢复默认服务配置。
 
@@ -674,7 +676,33 @@ RabbitMQ 和 dispatcher 的分工。
 
 自动化：后端单元 **116**、集成 **138**（M5 前 102、133），ruff 与 `pip check` 无报错；前端 vitest **37**、Playwright e2e **45**（M5 前 30、41），oxlint 与构建无报错（全仓共 **336** 项自动化测试，M5 新增 **30** 项）。每个阶段提交前均经 `gpt-6.3-astra (high)` 只读审查并按可读性优先择优采纳（详见阶段报告第八节）。
 
-## 下一步：推进 M6 交付
+## M6 记录（2026-12-13 完成，提交 c8eba56 … M6-5，取舍见 D36、下方“执行中的取舍”74～81）
+
+阶段报告（为什么做、同源网关与双端监控链路动图、G1 & L1～L3 全套实测数据与大盘告警截图、分阶段 `gpt-6.3-astra` 审查汇报、Agent 面试必考失败兜底与上线压测 6 道高频题 STAR 标准答案、待确认的取舍 74～81）：[review/M6_阶段报告.html](review/M6_阶段报告.html)，本地浏览器打开。
+逐个提交的说明、总览、测试地图、每个实验的完整记录在 [review/02_代码导读/M6_部署压测与监控交付.md](review/02_代码导读/M6_部署压测与监控交付.md)。
+
+做了什么（按提交顺序）：
+
+1. M6-1（`c8eba56`）新增 `web/Dockerfile.dockerignore`（白名单隔离 `web/design/` 与宿主机 `node_modules`）、`web/Dockerfile`（`node:24-slim` 构建 → `nginx:1.27-alpine` 运行）与 `deploy/nginx/default.conf`（`resolver 127.0.0.11 valid=10s` 动态 DNS、SSE 零缓冲 + `65s` 读超时、`X-Forwarded-For $remote_addr` 防伪造覆盖、`/metrics` 与 `/api/metrics` `404` 屏蔽、`/assets/` 仅成功响应强缓存）；`compose.yaml` 新增 `web`（`127.0.0.1:8080:80`）与 `ProxyHeadersMiddleware` 配置，`settings.py` 默认允许 `8080` 与 `5173` 双 Origin；新增并行 `deploy` CI 作业与 `Last-Event-ID` 原生续传 Playwright E2E。
+2. M6-2（`3c2d1e4`）迁移 `0012`（4 张表 5m 滑窗时间索引），`db.py` 显式容量常量 `5+10=15` 与 `5s connect_timeout`，`Understanding` 用 `PrivateAttr` 记录降级标记；新增 `src/margin/metrics.py` 并接入 `api:8000/metrics`（纯 ASGI 流生命周期中间件 + `4s` 缓存 / `2s` 语句超时快照 + 池满快速跳过且进程内池水位独立导出 + Redis `TIME + ZCOUNT (now_ms +inf` + 合并自动重试链的四类终端交付结果与 L1～L5 防线）及 `dispatcher:9101/metrics`；新增 16 条跨 Job `on()` Prometheus 告警规则 + 6 组 `promtool` 行为单测 + Grafana 四行十六面板自动 Provisioning 大盘（全部 40 条面板 PromQL 纳入 CI `promtool` 校验）。
+3. M6-3（`11e658d`）新增无侵入压测覆盖栈 `compose.loadtest.yaml`（零改动 `.env`）、五步真实工具协议状态机假网关 `scripts/mock_llm_gateway.py`（支持 `/__admin/faults` 确定性注入 `429 / 502 / 残流 EOF / 断连 / 慢流`）、Locust 三角色压测套件 `scripts/loadtest/` 与 PG 四分类硬性账本不变量核验器（含 `starts_with(username, 'lt_')` 安全清理）。
+4. M6-4（`7414d7b`）修复编排器 `_login_client` 在 `api` 换 IP 后的 Nginx DNS 重解析窗口 `502` 重试与 `httpx 0.28+` `closing()` 关闭方式；完成真容器全套验收 `G1`、`L1a`、`L1b`、`L2`、`L3a (1～7)`、`L3b`，清理全部临时账号与压测数据并恢复默认真模型栈。
+5. M6-5：在默认真模型栈实录门面演示动图 `docs/assets/margin-demo.gif`（`3.3MB`）与监控大盘插图 `docs/assets/grafana-m6-overview.png`，重写门面 `README.md`，补齐导读总览与 `review/M6_阶段报告.html`，同步 `PLAN / STATUS / DECISIONS (D36)`。
+
+实验结果（WSL2 Docker 10 常驻服务 + 真浏览器 + 学校网关 `DeepSeek` 及 `compose.loadtest.yaml` 真实五步工具协议网关，2026-12-13）：
+
+| # | 实验 | 结果 |
+|---|---|---|
+| G1 | 默认栈网关契约、`api` 换 IP 热恢复 & 双路径 SSE 续传 | 静态缓存头、SPA 回退、`/api/metrics` `404`、Prometheus 双目标 `up` 与 Grafana `200` 全部通过；保持 `web` 不重启重建 `api`（IP `172.18.0.4 → 172.18.0.12`）在 **`2,045.5 ms`** 内自动恢复 `200`；真模型 `run 539` CDP 抓包实证杀 Nginx worker 后浏览器原生发 **`Last-Event-ID: 7`** 续上 `seq=8`（**关闭未决问题 #7**），停 `api` `4.2s` 返 `502` 后前端自动以 `?after=8` 续完 `seq=9..12` |
+| L1a | 16 并发用户经 Nginx 45s 稳态多租户背压压测 | 完成 **`195 / 195 (100.0%) valid`**（`601` 次真实 HTTP 请求，`0` 失败，`0` 账本违例）；全程 `RabbitMQ ready` 峰值 **`0.0`**、误补发 **`0`**；`submit` P50/P95 **`57 / 64 ms`**，`sse_first_event` P50/P95 **`7 / 20 ms`**，首字输出 P50/P95 **`100 / 640 ms`**，五步完题 P50/P95 **`760 / 1,500 ms`** |
+| L1b | 大户连交 15 题 vs 新用户 1 题公平调度 | 大户在途峰值严格为 **`3`**（`<= 3` 封顶）；新用户按 `(pending_rn=1, NULLS FIRST)` 在第 `8` 顺位发出，**成功插队越过大户后 `8` 道排队题**，`16/16 valid` |
+| L2 | `10/h` 配额行锁 20 会话栅栏并发 + 满额幂等校验 | 严格返回 **`10 × 202` + `10 × 429`**（全部带正整数 `Retry-After`，`0` 死锁 / `5xx`）；满额后同键同体重放仍返 **`202`**，同键篡改题干返 **`409`** |
+| L3a (1～7) | 七项确定性单故障与 Prometheus 告警生命周期演练 | ① L1 `429` 退牌重试 2 次转 `ok`；② L2 流缺 `[DONE]` 单轮重做 1 次转 `ok`（步号 `0..4` 不重）；③ 主模型 `DeepSeek` 全 `502` × 3 题免费切 `GLM` **`3/3 valid`**（仅扣 3 次配额，**`MarginAttemptFailureRateHigh` firing 而 `MarginFinalDeliveryFailureRateHigh` 保持 inactive**）；④ `compose 502` 落入 `degraded` 保住短结论与引文；⑤ 强杀持牌子进程后 **`99.55s`** 以 `epoch=2` 零重复接管完题（`MarginWorkerTakeoverOccurred` firing）、死牌 **`216.91s`** 跨过 `210s` TTL 自动回收；⑥ 清空 MQ 后 **`65.69s`** `resend_lost` 补发完题（`MarginOutboxRedelivery` firing）；⑦ 停启 `dispatcher` 期间 `api/metrics` 仍 `200`，告警完整走完 `pending → firing → resolved` |
+| L3b | 12 并发三角色 + L1/L2/L5 比例故障混沌混压 40s | 共 `129` 题（`571` 次真实 HTTP 请求，`0` 失败）：主动取消 `11` 题（`cancel` P50 **`60 ms`**），其余 **`118 / 118 (100.0%) valid`**！自动触发 L1 `63` 次 + L2 `30` 次 + `1` 次 L2→L3 跨层升级切 `GLM` 救回，`0` 账本违例 |
+
+自动化：后端单元 **120**、集成 **148**（M6 前 116、138），ruff 与 `pip check` 无报错；前端 vitest **37**、Playwright e2e **46**（M6 前 37、45），oxlint 与构建无报错（全仓共 **351** 项自动化测试，M6 新增 **15** 项）。开工前计划（`xhigh`）与 `M6-1`～`M6-5`（`high`）均经 `gpt-6.3-astra` 只读审查并按可读性优先择优采纳。
+
+## 下一步：作者 review M6（全里程碑 M0～M6 主线已收官）
 
 1. ~~作者确认取舍 15～27，D29 定稿~~（2026-10-21 完成）。
 2. ~~**M1.6 收尾修复**~~（2026-10-22 完成，M1.6-9，见导读最后一节）。
@@ -683,7 +711,7 @@ RabbitMQ 和 dispatcher 的分工。
 5. ~~M3b 多用户资源治理~~（2026-12-11 完成并 review 定稿，D33）。
 6. ~~M4 可靠性~~（2026-12-11 完成 `M4-1`～`M4-8` 与实验 `C1`～`C5`，2026-12-12 完成 `M4-9`～`M4-12` 并 review 定稿，D34）。
 7. ~~M5 评测回放 + 开发者视图~~（2026-12-13 完成 `M5-1`～`M5-8` 与全部在线实验 `D1`～`D6` 四批 320 次 E80 回放，作者 review 确认取舍 65～73，D35 定稿）。
-8. **推进 M6 交付**：Nginx 反向代理、Locust 压测报告、`/metrics` + Prometheus + Grafana 监控告警、README 与演示视频（`M4.5` 检索服务与证据缓存待压测出瓶颈再定）。
+8. ~~M6 交付~~（2026-12-13 完成 `M6-1`～`M6-5` 与实验 `G1`、`L1a/b`、`L2`、`L3a/b`）；**请作者 review M6 并确认下方取舍 74～81（D36）**。`M4.5`（检索独立服务化与证据缓存）保留为后续可选扩展。
 
 **2026-12-10 M3b 开工前代码审查与前置修复**：后端单测、真实 PostgreSQL / Redis 集成测试、前端单测和 Playwright 端到端测试全部通过。审查发现的两处 P1 已在开工 M3b 前修完：① 切换账号时丢弃旧会话迟到的历史列表响应与旧 401（M3a-10）；② RabbitMQ 队列状态探测补上底层 socket 超时与 `collect()` 断连清理，并把 PG 租约过期回收提到队列探测之前（M1.6-10）。接下来在 M3b 实现中按审查结论守住模型调用总时限与流式重试边界、每小时配额的用户行锁串行与幂等回放优先、以及跨轮公平投递顺序。
 
@@ -886,6 +914,25 @@ M1.5 / M2 执行时遇到、计划里没写清的取舍。每条写“问题 →
 73. **新增无侵入 `MARGIN_HARNESS_VERSION=rc6c|rc6c_v2` 协议开关（默认 `rc6c` 一字不动，`checkpoint` 持久化协议版本）**（M5-6a，`harness/prompt.py` + `harness/loop.py`）：
     在严守 `AGENTS.md` 原版 `system_rc6c.txt` 冻结约束下支持 `rc6c_v2`（附压缩后一行只读已读状态）A/B 对照，且升级前无该键的历史旧断点固定回退 `"rc6c"` 防接管漂移。不同意的话：不做环境变量开关，仅在离线实验脚本里切换。
 
+74～81 是 M6 执行时的取舍（2026-12-13，汇总在 D36，待作者确认）：
+
+74. **Web 镜像采用 `web/Dockerfile.dockerignore` 白名单 + `node:24-slim` 编译阶段，不改根 `.dockerignore`**（M6-1，`web/Dockerfile`）：
+    利用 BuildKit 同名优先机制为前端单独提供白名单构建上下文，既让后端根 `.dockerignore` 继续排除整个 `web/`，又把宿主机 `node_modules` 与未纳入部署的 `web/design/` 彻底挡在镜像之外；构建阶段改用 glibc 的 `node:24-slim` 解决 Alpine musl 下 Vite 8 `lightningcss` 原生模块缺失问题，最终运行镜像仍保持极轻量的 `nginx:1.27-alpine`。不同意的话：合并成一个根 `.dockerignore` 并在构建时用参数清理。
+75. **Nginx 用 Docker DNS `resolver 127.0.0.11 valid=10s` + `$api_upstream` 动态转发，并用 `$remote_addr` 直接覆盖 `X-Forwarded-For`**（M6-1，`deploy/nginx/default.conf`）：
+    避免单独热重建 `api` 容器换 IP 后 Nginx 因永久缓存旧 IP 报 `502`（`G1` 实测 `2.05s` 自动恢复），配 `rewrite ^/api/(.*)$ /$1 break;` 剥前缀；单层反代下用 `$remote_addr` 直接覆写 `X-Forwarded-For` 防客户端伪造限流 IP；`/assets/` 强缓存不加 `always` 防缓存 `404`，`/metrics` 与 `/api/metrics` 直接返回 `404`。不同意的话：每次重建 `api` 时强制连带重启 `web`。
+76. **集群快照指标采用 API 进程内单互斥锁 + `4s` 缓存 + `2s statement_timeout` + 池满快速跳过（独立输出进程内池水位），不另起 Exporter 容器**（M6-2，`metrics.py` + `db.py`）：
+    Prometheus 每 `5s` 抓取时不会并发刷爆业务连接池；连接池借满或数据库失联（`connect_timeout=5`）时快速置 `margin_pg_up=0` 且不输出伪造的 `0` 业务指标，同时锁外独立输出进程内 `margin_db_pool_checked_out / capacity` 支撑池饱和告警；Redis 信号量按 `TIME + ZCOUNT (now_ms +inf` 只读剔除未清理的过期死令牌。不同意的话：单独新增一个监控 Exporter 容器。
+77. **`Understanding` 内部降级状态用 Pydantic `PrivateAttr` 存储，写入 `run_understood` 事件而不参与模型 JSON 校验**（M6-2，`understand.py` + `lease.py`）：
+    防止上游大模型在 JSON 回复里多嘴输出非法类型的 `"degraded"` 字段反而把原本正常的标题解析弄失败，`fallback()` 回退时显式标记 `degraded=True`。不同意的话：改为普通布尔字段并在解析前手删同名键。
+78. **告警拆分为“单次 Attempt 失败率（warning）”与“合并自动重试后的终端交付失败率（critical）”，派单停摆仅看 `eligible_due_rows`**（M6-2，`deploy/prometheus/alerts.yml`）：
+    主模型 `502` 被 L3 备用模型成功救回时只亮 `warning` 提醒白天排查、不虚报 `critical` 用户故障；大户连交 15 题触发单人 3 槽封顶排队时 `eligible_due_rows=0` 不误报派单停摆；跨 Job 规则显式加 `on()`，连同全部 40 条 Grafana PromQL 一并纳入 CI `promtool` 自动校验，不引入外部 Alertmanager Webhook。不同意的话：接入外部 Alertmanager 飞书/钉钉通知。
+79. **压测用独立 `compose.loadtest.yaml` + 五步真实工具协议状态机假网关驱动，零改动 `.env`、零生产代码测试后门**（M6-3，`compose.loadtest.yaml` + `scripts/mock_llm_gateway.py`）：
+    假网关按真实 `messages` 逐步推进 `search_docs -> read_section -> cite -> write_note -> finalize -> compose` 并支持确定性故障注入，压穿检索、引文逐字核验、笔记压缩、Redis 抢牌与 PG 落库全套生产代码，下线即自动恢复真模型栈。不同意的话：在 Worker 内加模拟睡眠开关。
+80. **压测核验器严格按四分类（`valid / degraded / invalid / cancelled`）对账，并保留 `lt_` 压测用户名空间配合 `starts_with` 清理**（M6-3/M6-4，`verify_run_batch.py` + `run_suite.py`）：
+    将 `violation` 非空或缺引文的伪 `completed` 严格归入 `invalid`，将 `compose` 报错归入 `degraded`；压测与开发库共用时约定 `lt_` 为压测保留前缀，用 `starts_with(username, 'lt_')` 消除 SQL `LIKE 'lt_%'` 中 `_` 通配符误伤非 `lt_` 账号（如 `alt_admin`）的风险，并在 README 明确标注清理边界。不同意的话：压测单独挂载第二套临时 PostgreSQL 数据卷。
+81. **门面仅入库两张轻量媒体（`3.3MB` 裁剪等待段无抖动 GIF + `458KB` Grafana 大盘 PNG），其余分项实验原图放 `.cache/m6-experiments/`**（M6-5，`docs/assets/`）：
+    兼顾 GitHub 首页 `README.md` 开箱即见的动态演示冲击力与 Git 仓库体积卫生（`docs/` 已在 `.dockerignore` 排除，不进生产镜像）。不同意的话：将分项实验原图也一并提交进 `docs/assets/`。
+
 ## 未决问题
 
 1. ~~DeepSeek 是否拒绝历史里的 `reasoning_content`~~：学校网关上不拒绝（2026-10-04 实测）。
@@ -896,8 +943,8 @@ M1.5 / M2 执行时遇到、计划里没写清的取舍。每条写“问题 →
 5. 检索拆成独立服务：现在每个 worker 子进程各加载一份语料 + BM25（约 1.2GB / 进程），
    内存随并发线性增长。作者倾向于后续拆成独立检索服务，具体放在哪个里程碑待定。
 6. ~~M1 的卡死检测有盲区：主线程卡住但续租线程还活着时，租约会一直被续上，只能等 25 分钟硬时限~~：已在 M4-3 解决（`LeaseKeeper` 5 秒监督阶段预算，超预算停止续租，冻满 60 秒执行 `os._exit(1)` 交由 Celery 补新进程并在租约过期后从断点接管，实验 C3 真容器实测闭环）。
-7. 浏览器自带的 Last-Event-ID 自动重连在开发环境（经 Vite 代理）一次也没触发过，续传都走前端的 `?after=` 重建；
-   这条路径只有后端测试覆盖。M6 上 Nginx 后在浏览器里再验证一次。
+7. ~~浏览器自带的 Last-Event-ID 自动重连在开发环境（经 Vite 代理）一次也没触发过，续传都走前端的 `?after=` 重建；
+   这条路径只有后端测试覆盖。M6 上 Nginx 后在浏览器里再验证一次~~：已在 M6-1（Playwright 真浏览器 E2E）与 M6-4 实验 `G1`（Nginx 同源网关 + 真模型 `run 539` CDP 协议抓包：杀掉 Nginx worker 断流后 Chromium 原生携带 `Last-Event-ID: 7` 重连 `?after=0`，服务端首条精确补发 `seq = 8`）双重实证闭环。
 8. ~~是否把前后端联动的场景做成仓库里的端到端测试~~：已做（D26）。
 
 ## 本地环境备忘

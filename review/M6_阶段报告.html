@@ -1,0 +1,892 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>M6 阶段报告：上线网关部署、五层失败兜底可观测性与 Locust 并发压测</title>
+<style>
+:root {
+  --bg: #fbfaf7; --fg: #1f2328; --muted: #656d76; --card: #ffffff; --border: #d8dee4;
+  --code-bg: #f3f2ee; --hl: #fff1b8;
+  --disp: #2563eb; --disp-bg: #e8effd;
+  --worker: #15803d; --worker-bg: #e6f4ea;
+  --mq: #c2410c; --mq-bg: #fdeee5;
+  --pg: #7c3aed; --pg-bg: #f1eafd;
+  --web: #0e7490; --web-bg: #e0f4f8;
+  --warn: #b91c1c; --warn-bg: #fdecec;
+  --old: #8a8f98; --old-bg: #f0f1f3;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #16181c; --fg: #e6e6e6; --muted: #9aa3ad; --card: #1e2126; --border: #343a42;
+    --code-bg: #23272e; --hl: #4a4020;
+    --disp: #7aa7ff; --disp-bg: #1d2a44; --worker: #5fd08a; --worker-bg: #183224;
+    --mq: #ff9a63; --mq-bg: #3a2418; --pg: #b79cff; --pg-bg: #2a2140;
+    --web: #5cc8dc; --web-bg: #173238; --warn: #ff7b7b; --warn-bg: #3d1e1e;
+    --old: #9aa3ad; --old-bg: #262a30;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #16181c; --fg: #e6e6e6; --muted: #9aa3ad; --card: #1e2126; --border: #343a42;
+  --code-bg: #23272e; --hl: #4a4020;
+  --disp: #7aa7ff; --disp-bg: #1d2a44; --worker: #5fd08a; --worker-bg: #183224;
+  --mq: #ff9a63; --mq-bg: #3a2418; --pg: #b79cff; --pg-bg: #2a2140;
+  --web: #5cc8dc; --web-bg: #173238; --warn: #ff7b7b; --warn-bg: #3d1e1e;
+  --old: #9aa3ad; --old-bg: #262a30;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg);
+  font: 15px/1.75 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+main { max-width: 1080px; margin: 0 auto; padding: 32px 16px 80px; }
+h1 { font-size: 26px; margin: 0 0 4px; }
+h2 { font-size: 21px; margin: 52px 0 12px; padding-top: 14px; border-top: 1px solid var(--border); }
+h3 { font-size: 17px; margin: 28px 0 8px; }
+h4 { font-size: 15px; margin: 14px 0 6px; }
+p { margin: 8px 0; }
+.sub { color: var(--muted); margin: 0 0 16px; }
+a { color: var(--disp); }
+code { font-family: "Cascadia Code", Consolas, monospace; font-size: 13px;
+  background: var(--code-bg); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+pre { background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px;
+  padding: 12px 14px; overflow-x: auto; font: 13px/1.6 "Cascadia Code", Consolas, monospace; margin: 8px 0; }
+pre .c { color: var(--muted); }
+table { border-collapse: collapse; width: 100%; margin: 10px 0; font-size: 13.8px; }
+th, td { border: 1px solid var(--border); padding: 6px 9px; text-align: left; vertical-align: top; }
+th { background: var(--code-bg); font-weight: 600; }
+.wrap { overflow-x: auto; }
+.card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px 18px; margin: 14px 0; }
+.lead { border-left: 4px solid var(--disp); font-size: 15.5px; }
+.note { background: var(--warn-bg); border-left: 4px solid var(--warn); padding: 10px 14px; border-radius: 6px; margin: 12px 0; }
+.good { background: var(--worker-bg); border-left: 4px solid var(--worker); padding: 10px 14px; border-radius: 6px; margin: 12px 0; }
+.info { background: var(--disp-bg); border-left: 4px solid var(--disp); padding: 10px 14px; border-radius: 6px; margin: 12px 0; }
+.tag { display: inline-block; font-size: 12px; padding: 0 7px; border-radius: 10px; font-weight: 600; white-space: nowrap; line-height: 20px; }
+.t-disp { color: var(--disp); background: var(--disp-bg); }
+.t-worker { color: var(--worker); background: var(--worker-bg); }
+.t-mq { color: var(--mq); background: var(--mq-bg); }
+.t-pg { color: var(--pg); background: var(--pg-bg); }
+.t-web { color: var(--web); background: var(--web-bg); }
+.t-pass { color: var(--worker); background: var(--worker-bg); }
+.t-fix { color: var(--warn); background: var(--warn-bg); }
+.toc { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 3px 18px; font-size: 14px; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; margin: 14px 0; }
+.stat { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; }
+.stat b { display: block; font-size: 23px; line-height: 1.3; }
+.stat span { color: var(--muted); font-size: 13px; }
+.cols { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+@media (max-width: 760px) { .cols { grid-template-columns: 1fr; } }
+.cols .card { margin: 0; }
+.commit { display: grid; grid-template-columns: 92px 1fr; gap: 5px 14px; }
+.commit .id { font-family: "Cascadia Code", Consolas, monospace; font-size: 13px; color: var(--muted); }
+details { border: 1px solid var(--border); border-radius: 10px; background: var(--card); margin: 10px 0; }
+details > summary { cursor: pointer; padding: 10px 16px; font-weight: 600; list-style: none; }
+details > summary::-webkit-details-marker { display: none; }
+details > summary::before { content: "▸"; display: inline-block; width: 16px; color: var(--muted); transition: transform .15s; }
+details[open] > summary::before { transform: rotate(90deg); }
+details .body { padding: 0 18px 14px; }
+figure { margin: 10px 0; }
+figure img { max-width: 100%; border: 1px solid var(--border); border-radius: 8px; display: block; }
+figcaption { font-size: 13px; color: var(--muted); margin-top: 4px; }
+.kv { display: grid; grid-template-columns: 104px 1fr; gap: 4px 12px; font-size: 14px; margin: 8px 0 0 26px; }
+.kv dt { color: var(--muted); font-weight: 600; }
+.kv dd { margin: 0; }
+.check { display: flex; gap: 10px; align-items: flex-start; }
+.check input { margin-top: 6px; flex: none; width: 16px; height: 16px; }
+.check label { flex: 1; font-size: 15px; }
+.tcard { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 12px 16px; margin: 12px 0; }
+.tcard .kv dt:last-of-type, .tcard .kv dd:last-of-type { color: var(--worker); }
+@media (max-width: 640px) { .kv { grid-template-columns: 1fr; margin-left: 0; } .kv dd { margin-bottom: 6px; } }
+.small { font-size: 13px; color: var(--muted); }
+.theme { position: fixed; top: 12px; right: 12px; font-size: 13px; border: 1px solid var(--border);
+  background: var(--card); color: var(--fg); border-radius: 8px; padding: 4px 10px; cursor: pointer; z-index: 20; }
+.svg-box { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 12px; margin: 12px 0; overflow-x: auto; }
+.qa-card { background: var(--card); border: 1px solid var(--border); border-left: 4px solid var(--pg); border-radius: 10px; padding: 14px 18px; margin: 12px 0; }
+.qa-card h4 { margin: 0 0 6px; font-size: 15.5px; color: var(--fg); }
+
+/* 交互式链路动图舞台 */
+.anim-box { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin: 16px 0 24px; box-shadow: 0 2px 10px rgba(0,0,0,.03); }
+.anim-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.anim-tab { border: 1px solid var(--border); background: var(--code-bg); color: var(--fg); border-radius: 8px;
+  padding: 6px 12px; font-size: 13.5px; font-weight: 600; cursor: pointer; transition: all .15s; }
+.anim-tab:hover { border-color: var(--disp); }
+.anim-tab.active { background: var(--disp-bg); color: var(--disp); border-color: var(--disp); }
+.anim-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 8px 10px; background: var(--code-bg); border-radius: 8px; margin-bottom: 12px; }
+.anim-btns { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.anim-btn { border: 1px solid var(--border); background: var(--card); color: var(--fg); border-radius: 6px;
+  padding: 4px 10px; font-size: 13px; cursor: pointer; font-weight: 600; }
+.anim-btn:hover { border-color: var(--disp); color: var(--disp); }
+.anim-btn.primary { background: var(--disp); color: #fff; border-color: var(--disp); }
+.anim-dots { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.anim-dot { width: 26px; height: 26px; border-radius: 50%; border: 1px solid var(--border); background: var(--card);
+  color: var(--muted); font-size: 12px; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+.anim-dot.active { background: var(--disp); color: #fff; border-color: var(--disp); transform: scale(1.08); }
+.anim-dot.done { border-color: var(--disp); color: var(--disp); }
+.anim-stage-wrap { width: 100%; overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); }
+.anim-svg { display: block; width: 100%; min-width: 820px; height: auto; user-select: none; }
+.anim-svg .node-rect { fill: var(--card); stroke: var(--border); stroke-width: 1.5; transition: stroke .2s, stroke-width .2s; }
+.anim-svg .node-active { stroke-width: 2.6; }
+.anim-svg .node-ok { stroke: var(--worker) !important; stroke-width: 2.5; }
+.anim-svg .node-pg { stroke: var(--pg) !important; stroke-width: 2.5; }
+.anim-svg .node-mq { stroke: var(--mq) !important; stroke-width: 2.5; }
+.anim-svg .node-disp { stroke: var(--disp) !important; stroke-width: 2.5; }
+.anim-svg .node-web { stroke: var(--web) !important; stroke-width: 2.5; }
+.anim-svg .node-warn { stroke: var(--warn) !important; stroke-width: 2.5; }
+.anim-svg .ntitle { font-size: 13px; font-weight: 700; fill: var(--fg); }
+.anim-svg .nsub { font-size: 11.4px; fill: var(--muted); font-family: "Cascadia Code", Consolas, monospace; }
+.anim-svg .nsub.hi { fill: var(--disp); font-weight: 700; }
+.anim-svg .nsub.good { fill: var(--worker); font-weight: 700; }
+.anim-svg .nsub.warn { fill: var(--warn); font-weight: 700; }
+.beam-track { stroke-width: 2.4; stroke-dasharray: 6 5; animation: dashmove 0.9s linear infinite; }
+@keyframes dashmove { to { stroke-dashoffset: -22; } }
+.anim-caption { margin-top: 10px; padding: 10px 14px; border-radius: 8px; background: var(--disp-bg); border-left: 4px solid var(--disp); }
+.anim-caption .step-badge { display: inline-block; font-size: 12px; font-weight: 700; color: var(--disp); margin-right: 8px; }
+</style>
+</head>
+<body>
+<button id="theme" class="theme" type="button">深浅色</button>
+<main>
+
+<h1>M6 阶段报告：上线网关部署、五层失败兜底可观测性与 Locust 并发压测</h1>
+<p class="sub">2026-12-13 · Margin 项目里程碑 M6 收官复盘（对应决策 <a href="../docs/DECISIONS.md">D36</a> · 代码导读 <a href="02_代码导读/M6_部署压测与监控交付.md">M6_部署压测与监控交付.md</a>）</p>
+
+<div class="card lead">
+  <b>一句话总结 M6 做了什么：</b>把前后端、数据库、队列与监控告警收束进 <b><code>docker compose up -d --build --wait</code> 一条命令（1 个迁移容器 0 退出 + 10 个常驻服务全部 healthy）</b>，由 <b>Nginx 同源网关（<code>:8080</code>）</b> 统一承接静态资源与零缓冲 SSE 事件流；通过 <b><code>api:8000/metrics</code> + <code>dispatcher:9101/metrics</code> + 16 条经 <code>promtool</code> 单测的告警规则 + Grafana 四行十六面板全景大盘</b> 将系统内建的 <b>L1～L5 五层正交容错防线</b> 完整暴露；再用 <b>零改动 <code>.env</code> 的真实五步工具协议假网关 + Locust 三类虚拟用户</b> 压穿全链路——实证 16 并发稳态 <code>195/195 (100%)</code> 与 12 并发三角色混沌混压 <code>118/118 (100%)</code> 有效交付、<code>0</code> 账本不变量违例，并正式关闭 <code>STATUS.md</code> 未决问题 #7。
+</div>
+
+<div class="stats">
+  <div class="stat"><b>351 / 351</b><span>全栈自动化测试通过<br>（单元120 + 集成148 + 前端37 + E2E 46）</span></div>
+  <div class="stat"><b>10 + 1</b><span>一键 Compose 服务栈<br>（10 常驻 healthy + migrate 0 退出）</span></div>
+  <div class="stat"><b>16 条 / 40 式</b><span>Prometheus 告警 + Grafana 查询<br>（全部纳入 CI promtool 门禁）</span></div>
+  <div class="stat"><b>195 / 195</b><span>L1a 16 并发稳态有效交付<br>（MQ ready 峰值 0 · 误补发 0）</span></div>
+  <div class="stat"><b>118 / 118</b><span>L3b 混沌混压非取消题有效交付<br>（L1 63 + L2 30 + L3 1 次接力）</span></div>
+  <div class="stat"><b>10 × 202 / 429</b><span>L2 20 会话栅栏抢 10 配额<br>（0 死锁 · 满额幂等 202 / 冲突 409）</span></div>
+</div>
+
+<div class="card">
+  <b>目录</b>
+  <div class="toc" style="margin-top:6px">
+    <a href="#why">一、为什么做 M6 &amp; 提交清单</a>
+    <a href="#anim-sec">二、交互式链路动图（三大生产场景）</a>
+    <a href="#defense">三、五层正交容错与两级告警分级设计</a>
+    <a href="#exp">四、G1 + L1～L3 全套实测数据与大盘截图</a>
+    <a href="#demo">五、真模型端到端核心演示实录</a>
+    <a href="#astra">六、分阶段 gpt-6.3-astra 审查与取舍汇报</a>
+    <a href="#interview">七、Agent 后端面试必考 STAR 标准问答专栏</a>
+    <a href="#trades">八、实现时的取舍勾选清单（74～81）</a>
+  </div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="why">一、为什么做 M6 &amp; 分阶段提交清单</h2>
+
+<p>做完 M1～M5 后，Margin 已经具备了完整的多租户治理、断点续跑与模型调用账本；但在校招后端 / Agent 架构面试中，面试官最后一定会追问两道工程落地题：</p>
+<ol>
+  <li><b>“你的 Agent 线上遇到上游 429/502、流式吐一半断掉、或者 Worker 进程直接 OOM 被杀时怎么兜底？怎么做到用户无感自愈，同时工程师又能精准收到分级告警而不是半夜被误报吵醒？”</b></li>
+  <li><b>“前后端怎么容器化上线？Nginx 反代 SSE 长连接和容器热更新有哪些坑？并发压上来以后队列背压、公平调度和配额锁有没有真压测过？”</b></li>
+</ol>
+
+<div class="card">
+  <div class="commit">
+    <span class="id">c8eba56</span><span><b>M6-1</b>：Web 两阶段生产镜像（<code>web/Dockerfile.dockerignore</code> 白名单隔离设计稿）、Nginx 同源网关（<code>127.0.0.11 valid=10s</code> 动态 DNS、SSE 零缓冲、<code>X-Forwarded-For</code> 覆盖防伪造、<code>/metrics</code> 404 屏蔽）、CI 并行 <code>deploy</code> 门禁与 <code>Last-Event-ID</code> 原生续传 E2E。</span>
+    <span class="id">3c2d1e4</span><span><b>M6-2</b>：迁移 <code>0012</code>（4 张表 5m 滑窗时间索引）、双端点 <code>/metrics</code>（纯 ASGI 流生命周期中间件 + 4s 缓存/2s 超时集群快照 + Redis <code>ZCOUNT (now_ms +inf</code> + 四类交付与 L1～L5 指标）、16 条跨 Job <code>on()</code> 告警规则 + 6 组 <code>promtool</code> 单测、Grafana 四行十六面板自动加载大盘。</span>
+    <span class="id">11e658d</span><span><b>M6-3</b>：无侵入 <code>compose.loadtest.yaml</code>（零改动 <code>.env</code>）、真实五步工具协议状态机假网关 <code>mock_llm_gateway.py</code>、Locust 三角色压测套件与 PG 四分类硬性账本核验器。</span>
+    <span class="id">7414d7b</span><span><b>M6-4</b>：修复编排器对网关 DNS 切换窗口 <code>502</code> 的平滑重试与 <code>httpx 0.28+</code> <code>closing()</code> 关闭；跑通 <code>G1</code> + <code>L1a/b</code> + <code>L2</code> + <code>L3a(1～7)/b</code> 全套实测，清理全部临时账号并恢复默认栈。</span>
+    <span class="id">M6-5</span><span><b>M6-5</b>：实录门面演示动图 <code>docs/assets/margin-demo.gif</code>、重写门面 <code>README.md</code>、补齐导读总览与本阶段报告、同步 <code>PLAN / STATUS / DECISIONS (D36)</code> 并纳入 GitHub Actions 三路并行 CI 门禁。</span>
+  </div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="anim-sec">二、交互式链路动图：网关双路径续传、双端分级告警与五层兜底接力</h2>
+
+<div class="anim-box">
+  <div class="anim-tabs" id="anim-tabs">
+    <button type="button" class="anim-tab active" data-sc="gateway">① Nginx 热重建动态 DNS &amp; 浏览器双路径 SSE 续传（G1 实证）</button>
+    <button type="button" class="anim-tab" data-sc="metrics">② 双端点 /metrics 采集 &amp; 两级失败率分级告警（L3a-3 / L3a-7）</button>
+    <button type="button" class="anim-tab" data-sc="cascade">③ 混沌混压跨层兜底接力：L1 退牌 → L2 重做 → L3 切 GLM → L4 接管</button>
+  </div>
+  <div class="anim-bar">
+    <div class="anim-btns">
+      <button type="button" class="anim-btn primary" id="anim-play">⏸ 暂停自动播放</button>
+      <button type="button" class="anim-btn" id="anim-prev">◀ 上一步</button>
+      <button type="button" class="anim-btn" id="anim-next">下一步 ▶</button>
+    </div>
+    <div class="anim-dots" id="anim-dots"></div>
+  </div>
+  <div class="anim-stage-wrap">
+    <svg class="anim-svg" viewBox="0 0 920 265" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#2563eb"/>
+        </marker>
+      </defs>
+      <g id="anim-beams"></g>
+
+      <!-- 第一排：Browser -> Nginx -> FastAPI -> PG -->
+      <g transform="translate(16,18)">
+        <rect id="nd-browser" class="node-rect" width="196" height="90" rx="10"/>
+        <text x="14" y="26" class="ntitle">🌐 浏览器 SPA (:8080)</text>
+        <text x="14" y="50" class="nsub" id="tx-browser-1">同源访问 / &amp; /api/*</text>
+        <text x="14" y="72" class="nsub" id="tx-browser-2">EventSource + useRunStream</text>
+      </g>
+      <g transform="translate(244,18)">
+        <rect id="nd-nginx" class="node-rect" width="206" height="90" rx="10"/>
+        <text x="14" y="26" class="ntitle">🛡️ Nginx 反代网关 (web)</text>
+        <text x="14" y="50" class="nsub" id="tx-nginx-1">resolver 127.0.0.11 valid=10s</text>
+        <text x="14" y="72" class="nsub" id="tx-nginx-2">buffering off · /metrics→404</text>
+      </g>
+      <g transform="translate(482,18)">
+        <rect id="nd-api" class="node-rect" width="204" height="90" rx="10"/>
+        <text x="14" y="26" class="ntitle">⚡ FastAPI (:8000)</text>
+        <text x="14" y="50" class="nsub" id="tx-api-1">ProxyHeaders 白名单还原 IP</text>
+        <text x="14" y="72" class="nsub" id="tx-api-2">start = max(Last-Event-ID, after)</text>
+      </g>
+      <g transform="translate(716,18)">
+        <rect id="nd-pg" class="node-rect" width="188" height="90" rx="10"/>
+        <text x="14" y="26" class="ntitle">🐘 PostgreSQL + Redis</text>
+        <text x="14" y="50" class="nsub" id="tx-pg-1">0012 时间索引 · 唯一事实源</text>
+        <text x="14" y="72" class="nsub" id="tx-pg-2">ZCOUNT (now_ms +inf 活牌</text>
+      </g>
+
+      <!-- 第二排：Prom/Grafana -> Dispatcher/MQ -> Worker/LLM -->
+      <g transform="translate(16,148)">
+        <rect id="nd-prom" class="node-rect" width="268" height="94" rx="10"/>
+        <text x="14" y="26" class="ntitle">📊 Prometheus (:9090) + Grafana (:3000)</text>
+        <text x="14" y="50" class="nsub" id="tx-prom-1">5s 双端抓取 · 16 条跨 Job on() 规则</text>
+        <text x="14" y="72" class="nsub" id="tx-prom-2">区分 Attempt 告警 vs 终端交付告警</text>
+      </g>
+      <g transform="translate(318,148)">
+        <rect id="nd-disp" class="node-rect" width="272" height="94" rx="10"/>
+        <text x="14" y="26" class="ntitle">📬 Dispatcher (:9101) + RabbitMQ</text>
+        <text x="14" y="50" class="nsub" id="tx-disp-1">有空位才按用户公平轮转派单</text>
+        <text x="14" y="72" class="nsub" id="tx-disp-2">90s 过期重排 · 60s 丢消息 resend_lost</text>
+      </g>
+      <g transform="translate(624,148)">
+        <rect id="nd-worker" class="node-rect" width="280" height="94" rx="10"/>
+        <text x="14" y="26" class="ntitle">⚙️ Celery Worker (×4) + LLM 网关</text>
+        <text x="14" y="50" class="nsub" id="tx-worker-1">L1 退牌重试 · L2 单轮重做 · L3 切 GLM</text>
+        <text x="14" y="72" class="nsub" id="tx-worker-2">L4 checkpoint 断点续跑 · L5 撰写降级</text>
+      </g>
+    </svg>
+  </div>
+  <div class="anim-caption">
+    <span class="step-badge" id="anim-badge">步骤 1 / 4</span>
+    <b id="anim-title">标题</b>
+    <p id="anim-desc" style="margin:4px 0 0;font-size:14px"></p>
+  </div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="defense">三、五层正交容错与两级告警分级设计（面试核心架构表）</h2>
+
+<div class="info">
+  <b>为什么说“自愈让用户无感，分级告警让工程师知情”？</b><br>
+  在传统监控里，只要模型调用报错或单次 Attempt 失败就发最高级告警，结果上游网关偶发抖动已被自动重试救回，值班工程师还是半夜被叫醒；反过来如果只看最终 `runs.status == 'completed'`，主模型已经全挂、全靠备用模型撑着却没人知道。M6 在 `metrics.py` 中用 `NOT EXISTS (... trigger = 'retry')` 聚合<b>整条执行链的最终用户交付结果</b>，与<b>单次 Attempt 失败率</b>解耦成两级告警（`L3a-3` 真容器实测验证）：
+  <b>主模型 `DeepSeek` 全返 `502` 时，L3 自动免费切 `GLM` 实现 `3/3 valid` 交付，`MarginAttemptFailureRateHigh`（warning）准时点亮提醒白天修主网关，而 `MarginFinalDeliveryFailureRateHigh`（critical）全程保持静默 `inactive`！</b>
+</div>
+
+<div class="wrap">
+<table>
+<tr>
+  <th>防线</th>
+  <th>故障触发条件</th>
+  <th>系统自愈 / 降级动作</th>
+  <th>一致性边界</th>
+  <th>Prometheus 指标 &amp; 告警规则</th>
+</tr>
+<tr>
+  <td><span class="tag t-disp">L1</span> <b>首包前退牌重试</b></td>
+  <td>HTTP 200 正文前遇 <code>429 / 502 / 503</code> 或连接失败</td>
+  <td><b>先执行 <code>ZREM</code> 退还 Redis 并发牌</b> → 按 <code>Retry-After</code> 或指数退避睡眠 → 重借牌并向 PG 复核租约（最多 3 次）</td>
+  <td>未产生工具副作用；退牌睡眠杜绝占着稀缺名额干等引发死锁</td>
+  <td><code>margin_defense_l1_http_retries_5m</code><br><code>MarginLLMUpstreamDegraded</code></td>
+</tr>
+<tr>
+  <td><span class="tag t-web">L2</span> <b>单轮流中断重做</b></td>
+  <td>进 200 流后遇静默读超时、<code>RemoteProtocolError / ReadError</code> 或缺 <code>[DONE]</code> EOF</td>
+  <td>当前轮原地重做 1 次；Redis 实时流推 <code>retry=1</code> 让前端清空半截思考残片</td>
+  <td>本轮尚未调用工具、未写 <code>steps</code>；此前已落库步骤 100% 保留</td>
+  <td><code>margin_defense_l2_turn_retries_5m</code><br><code>MarginLLMUpstreamDegraded</code></td>
+</tr>
+<tr>
+  <td><span class="tag t-pg">L3</span> <b>整题免费切备用模型</b></td>
+  <td>主循环仍因可重试模型故障失败（首次交题或手动重生成轮）</td>
+  <td><code>lease.fail</code> 同事务免费新建 <code>trigger='retry'</code>（免扣每小时配额）并切向 <code>GLM</code>，SSE 推 <code>will_retry=true</code> 不断流</td>
+  <td>全新 <code>Attempt #2</code> 独立隔离；合并统计终端交付不虚报用户失败</td>
+  <td><code>margin_defense_l3_attempt_retries_5m</code><br><code>MarginAttemptFailureRateHigh</code></td>
+</tr>
+<tr>
+  <td><span class="tag t-worker">L4</span> <b>监督自杀与断点接管</b></td>
+  <td>Worker 被 <code>SIGKILL</code> / OOM，或主线程卡死超预算（停租后冻满 <code>60s</code> 执行 <code>os._exit(1)</code>）</td>
+  <td><code>90s</code> 租约过期后巡检重置 <code>Outbox</code>（保留规则 3a 自愈窗口）；新 Worker <code>claim</code> 递增 <code>lease_epoch</code> 从 <code>checkpoint</code> 续跑（3 次封顶）</td>
+  <td><b>已落库步骤零重复写入</b>（<code>_fence</code> 挡旧进程）；崩溃瞬间的在途模型 HTTP 调用属“至少一次”，死牌 <code>210s</code> TTL 回收</td>
+  <td><code>margin_lease_expired_requeues_total</code><br><code>margin_defense_l4_takeovers_5m</code><br><code>MarginWorkerTakeoverOccurred</code></td>
+</tr>
+<tr>
+  <td><span class="tag t-mq">L5</span> <b>局部降级 &amp; 队列对账</b></td>
+  <td><code>understand</code> 异常 / 检索超 <code>30s</code> / <code>compose</code> 失败 / 缺引文二次交卷 / MQ 丢消息</td>
+  <td>题干前 20 字兜底 / 转 <code>tool_timeout</code> / 写 <code>written.error</code> 保短结论与引文 / 标 <code>uncited</code> / <code>60s</code> 指数退避 <code>resend_lost</code></td>
+  <td>外围润色失败绝不炸毁已算出的核心答案；<code>ready=0 &amp; consumers&gt;0</code> 前提下大幅消除排队误补发，极端并发下由领取租约保证执行互斥</td>
+  <td><code>margin_defense_l5_degradations_5m</code><br><code>margin_outbox_redeliveries_total</code><br><code>MarginOutboxRedelivery</code></td>
+</tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="exp">四、G1 + L1～L3 全套真容器实测数据与监控告警截图</h2>
+
+<div class="svg-box">
+<svg viewBox="0 0 880 265" width="100%" xmlns="http://www.w3.org/2000/svg" style="min-width:740px">
+  <text x="14" y="22" font-size="13.5" font-weight="700" fill="var(--fg)">A. L1a 稳态 16 并发（195 题）客户端分位数延迟（毫秒）</text>
+  <text x="14" y="42" font-size="11.5" fill="var(--muted)">经 Nginx :8080 同源网关 · Worker=4 · 模型并发牌=4 · MQ ready 全程 0.0</text>
+
+  <!-- Bars for L1a latencies -->
+  <text x="14" y="74" font-size="12" fill="var(--fg)" font-weight="600">SSE 首帧到达 (sse_first_event)</text>
+  <rect x="218" y="62" width="14" height="14" rx="3" fill="var(--web)"/>
+  <rect x="218" y="78" width="40" height="8" rx="2" fill="var(--disp)" opacity="0.65"/>
+  <text x="266" y="74" font-size="11.5" fill="var(--web)" font-weight="700">P50 = 7ms · P95 = 20ms · P99 = 26ms</text>
+
+  <text x="14" y="114" font-size="12" fill="var(--fg)" font-weight="600">幂等交题响应 (submit_ms)</text>
+  <rect x="218" y="102" width="57" height="14" rx="3" fill="var(--disp)"/>
+  <rect x="218" y="118" width="64" height="8" rx="2" fill="var(--pg)" opacity="0.65"/>
+  <text x="290" y="114" font-size="11.5" fill="var(--disp)" font-weight="700">P50 = 57ms · P95 = 64ms · P99 = 73ms</text>
+
+  <text x="14" y="150" font-size="12" fill="var(--fg)" font-weight="600">模型首字输出 (first_output)</text>
+  <rect x="218" y="138" width="76" height="12" rx="3" fill="var(--pg)"/>
+  <rect x="218" y="152" width="148" height="7" rx="2" fill="var(--pg)" opacity="0.45"/>
+  <text x="218" y="173" font-size="11.2" fill="var(--pg)" font-weight="700">P50 = 100ms · P95 = 640ms · P99 = 870ms（含等牌）</text>
+
+  <text x="14" y="200" font-size="12" fill="var(--fg)" font-weight="600">五步工具链完题 (e2e_run)</text>
+  <rect x="218" y="188" width="118" height="12" rx="3" fill="var(--worker)"/>
+  <rect x="218" y="202" width="196" height="7" rx="2" fill="var(--worker)" opacity="0.45"/>
+  <text x="218" y="224" font-size="11.2" fill="var(--worker)" font-weight="700">P50 = 760ms · P95 = 1,500ms · P99 = 1,700ms（195/195 valid）</text>
+
+  <line x1="452" y1="14" x2="452" y2="250" stroke="var(--border)"/>
+
+  <!-- Right half: L3b Chaos Funnel -->
+  <text x="470" y="22" font-size="13.5" font-weight="700" fill="var(--fg)">B. L3b 三角色 12 并发混沌混压容错漏斗（129 题 / 40s）</text>
+  <text x="470" y="42" font-size="11.5" fill="var(--muted)">同时注入 8% HTTP 429 + 6% 流缺 [DONE] + 8% compose 502 + 随机取消</text>
+
+  <rect x="470" y="56" width="392" height="32" rx="6" fill="var(--disp-bg)" stroke="var(--disp)"/>
+  <text x="482" y="77" font-size="12" fill="var(--disp)" font-weight="700">① 总提交 129 题（571 次真实 HTTP 请求，0 网络失败）· 主动取消 11 题 (P50 60ms)</text>
+
+  <rect x="486" y="98" width="360" height="32" rx="6" fill="var(--mq-bg)" stroke="var(--mq)"/>
+  <text x="498" y="119" font-size="12" fill="var(--mq)" font-weight="700">② L1 首包前退牌退避重试自动拦截 63 次 429 / compose 502</text>
+
+  <rect x="502" y="140" width="328" height="32" rx="6" fill="var(--pg-bg)" stroke="var(--pg)"/>
+  <text x="514" y="161" font-size="12" fill="var(--pg)" font-weight="700">③ L2 单轮流中断原地重做拦截 30 次 · 1 题连续两次断流自动升级 L3 切 GLM!</text>
+
+  <rect x="518" y="184" width="296" height="36" rx="6" fill="var(--worker-bg)" stroke="var(--worker)"/>
+  <text x="530" y="207" font-size="12.5" fill="var(--worker)" font-weight="700">④ 非取消题 118 / 118 (100.0%) valid 正常交付 · 0 账本不变量违例</text>
+</svg>
+</div>
+
+<div class="wrap">
+<table>
+<tr>
+  <th>实验</th>
+  <th>压测 / 注入场景</th>
+  <th>关键实测结果与一致性核验</th>
+  <th>状态</th>
+</tr>
+<tr>
+  <td><b>G1</b><br>网关与双路径续传</td>
+  <td>默认 10 常驻服务栈 + <code>api</code> 单独重建换 IP + 真模型 <code>DeepSeek</code> 双断流抓包</td>
+  <td>① 指纹资源 <code>200 immutable</code>、缺失静态文件 <code>404</code> 无强缓存、<code>/api/metrics</code> 与 <code>/metrics</code> 均 <code>404</code>；<br>② <code>web</code> 不重启下 <code>api</code> IP <code>172.18.0.4 → 172.18.0.12</code>，<b><code>2,045.5 ms</code></b> 自动恢复 <code>200</code>；<br>③ <code>run 539</code>：杀 Nginx worker 后浏览器原生发 <b><code>Last-Event-ID: 7</code></b> 续上 <code>seq=8</code>（<b>关闭未决问题 #7</b>）；停 <code>api</code> <code>4.2s</code> 返 <code>502</code> 后前端自动以 <code>?after=8</code> 续完 <code>seq=9..12</code>，零重零漏</td>
+  <td><span class="tag t-pass">通过</span></td>
+</tr>
+<tr>
+  <td><b>L1a</b><br>稳态多租户背压</td>
+  <td>16 并发用户经 Nginx 交题读流 45s（601 次真实 HTTP 请求）</td>
+  <td><b><code>195 / 195 (100.0%) valid</code></b>，<code>0</code> 账本违例；全程采样 <code>RabbitMQ ready</code> 峰值 <b><code>0.0</code></b>、<code>redeliveries_delta = 0</code>；<code>submit</code> P50/P95 <code>57/64ms</code>，<code>sse_first_event</code> P50/P95 <code>7/20ms</code>，完题 P50/P95 <code>760/1500ms</code></td>
+  <td><span class="tag t-pass">通过</span></td>
+</tr>
+<tr>
+  <td><b>L1b</b><br>突发大户公平调度</td>
+  <td><code>lt_burst</code> 连交 15 题占满单人槽位，无历史记录的 <code>lt_newcomer</code> 交 1 题</td>
+  <td>PG 高频采样核验大户在途严格 <b><code>&le; 3</code></b>；新用户按 <code>(pending_rn=1, NULLS FIRST)</code> 排第 8 顺位发出，<b>成功插队越过大户后 8 道排队题</b>，<code>16/16 valid</code></td>
+  <td><span class="tag t-pass">通过</span></td>
+</tr>
+<tr>
+  <td><b>L2</b><br>配额行锁原子性</td>
+  <td><code>10/h</code> 配额（0 初始用量），20 会话 <code>Barrier(20)</code> 同步异键提交 + 满额幂等校验</td>
+  <td>严格返回 <b><code>10 × 202</code> + <code>10 × 429</code></b>（均带正整数 <code>Retry-After</code>，<code>0</code> 死锁/5xx）；满额后同键同体重放仍返 <b><code>202</code></b>，同键篡改题干返 <b><code>409</code></b></td>
+  <td><span class="tag t-pass">通过</span></td>
+</tr>
+<tr>
+  <td><b>L3a-1～4</b><br>网关与外围四故障</td>
+  <td>① <code>429 Retry-After:1</code>；② 流缺 <code>[DONE]</code>；③ 主模型全 <code>502</code> × 3 题；④ <code>compose 502</code></td>
+  <td>① <code>http_retry=2</code> 转 <code>ok</code>；② <code>turn_retry=1</code> 转 <code>ok</code> 且步号 <code>0..4</code> 不重；③ 3 题免费切 <code>GLM</code> 全部 <code>valid</code>（仅扣 3 次配额，<b><code>MarginAttemptFailureRateHigh</code> firing 而 <code>MarginFinalDeliveryFailureRateHigh</code> 保持 inactive</b>）；④ <code>compose</code> 报错精准落入 <code>degraded</code> 保住短结论与引文</td>
+  <td><span class="tag t-pass">通过</span></td>
+</tr>
+<tr>
+  <td><b>L3a-5～7</b><br>强杀接管/丢消息/停巡检</td>
+  <td>⑤ 持牌流读时 <code>SIGKILL</code> 子进程；⑥ 冻结断连清空 MQ；⑦ 停启 <code>dispatcher</code></td>
+  <td>⑤ 强杀 <code>b5db93890742:28</code> 后 <b><code>99.55s</code></b> 以 <code>epoch=2</code> 从断点续跑完题（第 0 步零重跑，<code>MarginWorkerTakeoverOccurred</code> firing），死牌 <b><code>216.91s</code></b> 跨过 210s TTL 自动清除；⑥ 清空 MQ 后 <b><code>65.69s</code></b> <code>resend_lost</code> 补发完题（<code>MarginOutboxRedelivery</code> firing）；⑦ 停 <code>dispatcher</code> 期间 <code>api/metrics</code> 仍 <code>200</code>，告警完整走完 <code>pending → firing → resolved</code></td>
+  <td><span class="tag t-pass">通过</span></td>
+</tr>
+<tr>
+  <td><b>L3b</b><br>三角色混沌混压</td>
+  <td>12 并发（普通 + 大户 + 取消）叠加 L1/L2/L5 比例故障混压 40s（571 次 HTTP 请求）</td>
+  <td>主动取消 <code>11</code> 题（P50 <code>60ms</code>），其余 <b><code>118 / 118 (100.0%) valid</code></b>；自动触发 L1 <code>63</code> 次 + L2 <code>30</code> 次 + L3 <code>1</code> 次跨层切 <code>GLM</code> 救回，<code>0</code> 账本违例</td>
+  <td><span class="tag t-pass">通过</span></td>
+</tr>
+</table>
+</div>
+
+<details open>
+<summary>实测截图 1：Grafana 四行十六面板全景监控大盘（覆盖 L1～L5 防线曲线、四类终端交付、Outbox 背压与连接池水位）</summary>
+<div class="body">
+  <figure>
+    <img src="../docs/assets/grafana-m6-overview.png" alt="Grafana 四行十六面板全景监控大盘实拍">
+    <figcaption><b>Grafana (:3000) 全景实拍</b>：第一行展示 5 大核心组件全绿存活与 5m 终端交付（<code>valid=341, failed=0, cancelled=11</code>）；第二行展示 Outbox 排队峰值 7 而 RabbitMQ Ready 恒为 0、DeepSeek 信号量严格封顶 4；第三行完整记录 L1(63)、L2(30)、L3(3)、L4 接管与 L5 撰写降级/队列补发曲线；第四行展示 2.41K 成功调用、TTFT P95 与 API 连接池低水位。</figcaption>
+  </figure>
+</div>
+</details>
+
+<details open>
+<summary>实测截图 2：Prometheus 告警中心生命周期对照（6 项防线告警同屏 FIRING → Dispatcher 恢复后自动 RESOLVED）</summary>
+<div class="body">
+  <div class="cols">
+    <figure>
+      <img src="../.cache/m6-experiments/prom_alerts_firing.png" alt="Prometheus 告警点亮实拍">
+      <figcaption><b>故障注入期（FIRING）</b>：<code>MarginWorkerTakeoverOccurred</code>、<code>MarginLLMUpstreamDegraded</code>、<code>MarginAttemptFailureRateHigh</code>、<code>MarginDispatcherDown</code>、<code>MarginOutboxRedelivery</code> 精准点亮，而因 L3 备用模型成功兜底，<code>MarginFinalDeliveryFailureRateHigh</code> 保持绿色未触发。</figcaption>
+    </figure>
+    <figure>
+      <img src="../.cache/m6-experiments/prom_alerts_resolved.png" alt="Prometheus Dispatcher 恢复后自动解除实拍">
+      <figcaption><b>重启 Dispatcher 后（RESOLVED）</b>：<code>margin_availability</code> 分组 7 项基础设施告警全部自动回归绿色 <code>INACTIVE (7)</code>。</figcaption>
+    </figure>
+  </div>
+</div>
+</details>
+
+<details>
+<summary>实测截图 3：G1 经 Nginx 同源网关 (:8080) 真模型回答、页边原文溯源与底部 CallLedger 调用账本</summary>
+<div class="body">
+  <figure>
+    <img src="../.cache/m6-experiments/g1_countup_ledger.png" alt="G1 真模型经 Nginx 网关完成问答并展开调用明细">
+    <figcaption><b>G1 真浏览器实拍（http://localhost:8080）</b>：真模型 <code>DeepSeek</code> 检索美的集团 2025 年报原文表格给出 <code>12.11%</code> 结论与右侧高亮证据卡，底部展开 <code>调用明细 (8)</code> 逐笔展示等牌耗时、流式首字 TTFT 与输入/输出 Token。</figcaption>
+  </figure>
+</div>
+</details>
+
+<!-- ============================================================ -->
+<h2 id="demo">五、真模型端到端核心演示实录</h2>
+
+<figure>
+  <img src="../docs/assets/margin-demo.gif" alt="Margin 端到端流式思考、页边溯源、调用账本与 Grafana 监控演示">
+  <figcaption><b>核心链路实录（<code>docs/assets/margin-demo.gif</code>）</b>：同源网关提问 → 流式思考与检索步骤 → 页边红丝溯源连线与大字结论 → 展开底部 <code>CallLedger</code> 调用账本 → 切入 Grafana 五层容错监控大盘。</figcaption>
+</figure>
+
+<!-- ============================================================ -->
+<h2 id="astra">六、分阶段 <code>gpt-6.3-astra</code> 审查与采纳 / 筛除汇报</h2>
+
+<p>全阶段坚持<b>“修正真故障与统计失真、保持代码人类易懂、拒绝过度工程化”</b>的原则，对隔离只读沙盒 <code>gpt-6.3-astra</code> 的审计意见做了清晰判断与取舍：</p>
+
+<div class="wrap">
+<table>
+<tr><th>阶段</th><th>采纳并落地的真问题</th><th>主动筛除的过度工程化建议及理由</th></tr>
+<tr>
+  <td><b>开工前计划</b><br>(<code>xhigh</code>)</td>
+  <td>
+    ① 新增 <code>web/Dockerfile.dockerignore</code> 破解根 <code>.dockerignore</code> 排除 <code>web</code> 的冲突并隔离未提交设计稿；<br>
+    ② Nginx 配 <code>resolver 127.0.0.11 valid=10s</code> 解决 <code>api</code> 热重建换 IP 缓存旧地址报 502，拦截 <code>/api/metrics</code> 404；<br>
+    ③ 假网关按真实五步工具状态机驱动（<code>read_section</code> / 整行唯一 <code>cite</code> / <code>write_note</code> 压缩）；<br>
+    ④ 核验器剥离 <code>violation</code>（虽 <code>completed</code> 实为未有效交付）与 <code>written.error</code>（降级交付）；<br>
+    ⑤ 跨 Job PromQL 统一显式加 <code>on()</code>，派单停摆看 <code>eligible_due_rows</code> 排除大户正常 3 槽封顶排队，配 <code>promtool</code> 单测。
+  </td>
+  <td>
+    筛除“引入 Alertmanager 飞书/企微外部通知链路、专用第二套监控数据库连接池、多环境 <code>env</code> 标签体系与全隔离双端口 Compose 栈”：个人学习项目用单互斥锁 + <code>4s</code> 缓存 + <code>2s statement_timeout</code> + <code>compose.loadtest.yaml</code> 覆盖即可干净解决，不堆叠运维样板代码。
+  </td>
+</tr>
+<tr>
+  <td><b>M6-1</b><br>(<code>high</code>)</td>
+  <td>
+    ① 去掉 Nginx <code>/assets/</code> <code>add_header</code> 的 <code>always</code> 与无条件 <code>expires 1y</code>，防止缺失静态资源的 <code>404</code> 响应也被浏览器强缓存 1 年；<br>
+    ② CI <code>deploy</code> 门禁同时等待网关 <code>/healthz</code> 与假上游 <code>/api/health</code> 双就绪后再跑断言，消除容器启动竞态。
+  </td>
+  <td>保留单一干净的 <code>location /api/</code> 统一反代配置，不拆分冗余正则 location。</td>
+</tr>
+<tr>
+  <td><b>M6-2</b><br>(<code>high</code>)</td>
+  <td>
+    ① 修复 Grafana 面板 1 中非法 PromQL <code>* bool</code> 语法，并将全部 40 条 Grafana PromQL 纳入 CI <code>promtool check rules</code> 自动校验；<br>
+    ② 为 <code>db.py</code> 补 <code>connect_timeout: 5</code> 防数据库失联挂住 TCP SYN 重传；连接池满时进程内饱和度指标独立无阻塞导出，快速跳过快照 SQL；<br>
+    ③ <code>Understanding</code> 降级状态改用 Pydantic <code>PrivateAttr</code>，防上游模型误输出非法类型 <code>degraded</code> 污染正常 JSON 解析；<br>
+    ④ <code>MarginDispatcherDown</code> 补齐首次巡检前卡死无时间戳分支，Broker 断联时隐藏 <code>consumers</code> 防误报 Worker 清零。
+  </td>
+  <td>不拆独立监控进程查询 PG，复用带 <code>4s</code> 缓存与池满快速跳过的进程内只读采集器，代码仅一个文件清晰可读。</td>
+</tr>
+<tr>
+  <td><b>M6-3</b><br>(<code>high</code>)</td>
+  <td>
+    ① <code>cleanup_loadtest_data</code> 改用 PG <code>starts_with(username, 'lt_')</code>，堵住 SQL <code>LIKE 'lt_%'</code> 中 <code>_</code> 通配符误删 <code>alt_admin</code> 等账号的风险；<br>
+    ② 修复 <code>verify_run_batch.py</code> 按单题 <code>attempt_ids</code> 过滤调用账本，防止同批跨题串账；<br>
+    ③ 将共享题库抽入 <code>scripts/loadtest/__init__.py</code>，避免 <code>run_suite.py</code> 导入 <code>locust</code> 触发 <code>gevent.monkey.patch_all()</code> 污染 <code>L2</code> 原生线程栅栏；<br>
+    ④ <code>L2</code> <code>finally</code> 统一取消并发建出的排队任务防污染后续实验，<code>MidRunCancelUser</code> 严格校验 <code>cancelled=true</code> 与 <code>attempt_cancelled</code> 事件。
+  </td>
+  <td>保持轻量三角色单文件 <code>locustfile.py</code>，不拆多层抽象基类。</td>
+</tr>
+<tr>
+  <td><b>M6-4</b><br>(<code>high</code>)</td>
+  <td>
+    ① 修正导读压测表中 Locust <code>Aggregated</code> 行统计口径：明确拆开真实 HTTP 请求数（<code>L1a 601 次 / L3b 571 次，0 失败</code>）与 <code>MARGIN</code> 自定义阶段耗时事件数（<code>780 / 414 条</code>）；<br>
+    ② 校准 <code>_login_client</code> 注释为“12 秒重试窗口”。
+  </td>
+  <td>采纳 Astra 建议：不为测试辅助登录函数额外叠加复杂的单步剩余超时切片，保持简洁直观。</td>
+</tr>
+<tr>
+  <td><b>M6-5</b><br>(<code>high</code>)</td>
+  <td>
+    ① <code>README.md</code> 补齐首次向量导入所需的 <code>.[dense]</code> 可选依赖与 Chroma 预置索引说明、写明 <code>../finetune/data:/data:ro</code> 真实挂载契约、前端命令改用子 shell <code>(cd web/app &amp;&amp; npm ci ...)</code>、压测段落显式提示 <code>lt_</code> 保留用户名空间清理边界并修复 <code>M3b_治理.md</code> 链接；<br>
+    ② 统一 <code>01_运行链路.md</code>、<code>PLAN.md</code> 与导读目录中 M4-11“系统自动重试免扣配额”的现行契约，修正本报告 SVG 左侧长标签越界与个别笔误。
+  </td>
+  <td>采纳 Astra 建议：明确标注 <code>lt_</code> 开发库命名空间边界即可，不为此额外引入第二套独立压测数据库。</td>
+</tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="interview">七、Agent 后端面试必考专栏：失败兜底与上线压测 6 道高频题 STAR 标准答法</h2>
+
+<div class="qa-card">
+  <h4>Q1：Agent 执行一题要调十几次模型和检索，中途失败或进程崩了你是怎么处理和兜底的？</h4>
+  <p><b>答法骨架（五层正交防线 + 状态一致性边界）：</b>我把故障按爆炸半径拆成五层正交防线，而不是无脑串行重试：</p>
+  <ul>
+    <li><b>单次网络层（L1 + L2）</b>：跨过 HTTP 200 正文前的 <code>429/502/503</code> 走 L1——<b>先退还 Redis 并发信号量</b>再按 <code>Retry-After</code> 退避重借，绝不占着茅坑干等；已经进 200 流后断线或漏 <code>[DONE]</code> 走 L2 原地重做 1 次，并向 Redis 实时流发 <code>retry=1</code> 让前端清掉半截思考残片。</li>
+    <li><b>整次模型层（L3）</b>：若主模型网关持续挂掉，<code>lease.fail</code> 在同一 PG 事务内<b>免扣用户配额</b>新建 <code>trigger='retry'</code> 切到备用模型 <code>GLM</code>，SSE 推 <code>will_retry=true</code> 让前端不断流无缝续接。</li>
+    <li><b>Worker 进程层（L4）</b>：每完成一步（且在 <code>write_note</code> 压缩完上下文后）把快照写入 <code>attempts.checkpoint</code>。后台 <code>LeaseKeeper</code> 每 5 秒检查主线程阶段预算，卡死超预算立即停租、冻满 60 秒调 <code>os._exit(1)</code> 自杀；90 秒租约到期后新 Worker 以 <code>lease_epoch + 1</code> 接管续跑。<code>L3a-5</code> 实测强杀持牌子进程后 <code>99.55s</code> 接管完题，<b>已落库步骤零重复写入</b>（同时诚实说明崩溃瞬间的在途模型 HTTP 调用属于“至少一次”）。</li>
+    <li><b>外围与投递层（L5）</b>：<code>understand</code> 失败退回题干前 20 字，向量检索设 30s 事务级截止转 <code>tool_timeout</code>，<code>compose</code> 失败落库 <code>written.error</code> 退回短结论 + 原文引文卡；MQ 极端丢消息在 <code>consumers&gt;0 &amp; ready=0</code> 下 60s 自动 <code>resend_lost</code> 补发。</li>
+  </ul>
+</div>
+
+<div class="qa-card">
+  <h4>Q2：既然有自动重试和切备用模型，监控告警怎么设计才不会要么漏报、要么半夜误报狼来了？</h4>
+  <p><b>答法骨架（执行链合并 + 两级失败率告警）：</b>我在 <code>metrics.py</code> 里把<b>单次 Attempt 终态</b>和<b>执行链终端用户交付结果</b>拆成了两套指标。统计用户交付的 SQL 用 <code>NOT EXISTS (... trigger = 'retry')</code> 剔除后面紧跟了自动重试的中间失败 Attempt。这样主模型 <code>DeepSeek</code> 抽风返回 502、但被 L3 切 <code>GLM</code> 全部救回时（<code>L3a-3</code> 实测 3/3 正常交付）：① <code>MarginAttemptFailureRateHigh</code>（<code>warning</code>）照常点亮，提醒我们白天去修主模型网关；② 代表五层防线被击穿的 <code>MarginFinalDeliveryFailureRateHigh</code>（<code>critical</code>）保持 <code>inactive</code> 零误报。此外，所有跨 <code>api</code> 与 <code>dispatcher</code> 两个 Job 的 PromQL 都显式写 <code>max(...) and on() max(...)</code> 并通过 CI <code>promtool test rules</code> 行为单测，防止因 <code>{job, instance}</code> 标签不同恒返空集漏报。</p>
+</div>
+
+<div class="qa-card">
+  <h4>Q3：持有 Redis 分布式并发令牌的 Worker 被 <code>kill -9</code> 强杀了，来不及执行 <code>finally</code> 退牌怎么办？监控面板会不会一直显示假占用？</h4>
+  <p><b>答法骨架（ZSET 独立到期分数 + ZCOUNT 只读过滤）：</b>所以我没用简单的 Redis <code>INCR / DECR</code> 计数器（强杀一次就永久少一张牌），而是用有序集合 <code>model_slots:&lt;model&gt;</code>，成员是随机 UUID 令牌、score 是 <code>now_ms + 210,000ms</code>（180s 单次 HTTP 硬截止 + 30s 安全余量），Lua 抢牌前先 <code>ZREMRANGEBYSCORE</code> 清理过期成员。在监控侧，如果一段时间没有新请求进来触发 Lua 清理，直接用 <code>ZCARD</code> 会把死令牌算进去；因此 <code>/metrics</code> 先读 Redis 自身 <code>TIME</code>，再用只读的 <code>ZCOUNT model_slots:&lt;m&gt; (now_ms +inf</code> 精确统计未过期活牌。<code>L3a-5</code> 强杀实测死牌在 <code>216.91s</code> 准时从监控和有效集合自动归零。</p>
+</div>
+
+<div class="qa-card">
+  <h4>Q4：Nginx 反代 SSE 流式长连接和容器热更新时踩过什么坑？浏览器断线是怎么续传的？</h4>
+  <p><b>答法骨架（三处网关细节 + 双路径续传实证）：</b></p>
+  <ol>
+    <li><b>零缓冲与空闲超时</b>：对 <code>/api/</code> 关闭 <code>proxy_buffering</code>、<code>proxy_cache</code> 和 <code>gzip</code>，设 HTTP/1.1 空 <code>Connection</code> 头，<code>proxy_read_timeout 65s</code> 配合后端每 10s 的具名 <code>event: ping</code> 心跳（既不断正常长流又能回收死连接）。</li>
+    <li><b>后端热重建换 IP 不报 502</b>：Nginx 静态写死 <code>proxy_pass http://api:8000</code> 只在启动时解析一次 DNS；改用 Docker 内置 DNS <code>resolver 127.0.0.11 valid=10s</code> + 变量 <code>$api_upstream</code> + <code>rewrite ^/api/(.*)$ /$1 break;</code>，<code>G1</code> 实测不重启 <code>web</code> 重建 <code>api</code> 换 IP 后 <code>2.05s</code> 自动恢复。</li>
+    <li><b>双路径 SSE 断点续传</b>：持久事件走 PG 单调递增 <code>seq</code>，实时思考片段走无 <code>id</code> 的 <code>event: delta</code>。连接中途断开但上游仍返回 200 时，浏览器内核原生自动发 <code>Last-Event-ID: 7</code> 从 <code>seq=8</code> 接上；若上游重启期返回 502 令 <code>EventSource</code> 进入 <code>CLOSED</code>，前端 <code>useRunStream.ts</code> 自动每 2 秒用 <code>?after=8</code> 重建，后端 <code>start = max(last_event_id, after)</code> 统一兜底。</li>
+  </ol>
+</div>
+
+<div class="qa-card">
+  <h4>Q5：你们全链路压测是怎么做的？如果没有几十张 GPU 卡跑大模型，怎么测出后端的真实并发瓶颈？</h4>
+  <p><b>答法骨架（不 mock Worker，只替换最外层 HTTP 模型网关）：</b>很多项目压测把 Worker 改成 <code>sleep(1)</code> 直接写成功，那样根本压不到混合检索、引文逐字校验、笔记压缩、Redis Lua 抢牌和 PG JSONB 断点落库。我写了一个兼容 OpenAI 流式协议的<b>五步状态机假网关 <code>mock_llm_gateway.py</code></b>，通过独立的 <code>compose.loadtest.yaml</code> 注入容器内网（零改动 <code>.env</code>）：Worker 照常跑 100% 真实生产代码（BM25 + pgvector 检索真实语料 → 假网关从工具返回里挑整行唯一原文调 <code>cite</code> → <code>write_note</code> 压缩上下文 → <code>finalize</code> → <code>compose</code> 校验引用与数字），并用三类 Locust 用户（普通读流、连交 15 题突发大户、中途点停止取消用户）配独立 PG 账本核验器。16 并发稳态 195 题与 12 并发故障混压 118 题非取消交付率均为 <code>100%</code>，且严防把 <code>violation</code> 伪成功算进有效交付。</p>
+</div>
+
+<div class="qa-card">
+  <h4>Q6：多租户高并发下，怎么防止一个大户把队列塞满饿死别人，又怎么防止并发抢配额穿限？</h4>
+  <p><b>答法骨架（有空位才按用户公平轮转 + 用户行锁配额）：</b>① <b>背压留在 PG Outbox 而非塞进 RabbitMQ</b>：Dispatcher 先看 Worker 空位数才派单（<code>L1a</code> 195 题压测全程 <code>RabbitMQ ready = 0</code>，从根源消除队列堆积误判丢消息）；② <b>单人 3 槽封顶 + 跨轮公平游标</b>：窗口函数限制单用户未结束任务最多排前 3 名，并按独立表 <code>user_dispatch(last_sent_at NULLS FIRST)</code> 轮转，<code>L1b</code> 实测大户连发 15 题在途严格 <code>&le; 3</code>，新用户第 1 题直接插队越过大户后 8 题；③ <b>配额原子性</b>：交题事务先对 <code>users</code> 行加 <code>FOR NO KEY UPDATE</code>（不与外键冲突），先放行幂等重放再查近 1 小时非自动重试（<code>trigger != 'retry'</code>）次数，<code>L2</code> 20 会话栅栏并发抢 10 个剩余额度精确打出 <code>10×202 + 10×429</code> 零穿限。</p>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="trades">八、实现时的取舍（74～81，供作者 review 确认）</h2>
+
+<div id="trades-list">
+  <div class="tcard">
+    <div class="check"><input type="checkbox" id="t74"><label for="t74"><b>74. Web 构建用 <code>web/Dockerfile.dockerignore</code> 白名单 + <code>node:24-slim</code> 编译阶段，不改根 <code>.dockerignore</code></b>（M6-1）</label></div>
+    <dl class="kv">
+      <dt>这是什么</dt><dd>后端镜像需要排除整个 <code>web/</code>，而前端镜像构建又需要 <code>web/app/</code> 且不能把未纳入部署的 <code>web/design/</code> 打进去，同时 Vite 8 依赖 <code>lightningcss</code> 原生模块。</dd>
+      <dt>我选了</dt><dd>利用 BuildKit 同名优先机制新增 <code>web/Dockerfile.dockerignore</code>（默认 <code>*</code> 仅放行构建输入），构建阶段用 glibc 的 <code>node:24-slim</code>、运行阶段用极轻量的 <code>nginx:1.27-alpine</code>。</dd>
+      <dt>另一种</dt><dd>删掉根 <code>.dockerignore</code> 里的 <code>web</code>，并用 <code>node:24-alpine</code> 编译（实测触发 <code>lightningcss.linux-x64-musl.node</code> 缺失报错，且拖慢后端构建上下文）。</dd>
+      <dt>代价</dt><dd>构建阶段基础镜像比 Alpine 大约几十 MB（但多阶段构建后最终 <code>margin-web</code> 运行镜像仍只是精简的 <code>nginx:1.27-alpine</code> + 几百 KB 静态包）。</dd>
+      <dt>我的建议</dt><dd><b>同意。</b>前后端构建上下文互不污染，生产镜像极小且跨平台一次编过。</dd>
+    </dl>
+  </div>
+
+  <div class="tcard">
+    <div class="check"><input type="checkbox" id="t75"><label for="t75"><b>75. Nginx 用 Docker DNS <code>resolver 127.0.0.11 valid=10s</code> + <code>$api_upstream</code> 变量动态转发，并用 <code>$remote_addr</code> 直接覆盖 <code>X-Forwarded-For</code></b>（M6-1）</label></div>
+    <dl class="kv">
+      <dt>这是什么</dt><dd>单独热重建 <code>api</code> 容器换 IP 后网关如何自动切流，以及单层反代下如何防止客户端伪造请求头绕过登录限流。</dd>
+      <dt>我选了</dt><dd>配 10s TTL 动态解析配合 <code>rewrite ^/api/(.*)$ /$1 break;</code> 剥前缀；<code>X-Forwarded-For</code> 直接覆写为 <code>$remote_addr</code>；<code>/assets/</code> 强缓存不加 <code>always</code>（防缓存 404），<code>/metrics</code> 与 <code>/api/metrics</code> 直接返 <code>404</code>。</dd>
+      <dt>另一种</dt><dd>写死 <code>proxy_pass http://api:8000/;</code> 和 <code>$proxy_add_x_forwarded_for</code>（<code>api</code> 重建后永久 502，且客户端可拼接伪造前置 IP）。</dd>
+      <dt>代价</dt><dd><code>api</code> 换 IP 后的旧 DNS 记录最多缓存 10 秒（<code>G1</code> 实测约 2 秒即恢复）。</dd>
+      <dt>我的建议</dt><dd><b>同意。</b>生产级单层反代最干净、最防呆的标准写法。</dd>
+    </dl>
+  </div>
+
+  <div class="tcard">
+    <div class="check"><input type="checkbox" id="t76"><label for="t76"><b>76. 集群指标采用 API 进程内单互斥锁 + <code>4s</code> 缓存 + <code>2s statement_timeout</code> + 连接池满快速跳过（独立暴露进程内池水位），不另起独立 Exporter 容器</b>（M6-2）</label></div>
+    <dl class="kv">
+      <dt>这是什么</dt><dd>Prometheus 每 5s 抓取一次 PG 5m 滑窗指标与 Redis 活跃令牌数，怎样既不增加组件复杂度、又绝不在高负载或存储故障时拖垮业务连接池。</dd>
+      <dt>我选了</dt><dd>在 <code>api:8000/metrics</code> 用 <code>ClusterSnapshotCollector</code> 加锁缓存 4s，事务级 2s 超时；连接池借满时立即跳过 SQL 并置 <code>margin_pg_up=0</code>（不输出伪造的 <code>0</code> 业务值），而进程内 <code>margin_db_pool_checked_out / capacity</code> 在锁外无阻塞照常输出；Redis 用 <code>TIME + ZCOUNT (now_ms +inf</code> 只读过滤未过期令牌。</dd>
+      <dt>另一种</dt><dd>单独再起一个 Exporter 容器或第二套专用 DB 连接池。</dd>
+      <dt>代价</dt><dd>多 API 副本水平扩容时，各副本各自有最多 4s 缓存（对 5m 滑窗 Gauge 完全幂等同值）。</dd>
+      <dt>我的建议</dt><dd><b>同意。</b>零多余容器，且通过了连接池耗尽与端口失联的故障隔离集成测试。</dd>
+    </dl>
+  </div>
+
+  <div class="tcard">
+    <div class="check"><input type="checkbox" id="t77"><label for="t77"><b>77. <code>Understanding</code> 内部降级标记用 Pydantic <code>PrivateAttr</code> 存储，只追加进 <code>run_understood</code> 事件而不污染模型 JSON 校验</b>（M6-2）</label></div>
+    <dl class="kv">
+      <dt>这是什么</dt><dd>为了统计 L5 <code>understand_degraded</code>，需要知道当次标题理解是模型正常返回还是异常回退到了题干前 20 字。</dd>
+      <dt>我选了</dt><dd>在 <code>Understanding</code> 模型上用 <code>_degraded = PrivateAttr(default=False)</code>，<code>fallback()</code> 置 <code>True</code>，写 <code>run_understood</code> 事件时写入 <code>"degraded": bool</code>。</dd>
+      <dt>另一种</dt><dd>把 <code>degraded: bool = False</code> 写成普通 Pydantic 字段（若大模型多嘴输出了 <code>"degraded": "none"</code> 等非法值，反而会把原本正常的标题解析弄挂）。</dd>
+      <dt>代价</dt><dd>多一个只读 <code>@property def degraded</code> 访问器（3 行代码）。</dd>
+      <dt>我的建议</dt><dd><b>同意。</b>监控埋点绝不反向增加业务解析脆弱性。</dd>
+    </dl>
+  </div>
+
+  <div class="tcard">
+    <div class="check"><input type="checkbox" id="t78"><label for="t78"><b>78. 告警拆分为“单次 Attempt 失败率（warning）”与“合并自动重试后的终端交付失败率（critical）”，派单停摆仅统计 <code>eligible_due_rows</code></b>（M6-2）</label></div>
+    <dl class="kv">
+      <dt>这是什么</dt><dd>如何让告警既能第一时间发现主模型退化或派单卡死，又不在 L3 成功兜底或大户正常单人 3 槽封顶排队时乱报警。</dd>
+      <dt>我选了</dt><dd>终端交付用 <code>NOT EXISTS (... trigger = 'retry')</code> 合并重试链；<code>MarginDispatchNoProgress</code> 用跨 Job <code>on()</code> 同时要求“有合格到期题 + 有空位 + 有消费者 + 1 分钟 0 派发”持续 1 分钟；全部 16 条告警与 40 条面板 PromQL 纳入 CI <code>promtool</code> 自动校验；不在本机引入外部 Alertmanager Webhook。</dd>
+      <dt>另一种</dt><dd>只要有 Outbox 排队超 60s 或 Attempt 报错就发 critical 并接飞书 Webhook。</dd>
+      <dt>代价</dt><dd>本机学习环境不向外发即时通讯推送，在 Prometheus (:9090) 与 Grafana (:3000) 内闭环查看告警流转。</dd>
+      <dt>我的建议</dt><dd><b>同意。</b>与你拍板的决策 #3 完全一致，告警逻辑经得起任何大厂 SRE 推敲。</dd>
+    </dl>
+  </div>
+
+  <div class="tcard">
+    <div class="check"><input type="checkbox" id="t79"><label for="t79"><b>79. 压测通过独立覆盖文件 <code>compose.loadtest.yaml</code> + 五步真实工具协议状态机假网关驱动，绝不改动 <code>.env</code>、绝不 mock Worker</b>（M6-3）</label></div>
+    <dl class="kv">
+      <dt>这是什么</dt><dd>在没有专有大模型压测集群的条件下，如何既压测到 100% 真实的后端检索/校验/抢牌/落库/SSE 代码，又不污染本地真实模型配置。</dd>
+      <dt>我选了</dt><dd>叠加 <code>compose.loadtest.yaml</code> 在内网启动 <code>mock-llm</code>，按请求体驱动完整的五步工具链与确定性故障注入；压测结束执行 <code>docker compose up -d --remove-orphans</code> 即无痕恢复真模型栈。</dd>
+      <dt>另一种</dt><dd>手改 <code>.env</code> 或在代码里加 <code>if LOADTEST_FAKE_WORKER: sleep(1)</code> 后门分支。</dd>
+      <dt>代价</dt><dd>假网关脚本约 700 行（带单元测试保护），以维持真实引文行边界与数字核验全部通过。</dd>
+      <dt>我的建议</dt><dd><b>同意。</b>生产源码零测试后门，压测含金量最高。</dd>
+    </dl>
+  </div>
+
+  <div class="tcard">
+    <div class="check"><input type="checkbox" id="t80"><label for="t80"><b>80. 压测结果核验器严格按四分类（<code>valid / degraded / invalid / cancelled</code>）对账，并保留 <code>lt_</code> 压测专属用户名空间配合 <code>starts_with</code> 清理</b>（M6-3 / M6-4）</label></div>
+    <dl class="kv">
+      <dt>这是什么</dt><dd>如何防止把 <code>violation</code> 停止或 <code>compose</code> 失败的 <code>completed</code> 任务虚报为成功，以及在共用开发库时消除通配符误删并划清清理边界。</dd>
+      <dt>我选了</dt><dd>独立核验器逐题校验 <code>checkpoint IS NULL</code>、<code>Outbox</code> 结清、事件连续且终态匹配、<code>final</code> 无 <code>violation</code> 且含有效答案与引文；清理 SQL 用 <code>starts_with(username, 'lt_')</code> 替代 <code>LIKE 'lt_%'</code> 消除 <code>_</code> 通配符误删非 <code>lt_</code> 账号的风险，并在 README 明确声明 <code>lt_</code> 为压测保留前缀。</dd>
+      <dt>另一种</dt><dd>只看 Locust HTTP 200/202 状态码或只数 <code>runs.status = 'completed'</code>。</dd>
+      <dt>代价</dt><dd>每轮压测结束后多一步约 0.2 秒的 PG 全表不变量核查。</dd>
+      <dt>我的建议</dt><dd><b>同意。</b>数据口径绝对诚实，不留任何面试漏洞。</dd>
+    </dl>
+  </div>
+
+  <div class="tcard">
+    <div class="check"><input type="checkbox" id="t81"><label for="t81"><b>81. 门面仓库仅纳入两张轻量展示媒体（<code>3.3MB</code> 无抖动演示 GIF + <code>458KB</code> Grafana 大盘 PNG），其余分项实验原图放 <code>.cache/m6-experiments/</code></b>（M6-5）</label></div>
+    <dl class="kv">
+      <dt>这是什么</dt><dd>既要让 GitHub 首页打开 <code>README.md</code> 立刻看到流畅高清的动态演示与监控大盘，又要避免把几十 MB 的录屏与实验原图塞爆 Git 历史和 Docker 构建上下文。</dd>
+      <dt>我选了</dt><dd>裁剪思考纯等待静默段后用两遍调色板无抖动压制 <code>docs/assets/margin-demo.gif</code>（<code>3.3MB</code>）与 <code>grafana-m6-overview.png</code>（<code>458KB</code>），<code>docs/</code> 已被 <code>.dockerignore</code> 排除不进镜像；其余 9 张分项实验高清原图归档在本地 <code>.cache/m6-experiments/</code> 与 <code>outputs/m6_delivery/</code>。</dd>
+      <dt>另一种</dt><dd>提交原始 22MB 未裁剪 GIF 或全部高清实验 PNG 入库。</dd>
+      <dt>代价</dt><dd>新克隆仓库在本地打开本报告时，“实测截图 2/3”需运行实验后生成在 <code>.cache/m6-experiments/</code>（与 M3a～M4 阶段报告约定完全一致），而主大盘图与核心演示动图开箱即见。</dd>
+      <dt>我的建议</dt><dd><b>同意。</b>兼顾 GitHub 门面视觉冲击力与仓库体积卫生。</dd>
+    </dl>
+  </div>
+</div>
+
+</main>
+
+<script>
+// 1. 深浅色切换
+(function themeToggle() {
+  const btn = document.getElementById('theme');
+  const root = document.documentElement;
+  btn.addEventListener('click', () => {
+    const dark = root.getAttribute('data-theme') === 'dark' ||
+      (!root.getAttribute('data-theme') && matchMedia('(prefers-color-scheme: dark)').matches);
+    root.setAttribute('data-theme', dark ? 'light' : 'dark');
+  });
+})();
+
+// 2. 取舍勾选进度保存在 localStorage
+(function trades() {
+  const KEY = 'm6-report-trades';
+  let done = {};
+  try { done = JSON.parse(localStorage.getItem(KEY) || '{}') || {}; } catch (_) {}
+  document.querySelectorAll('#trades-list input[type="checkbox"]').forEach((cb) => {
+    cb.checked = !!done[cb.id];
+    cb.addEventListener('change', () => {
+      done[cb.id] = cb.checked;
+      try { localStorage.setItem(KEY, JSON.stringify(done)); } catch (_) {}
+    });
+  });
+})();
+
+// 3. 交互式三场景链路动图
+(function anim() {
+  const NS = 'http://www.w3.org/2000/svg';
+  const POS = {
+    browser: [114, 63], nginx: [347, 63], api: [584, 63], pg: [810, 63],
+    prom: [150, 195], disp: [454, 195], worker: [764, 195]
+  };
+  const SC = {
+    gateway: [
+      {
+        title: '同源统一入口 (:8080)：零跨域、SSE 零缓冲、X-Forwarded-For 防伪造覆盖',
+        desc: '浏览器只访问 localhost:8080：静态指纹包走 1y immutable 强缓存（404 不缓存），/api/* 由 Nginx 关闭 buffering/gzip 后直通 api:8000，并用 $remote_addr 覆写 X-Forwarded-For 供登录限流精确识别客户端；外部访问 /metrics 或 /api/metrics 一律拦截返回 404。',
+        hl: { browser: 'node-web', nginx: 'node-ok', api: 'node-disp' },
+        tx: { 'nginx-1': ['X-Forwarded-For = $remote_addr', 'good'], 'api-1': ['ProxyHeaders 还原真实客户端 IP', 'hi'] },
+        beams: [['browser', 'nginx'], ['nginx', 'api']]
+      },
+      {
+        title: 'API 容器热重建换 IP（172.18.0.4 → .12）：Nginx 无需重启 2.05s 自动恢复',
+        desc: 'G1 实测保持 web 容器不重启、单独重建 api 换新内网 IP：依靠 Docker 内置 DNS resolver 127.0.0.11 valid=10s + 变量 $api_upstream + rewrite 剥前缀，Nginx 在 2,045.5ms 内自动切向新 IP 恢复 200 OK，彻底告别静态 proxy_pass 永久 502。',
+        hl: { nginx: 'node-disp', api: 'node-ok' },
+        tx: { 'nginx-1': ['DNS 重解析 → 172.18.0.12!', 'good'], 'api-1': ['新容器已就绪 (2.05s 恢复)', 'good'] },
+        beams: [['nginx', 'api']]
+      },
+      {
+        title: 'SSE 断线路径 A（上游仍 200）：浏览器内核原生发 Last-Event-ID: 7 续传 seq=8',
+        desc: 'G1 真模型 run 539 执行中杀掉 Nginx worker 子进程断开 TCP 流（master <1ms 拉起新 worker，api 始终在线）：Chromium EventSource 保持原 ?after=0 URL，自动在请求头附上 Last-Event-ID: 7，FastAPI 首条补发精确为 seq=8（关闭 STATUS 未决问题 #7）。',
+        hl: { browser: 'node-ok', nginx: 'node-web', api: 'node-ok', pg: 'node-pg' },
+        tx: { 'browser-2': ['原生头 Last-Event-ID: 7', 'good'], 'api-2': ['补发首条 seq = 8 (零重零漏!)', 'good'] },
+        beams: [['browser', 'nginx'], ['nginx', 'api'], ['api', 'pg']]
+      },
+      {
+        title: 'SSE 断线路径 B（API 停机 4.2s 返 502）：useRunStream 自动以 ?after=8 兜底接续',
+        desc: '当 api 短暂停机使 Nginx 返回 HTTP 502 时，浏览器规范强制将 EventSource 置为永久 CLOSED；前端 useRunStream.ts 捕获后每 2s 新建实例请求 /events?after=8，api 启动瞬间即从 seq=9..12 完整接完剩余回答。',
+        hl: { browser: 'node-disp', nginx: 'node-warn', api: 'node-ok' },
+        tx: { 'nginx-2': ['短暂 502 → 恢复后 200 透传', 'hi'], 'browser-2': ['CLOSED → 主动 ?after=8 续完!', 'good'] },
+        beams: [['browser', 'nginx'], ['nginx', 'api']]
+      }
+    ],
+    metrics: [
+      {
+        title: '双端点 5s 抓取：4s 缓存 + 2s 语句超时 + Redis ZCOUNT 只读过滤过期死牌',
+        desc: 'Prometheus 每 5s 抓取 api:8000/metrics 与 dispatcher:9101/metrics：API 侧用单互斥锁缓存 4s 防并发刷爆连接池（池满快速跳过且进程内池水位独立无阻塞输出），Redis 用自身 TIME + ZCOUNT (now_ms +inf 只数未过期的真实持牌数。',
+        hl: { prom: 'node-disp', api: 'node-ok', disp: 'node-ok', pg: 'node-pg' },
+        tx: { 'prom-1': ['scrape api:8000 & disp:9101', 'hi'], 'pg-2': ['ZCOUNT 剔除过期死令牌', 'good'] },
+        beams: [['prom', 'api'], ['prom', 'disp'], ['api', 'pg']]
+      },
+      {
+        title: 'L3a-3 主模型全 502 免费切 GLM：Attempt 告警点亮提醒排查，终端交付告警保持静默',
+        desc: '主模型 DeepSeek 连续 3 题返回 502，L3 同事务免费切 GLM 3/3 完题：metrics.py 用 NOT EXISTS (trigger=retry) 合并执行链，MarginAttemptFailureRateHigh (warning) 30s 后准时 firing 提醒修主网关，而 MarginFinalDeliveryFailureRateHigh (critical) 全程保持 inactive！',
+        hl: { worker: 'node-ok', pg: 'node-pg', prom: 'node-warn' },
+        tx: { 'worker-1': ['DeepSeek 502 → 免费切 GLM 3/3!', 'good'], 'prom-2': ['Attempt=FIRING · Delivery=INACTIVE', 'good'] },
+        beams: [['worker', 'pg'], ['pg', 'api'], ['api', 'prom']]
+      },
+      {
+        title: 'L3a-7 停启 Dispatcher：API 指标互不牵连，告警完整走通 pending → firing → resolved',
+        desc: '停止 dispatcher 后 api:8000/metrics 仍稳定返回 200；Prometheus 经 15s for 窗口将 MarginDispatcherDown 从 pending 推入 firing；重启 dispatcher 完成巡检后告警自动恢复 resolved。',
+        hl: { disp: 'node-warn', api: 'node-ok', prom: 'node-ok' },
+        tx: { 'disp-2': ['stop → pending → firing → start', 'warn'], 'prom-1': ['恢复后自动回归 INACTIVE (7)', 'good'] },
+        beams: [['prom', 'disp'], ['prom', 'api']]
+      }
+    ],
+    cascade: [
+      {
+        title: '第 1～2 道防线（L1 + L2）：单次调用退牌退避 63 次 + 流缺 [DONE] 原地重做 30 次',
+        desc: 'L3b 12 并发混压中，遇到首包前 429 或偶发 compose 502 时，L1 先退还 Redis 并发牌再退避重借（拦截 63 次）；遇到已进 200 流后漏 [DONE] EOF 时，L2 推 retry=1 清残片并原地重做本轮（拦截 30 次），此前已写步骤毫发无损。',
+        hl: { worker: 'node-ok', pg: 'node-pg' },
+        tx: { 'worker-1': ['L1 退牌重试 63 次 · L2 重做 30 次', 'good'], 'pg-2': ['先退牌防死锁 · retry=1 清残片', 'hi'] },
+        beams: [['worker', 'pg']]
+      },
+      {
+        title: '第 3 道防线（L2 → L3 跨层升级）：同一步连续两次断流自动免费切备用模型 GLM 救回',
+        desc: 'L3b 混压中恰好有 1 道题在同一步连续两次命中 6% 流中断（0.36% 概率），耗尽 L2 单轮 1 次重做额度后无缝上抛给 lease.fail，同事务免费创建 Attempt #2 切到 GLM 跑通，使 118 道非取消题达成 100.0% valid 交付！',
+        hl: { worker: 'node-disp', pg: 'node-pg', disp: 'node-ok' },
+        tx: { 'worker-1': ['L2 耗尽 → 上升 L3 切 GLM 救回!', 'good'], 'pg-1': ['免扣配额新建 trigger=retry', 'good'] },
+        beams: [['worker', 'pg'], ['pg', 'disp'], ['disp', 'worker']]
+      },
+      {
+        title: '第 4～5 道防线（L4 + L5）：强杀持牌子进程 99.55s 零重复断点接管 & 65.69s 丢消息补发',
+        desc: 'L3a-5 强杀持牌 Worker 子进程后，99.55s 租约到期由新子进程以 lease_epoch=2 从 checkpoint 接管跑完 step 1..4（第 0 步零重跑），死令牌 216.91s 跨过 TTL 自动消失；L3a-6 清空 MQ 后 65.69s 自动 resend_lost 补发完题。',
+        hl: { disp: 'node-ok', worker: 'node-ok', pg: 'node-pg', prom: 'node-warn' },
+        tx: { 'worker-2': ['99.55s epoch=2 续跑 · 第0步不重!', 'good'], 'disp-2': ['65.69s resend_lost 补发成功!', 'good'] },
+        beams: [['disp', 'pg'], ['disp', 'worker'], ['worker', 'pg']]
+      }
+    ]
+  };
+
+  const DEFAULTS = {
+    'browser-1': '同源访问 / & /api/*', 'browser-2': 'EventSource + useRunStream',
+    'nginx-1': 'resolver 127.0.0.11 valid=10s', 'nginx-2': 'buffering off · /metrics→404',
+    'api-1': 'ProxyHeaders 白名单还原 IP', 'api-2': 'start = max(Last-Event-ID, after)',
+    'pg-1': '0012 时间索引 · 唯一事实源', 'pg-2': 'ZCOUNT (now_ms +inf 活牌',
+    'prom-1': '5s 双端抓取 · 16 条跨 Job on() 规则', 'prom-2': '区分 Attempt 告警 vs 终端交付告警',
+    'disp-1': '有空位才按用户公平轮转派单', 'disp-2': '90s 过期重排 · 60s 丢消息 resend_lost',
+    'worker-1': 'L1 退牌重试 · L2 单轮重做 · L3 切 GLM', 'worker-2': 'L4 checkpoint 断点续跑 · L5 撰写降级'
+  };
+
+  let sc = 'gateway', idx = 0, playing = true, timer = null;
+  const beamsEl = document.getElementById('anim-beams');
+  const dotsEl = document.getElementById('anim-dots');
+  const playBtn = document.getElementById('anim-play');
+
+  function render() {
+    const list = SC[sc];
+    const step = list[idx];
+    Object.keys(DEFAULTS).forEach((k) => {
+      const el = document.getElementById('tx-' + k);
+      if (!el) return;
+      const ov = step.tx && step.tx[k];
+      el.textContent = ov ? ov[0] : DEFAULTS[k];
+      el.setAttribute('class', 'nsub' + (ov && ov[1] ? ' ' + ov[1] : ''));
+    });
+    ['browser', 'nginx', 'api', 'pg', 'prom', 'disp', 'worker'].forEach((n) => {
+      const el = document.getElementById('nd-' + n);
+      const cls = step.hl && step.hl[n] ? 'node-rect node-active ' + step.hl[n] : 'node-rect';
+      el.setAttribute('class', cls);
+    });
+    document.getElementById('anim-badge').textContent = '步骤 ' + (idx + 1) + ' / ' + list.length;
+    document.getElementById('anim-title').textContent = step.title;
+    document.getElementById('anim-desc').textContent = step.desc;
+
+    dotsEl.innerHTML = '';
+    list.forEach((_, i) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'anim-dot' + (i === idx ? ' active' : (i < idx ? ' done' : ''));
+      b.textContent = String(i + 1);
+      b.addEventListener('click', () => { playing = false; updatePlayBtn(); idx = i; render(); });
+      dotsEl.appendChild(b);
+    });
+
+    beamsEl.innerHTML = '';
+    (step.beams || []).forEach(([a, b]) => {
+      const [x1, y1] = POS[a], [x2, y2] = POS[b];
+      const line = document.createElementNS(NS, 'line');
+      line.setAttribute('x1', String(x1)); line.setAttribute('y1', String(y1));
+      line.setAttribute('x2', String(x2)); line.setAttribute('y2', String(y2));
+      line.setAttribute('stroke', '#2563eb');
+      line.setAttribute('class', 'beam-track');
+      line.setAttribute('marker-end', 'url(#arr)');
+      beamsEl.appendChild(line);
+    });
+  }
+
+  function schedule() {
+    clearTimeout(timer);
+    if (!playing) return;
+    timer = setTimeout(() => {
+      idx = (idx + 1) % SC[sc].length;
+      render();
+      schedule();
+    }, 4500);
+  }
+
+  function updatePlayBtn() {
+    playBtn.textContent = playing ? '⏸ 暂停自动播放' : '▶ 继续自动播放';
+    playBtn.classList.toggle('primary', playing);
+    schedule();
+  }
+
+  document.querySelectorAll('#anim-tabs .anim-tab').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#anim-tabs .anim-tab').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      sc = btn.dataset.sc; idx = 0; render(); schedule();
+    });
+  });
+  playBtn.addEventListener('click', () => { playing = !playing; updatePlayBtn(); });
+  document.getElementById('anim-prev').addEventListener('click', () => {
+    playing = false; updatePlayBtn(); idx = (idx - 1 + SC[sc].length) % SC[sc].length; render();
+  });
+  document.getElementById('anim-next').addEventListener('click', () => {
+    playing = false; updatePlayBtn(); idx = (idx + 1) % SC[sc].length; render();
+  });
+
+  render();
+  schedule();
+})();
+</script>
+</body>
+</html>

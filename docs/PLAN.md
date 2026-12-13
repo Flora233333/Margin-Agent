@@ -678,10 +678,10 @@ B2 做 B1 时 kill worker，名额约 3.5 分钟内收回、其余照常完成�
 | **M1.6 投递与对账改造** ✅ | 先 claim 再加载；有空位才发（积压留在 outbox）；对账改为只看时间的重发（退避、3 次后判失败），删水位线和 30 分钟兜底；dispatcher 两个时间合成 10 秒；更正确认期限等注释（见 5.9）；实验中发现并修掉 Celery 重连后预取数卡在 3 的问题（M1.6-7a） | 清空队列后 1 分钟内补发并完成；一次提交 20 道题时 RabbitMQ 就绪数始终接近 0、不出现重发；V1～V11 实验全部通过（结果见 STATUS“M1.6 记录”） | 背压（有空位才发）、至少一次投递、超时与退避 |
 | **M3a 登录和隔离** ✅ | 脚本建账号、argon2 密码、Session cookie、`/auth/*`、当前用户从 cookie 解析、Origin 检查、登录限流、登录页（先出设计稿，三个方案，网页用 A）（见 5.10） | A 看不到 B；退出后旧 cookie 失效；跨站请求被拒；A1～A6 实验通过（2026-10-22 全部一次通过，结果见 STATUS“M3a 记录”） | Session/JWT、XSS/CSRF、滑动窗口限流、Lua |
 | **M3b 治理** ✅ | 模型调用并发上限（Redis + Lua，按模型计数）、第 1 层重试（退避 + 抖动）、每小时提交上限、每人同时 3 道、按用户轮流投递（见 5.10） | 两人各 10 道时 Redis 持牌峰值为 3、0 次 429 失败；B1～B5 通过（B3 的 429 退牌重试由 WSL2 确定性假网关真容器链路验证，结果见 STATUS“M3b 记录”） | 分布式计数器、重试风暴、公平调度、窗口函数 |
-| **M4 可靠性** ✅ | 接管（`attempts.checkpoint` 断点续跑，最多接管 3 次判 `worker_lost`）、监督者心跳（操作预算 + 20m 上限 + 冻满 60s `os._exit(1)` 自杀）、Inspector 过期补投（保留规则 3a + 满槽死租约即释）、取消（`POST /runs/{id}/cancel` + Redis 广播 + 0.5s 断流退牌）、分级重试（单轮超时重做 1 次 + 同事务切备用模型整次重试扣配额）、7 类故障注入测试（见 review/03） | kill worker 后从断点零重复接管完成；主线程卡死自杀自愈；取消后立即断流退牌；7 大故障集成测试与真容器实验 C1～C5 全部通过（结果见 STATUS“M4 记录”） | 分布式锁、fencing token、至少一次 vs 恰好一次 |
+| **M4 可靠性** ✅ | 接管（`attempts.checkpoint` 断点续跑，最多接管 3 次判 `worker_lost`）、监督者心跳（操作预算 + 20m 上限 + 冻满 60s `os._exit(1)` 自杀）、Inspector 过期补投（保留规则 3a + 满槽死租约即释）、取消（`POST /runs/{id}/cancel` + Redis 广播 + 0.5s 断流退牌）、分级重试（单轮超时重做 1 次 + 同事务免扣配额切备用模型整次重试）、7 类故障注入测试（见 review/03） | kill worker 后从断点零重复接管完成；主线程卡死自杀自愈；取消后立即断流退牌；7 大故障集成测试与真容器实验 C1～C5 全部通过（结果见 STATUS“M4 记录”） | 分布式锁、fencing token、至少一次 vs 恰好一次 |
 | **M4.5 检索服务与证据缓存**（待定） | 检索拆成独立服务（语料只加载一份）；证据原文查询加 Redis 缓存（见 5.6）。做不做、怎么做 M4 之后再看 | 待定 | 服务拆分、缓存穿透 / 击穿 / 雪崩 |
 | **M5 评测回放** ✅ | 迁移 `0011`（`llm_calls` 只追加调用账本表，先退牌后写库 + 免 `_fence` 追加 + 流式 TTFT）、`POST /runs` 白名单选模型、`GET /runs/{id}?include_steps=false` 按需瘦身（实测省 `93.25%`）、前端轻量调用明细抽屉、v3 8 类评分器与同链路批量回放脚本、无侵入 `rc6c_v2` 开关与五组 A/B 消融（D1～D6） | 一键同链路回放 E80：`DeepSeek` 与自训 4B `C3` 同获 `61/80 (76.2%)`（`C3` 步数省 `26.8%`、Token 省 `42.5%`、P95 耗时省 `31.2%`），多轮搜索全找齐率 `25%→95% (+70pp)`，20 题语义审计引文真实性 `100%`（结果见 STATUS“M5 记录”） | 评测方法、批处理、全链路成本可观测性、A/B 消融设计 |
-| **M6 交付** | Nginx、CI、README、演示视频、Locust 压测报告；监控告警（`/metrics` + Prometheus + Grafana，规则见 review/m1_review.md 第四章第 10 节） | 一条命令启动；绿色 CI；面板能看到队列积压、补发次数、租约过期数，并能触发告警 | 压测指标、部署、可观测性（指标 / 日志 / 链路追踪）、告警设计 |
+| **M6 交付** ✅ | Web 多阶段镜像 + Nginx 反向代理（动态 DNS、SSE 零缓冲、`X-Forwarded-For` 防伪造、`Last-Event-ID` 原生续传）、三路并行 CI（新增 `deploy` 门禁）、双端点 `/metrics` + 16 条 Prometheus 告警（含 `promtool` 单测）+ Grafana 五层容错大盘、`compose.loadtest.yaml` 真实工具协议假网关与 Locust 三角色压测、门面 README 与演示动图 | `docker compose up -d --build --wait` 一条命令拉起 10 常驻服务；三路绿色 CI；`G1` + `L1a`（16 并发 195/195 = 100% 有效交付、MQ ready=0）+ `L1b` + `L2`（10×202 + 10×429）+ `L3a(1～7)` + `L3b`（混沌混压 118/118 = 100% 有效交付）全部通过（结果见 STATUS“M6 记录”） | 压测指标、反向代理与容器部署、可观测性（指标 / 分级告警 / `promtool` 规则单测） |
 
 **可选（时间够再做）**：B2 工具边界断点续跑（RC6-C 的笔记压缩让快照很小，比 RC6 好做）；
 把十个工具包装成 MCP Server；文档增量入库（pgvector）。
@@ -703,10 +703,10 @@ B2 做 B1 时 kill worker，名额约 3.5 分钟内收回、其余照常完成�
 
 ## 9. 简历条目（只写已验收的）
 
-完成 M1–M5 后的参考写法（数字一律用实测值）：
+完成 M1–M6 后的参考写法（数字一律用实测值）：
 
-> **Margin：可追溯证据的金融长文档 Agent 服务**（Python / FastAPI / PostgreSQL / RabbitMQ / Celery / Redis / React）
+> **Margin：可追溯证据的金融长文档 Agent 服务**（Python / FastAPI / PostgreSQL / RabbitMQ / Celery / Redis / React / Nginx / Prometheus / Grafana）
 > - 自研 10 工具可追溯证据 Agent Harness（写笔记压缩上下文、原文引用校验、确定性计算与错误恢复）与 BM25 + 实体别名 + 向量三路 RRF 检索；在 1.76 万块真实金融语料与 E80 基准上，多轮迭代改写搜索将多文档目标全找齐率从单轮 `25.0%` 提升至 `95.0%`（`+70.0pp`，突破单次静态 RAG `62.5%` 天花板）；LoRA + GRPO 自训 `Qwen3.5-4B (C3)` 在生产同链路评测中以 `76.2% (61/80)` 追平商用 `DeepSeek`，推理步数降低 `26.8%`（`18.34 → 13.43`）、Token 消耗降低 `42.5%`（`436K → 251K`）、P95 耗时降低 `31.2%`。
-> - 基于 FastAPI、PostgreSQL、RabbitMQ、Celery/Redis 将 Harness 服务化：事务 Outbox 保证至少一次投递，`lease_epoch` 围栏防旧 worker 脏写，`attempts.checkpoint` 断点续跑 + 5s 周期巡检与分阶段执行预算及 60s 自杀自愈；以 7 类架构级故障注入测试与 C1～C5 真容器强杀演练验证崩溃后零重复接管，全仓 `332` 项自动化测试守护。
-> - 设计持久事件（PG `LISTEN/NOTIFY`）与瞬时增量（Redis `pub/sub`）两层事件模型驱动 SSE 实时展示思考与工具轨迹；设计先退牌后写库、免围栏追加的 `llm_calls` 调用账本与 `?include_steps=false` 按需瘦身详情接口（实测削减 `93.25%` 重复载荷，`131KB → 8.9KB`）。
-> - Session 认证与多租户隔离，Redis + Lua 分布式带 TTL 信号量按模型统一管控多进程并发，Dispatcher 按用户公平轮转派单，三级容错重试避免重试风暴。
+> - 基于 FastAPI、PostgreSQL、RabbitMQ、Celery/Redis 与 Nginx 同源网关构建高可靠分布式 Agent 服务：事务 Outbox + 有空位才按用户公平轮转派单（16 并发稳态压测采样 `RabbitMQ ready` 峰值 `0`），`lease_epoch` 围栏防旧 worker 脏写，`attempts.checkpoint` 断点续跑 + 5s 监督者阶段预算与 60s 自杀自愈，构建 L1～L5 五层正交容错体系（已落库步骤零重复写入）；全仓 `351` 项自动化测试与三路并行 CI 门禁守护。
+> - 设计持久事件（PG `LISTEN/NOTIFY`）与瞬时增量（Redis `pub/sub`）两层 SSE 事件流（支持浏览器原生 `Last-Event-ID` 与 `?after=` 双路径无损续传）、先退牌后写库且免围栏追加的 `llm_calls` 调用账本（`?include_steps=false` 实测削减 `93.25%` 详情载荷），以及双端点 `/metrics` + 16 条经 `promtool` 单测的 Prometheus 两级失败率分级告警与 Grafana 全景大盘。
+> - 以真实五步工具协议状态机假网关与 Locust 三类角色完成全链路压测与故障演练：16 并发稳态 `195/195 (100%)` 与 12 并发多层混沌混压 `118/118 (100%)` 非取消任务有效交付（`0` 账本不变量违例），`20` 会话栅栏抢 `10` 配额精确返回 `10×202 + 10×429`，强杀持牌子进程 `99.55s` 断点接管完题、清空队列 `65.69s` 自动对账补发。

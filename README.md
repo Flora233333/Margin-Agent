@@ -1,100 +1,172 @@
 # Margin
 
-**可追溯证据的金融长文档 Agent 服务。** 名字取双关：页边（margin）批注证据，也是金融里的保证金/利润率。
+**可追溯证据的金融长文档 Agent 服务**（FastAPI · PostgreSQL/pgvector · RabbitMQ · Celery · Redis · React · Nginx · Prometheus/Grafana）
 
-用户对年报、债券募集说明书、保险条款等长文档提问（跨文档、跨年度、需要计算），
-Agent 自己检索、阅读原文、核对口径、计算，并给每个结论标注原文出处。
+名字取双关：**页边（margin）批注原文证据**，也是金融里的**保证金 / 利润率**。面向年报、债券募集说明书、监管规则与保险条款等跨文档复杂问答，Agent 自主执行多轮检索、整行边界阅读、引文逐字核验、写工作笔记压缩上下文与确定性计算，为每一句结论在页边挂出可核对的原文卡片。
 
-> 当前阶段：M4 完成。提交 → RabbitMQ → 后台 worker 执行 → 每一步带断点落库 → SSE 推送的服务闭环已跑通；账号密码登录与数据隔离、按模型全局并发信号量与分级重试（响应头前退避 → 单轮超时重做 1 次 → 主循环临时故障自动重跑 1 次并按配置切备用模型）、每人每小时 20 次配额、每人同时最多 3 道与公平轮转投递、worker 崩溃/主线程卡死后的断点接管自愈（监督者预算 + 60s 自杀 + 最多接管 3 次）以及用户主动取消断流均已就绪。下一步待作者 review M4 后定 M4.5 / M5。进度见 [STATUS.md](STATUS.md)。
+![Margin 端到端流式思考、页边原文溯源、调用账本与 Grafana 监控演示](docs/assets/margin-demo.gif)
 
-## 结构
+---
 
-```text
-src/margin/
-  harness/      Agent 核心（移植自 RC6-C）：提示词、十个工具、主循环（支持每步断点快照与恢复）
-  retrieval/    检索：BM25 + 实体别名 + 向量（pgvector，30s 端到端截止），RRF 融合
-  llm/          OpenAI 兼容模型客户端（DeepSeek / GLM / vLLM 自训模型，180s 硬截止 + 0.5s 可中断流）
-  api.py        HTTP 接口（FastAPI）：登录、提交、查询、历史列表、重新生成、取消、SSE 事件流；检查 Origin、返回配额
-  auth.py       账号和登录：argon2 密码、服务端 session（cookie 里放令牌，库里只存哈希）
-  ratelimit.py  登录限流：Redis 滑动窗口（Lua）
-  semaphore.py  模型并发治理：Redis 有序集合信号量（Lua）、排队提示与第 1 层退牌退避重试
-  event_hub.py  API 进程里的 PG LISTEN：有新事件时叫醒对应的 SSE 连接
-  live.py       实时思考/排队片段与取消即时广播：worker 与 API 经 Redis pub/sub 协同
-  runs.py       建任务（Outbox + 幂等 + 每小时提交配额）、重新生成、取消、查询、事件
-  lease.py      租约 + epoch：领取与断点接管（3 次封顶）、监督者心跳（操作预算 / 20m 上限 / 60s 自杀）、同事务自动重试、过期补投巡检
-  worker.py     Celery worker：受并发信号量与监督者保护执行 Harness、理解题目与撰写回答，支持断点续跑与即时断流退牌
-  dispatcher.py worker 有空位才按用户公平轮转把 outbox 投递到 RabbitMQ（每人同时最多 3 道）；过期租约补投接管、重发丢失消息
-  models.py     数据库表；结构变更走 migrations/（Alembic）
-  settings.py   配置（MARGIN_* 环境变量 / .env）
-tests/          pytest，假模型 FakeLLM 驱动，不调用真实模型；-m integration 连真实 PG
-scripts/        手动运行脚本（真实语料 + 真实模型）
-web/app/        前端（Vite + React + TypeScript）
-web/design/     前端设计稿（配色、字体、组件样式；本地打开 preview.html）
-docs/           计划、决策记录、移植说明
+## 一、核心工程与算法指标一览
+
+- **351 项全栈自动化测试 + 三路并行 CI 门禁**（`120` 项后端单测 + `148` 项隔离 PG/Redis 集成测试 + `37` 项 Vitest 前端单测 + `46` 项 Playwright 真浏览器 E2E，`backend / frontend / deploy` 并行校验镜像构建、Nginx 反代安全契约与 `promtool` 告警单测）。
+- **自训 4B 准确率追平商用大模型且 Token 降低 42.5%**：在 `1.76` 万块真实金融语料与 E80 生产同链路评测中，多轮改写搜索将多文档目标全找齐率从单轮 `25.0%` 推升至 **`95.0%`（`+70.0pp`）**；LoRA + GRPO 自训 `Qwen3.5-4B (C3)` 以 **`76.2% (61/80)`** 追平 `DeepSeek`，推理步数降低 **`26.8%`**、Token 消耗降低 **`42.5%`**、P95 耗时降低 **`31.2%`**。
+- **五层正交容错与 100% 账本状态一致**：在 16 并发稳态压测（`195` 题）与 12 并发三角色多层故障混压（`129` 题：注入 `429`、流中断、`compose 502` 与主动取消）下，非取消任务有效交付率 **`100.0%`**，数据库账本不变量违例 **`0`**，`RabbitMQ ready` 队列堆积峰值 **`0`**。
+
+---
+
+## 二、系统架构
+
+```mermaid
+flowchart LR
+  Browser["浏览器 SPA"] -->|":8080 静态资源 & /api/* 同源 SSE"| Nginx["Nginx 反向代理<br/>(零缓冲 SSE / 动态 DNS / 防伪造头)"]
+  Nginx --> API["FastAPI (:8000)<br/>Session · Origin · 配额行锁 · /metrics"]
+  API <-->|"事务写 Run+Attempt+Outbox<br/>LISTEN/NOTIFY 持久事件"| PG[("PostgreSQL 18 + pgvector<br/>唯一业务事实源")]
+  API <-->|"登录限流 / 实时思考片段<br/>取消加速广播"| Redis[("Redis 7.4<br/>Lua ZSET 带 TTL 信号量")]
+  Dispatcher["Dispatcher (:9101)<br/>有空位才按用户公平轮转派单<br/>租约过期重排 · 60s 丢消息对账"] <--> PG
+  Dispatcher -->|"Publisher Confirm"| MQ[["RabbitMQ 4"]]
+  MQ --> Worker["Celery Prefork Worker (×4)<br/>10 工具 Harness · 5s 监督者心跳<br/>阶段预算 + 60s 自杀 · 断点续跑"]
+  Worker <--> PG
+  Worker <-->|"借牌 -> 复核租约 -> 调模型 -> 第一顺位退牌"| Redis
+  Worker --> Emb["llama.cpp (:18082)<br/>Qwen3-Embedding-0.6B"]
+  Worker --> LLM["LLM 网关<br/>DeepSeek / GLM / vLLM 自训 4B"]
+  Prom["Prometheus (:9090)<br/>5s 抓取 + 16 条告警规则"] --> API
+  Prom --> Dispatcher
+  Grafana["Grafana (:3000)<br/>五层容错全景大盘"] --> Prom
 ```
 
-## 开发
+---
+
+## 三、快速启动（一条命令拉起完整生产级服务栈）
+
+### 1. 前置准备（首次克隆只需做一次）
+
+1. **环境变量**：复制 [.env.example](.env.example) 为 `.env`，填入上游 OpenAI 兼容模型地址 `MARGIN_LLM_BASE_URL` 与密钥 `MARGIN_LLM_API_KEY`（绝不入库）。
+2. **语料、向量持久化索引与 Embedding 模型**：
+   - `compose.yaml` 默认将宿主机相邻目录 `../finetune/data` 只读挂载到 `worker` 容器 `/data:ro`（由 `.env` 中的 `MARGIN_BLOCKS_PATH`、`MARGIN_MANIFEST_PATH`、`MARGIN_ALIAS_PATH` 指定文件路径，默认对齐 `/data/...`）；
+   - 将 `Qwen3-Embedding-0.6B-Q8_0.gguf` 放入 `models/` 目录（`compose.yaml` 只读挂载给 `embedding` 容器）；
+   - 准备离线预计算的文档块向量 Chroma 持久化目录（集合 `afacpt_canonical_blocks_v1`，默认路径 `.cache/chroma/rc6-local-qwen3emb06b-q8_0-v2/chroma`），供下方脚本一次性导入 PostgreSQL `pgvector`。
+3. **本地 Python 环境**（含一次性向量导入可选组 `dense` 与开发测试组 `dev`）：
+   ```bash
+   conda env create -f environment.yml
+   conda run -n margin python -m pip install -e ".[dense]" --group dev
+   ```
+
+### 2. 一键构建并启动全栈容器
 
 ```bash
-conda env create -f environment.yml                         # 建 conda 环境 margin（Python 3.11）
-conda run -n margin python -m pip install -e . --group dev  # 安装项目和开发工具
-conda run -n margin pytest                                  # 运行测试
-conda run -n margin ruff check src tests scripts            # 代码检查
-```
+# 构建前后端镜像，自动跑完 Alembic 0001~0012 迁移（migrate 0 退出），并拉起 10 个常驻服务直至全部 healthy
+docker compose up -d --build --wait
 
-用真实语料跑一道题：复制 `.env.example` 为 `.env` 并填写，然后
-
-```bash
-conda run -n margin --no-capture-output python scripts/run_episode.py "甲公司2023年营业收入同比增长多少？" --format pct --model DeepSeek
-```
-
-## 启动整套服务
-
-```bash
-# 在 WSL 的 Docker 里起 8 个服务：postgres、rabbitmq、redis、embedding、migrate（迁移后退出）、api、worker、dispatcher
-wsl -d Ubuntu-22.04 -- bash -lc "cd /mnt/d/competition/margin-agent && docker compose up -d --build --wait"
-# 只需一次：把 RC6-C 的向量导入 PG（表由迁移建好）
+# 首次启动后导入一次文档块向量到 pgvector，并给预置账号 dev 设置登录密码（至少 8 位，终端不回显）
 conda run -n margin --no-capture-output python scripts/import_vectors.py .cache/chroma/rc6-local-qwen3emb06b-q8_0-v2/chroma
-```
-
-建账号（没有注册页；`dev` 是迁移预置的开发用户，设了密码才能登录，以前的题都归它）：
-
-```bash
-# 按提示输两遍密码（至少 8 位，不显示）；对已有的用户名再执行一次就是改密码
 conda run -n margin --no-capture-output python scripts/create_user.py dev
 ```
 
-登录、提交一道题、看事件流（接口文档：http://127.0.0.1:8000/docs）。改数据的请求要带允许的 `Origin`（防跨站伪造），
-登录后的请求带上 cookie：
+启动完成后各服务入口（均默认仅绑定本机 `127.0.0.1` 回环保证安全）：
 
-```bash
-O='Origin: http://localhost:5173'
-curl -c jar -H "$O" -H "Content-Type: application/json" -X POST http://127.0.0.1:8000/auth/login \
-     --data-binary @login.json                   # {"username": "dev", "password": "..."}；用完删掉这个文件
-curl -b jar -H "$O" -X POST http://127.0.0.1:8000/runs -H "Content-Type: application/json" -H "Idempotency-Key: demo-1" \
-     -d '{"question": "广晟控股2023年营业收入是多少亿元？", "answer_format": "num"}'
-curl -b jar -N http://127.0.0.1:8000/runs/1/events   # SSE：每完成一步推一条，结束后关闭
-curl -b jar http://127.0.0.1:8000/runs/1             # 完整记录
+| 入口地址 | 服务组件 | 用途说明 |
+|---|---|---|
+| `http://localhost:8080` | **Web + Nginx 网关** | 产品统一访问入口（前端 SPA + `/api/*` 同源反代 + 零缓冲 SSE 事件流） |
+| `http://127.0.0.1:3000` | **Grafana 监控大盘** | 开箱自动加载《Margin — Agent 服务与五层容错监控大盘》（本机默认匿名只读 Viewer） |
+| `http://127.0.0.1:9090` | **Prometheus 告警中心** | 每 `5s` 抓取 `api:8000/metrics` 与 `dispatcher:9101/metrics`，实时评估 16 条告警规则 |
+| `http://127.0.0.1:15672` | **RabbitMQ 管理台** | 查看 `celery` 队列的消费者、预取数与在途未确认消息（账号 `margin`） |
+| `http://127.0.0.1:8000/docs` | **FastAPI OpenAPI** | 后端调试文档（对外生产部署去掉 `8000` 宿主机映射即可完全收归 Nginx 内网） |
+
+---
+
+## 四、Agent 五层正交容错与状态一致性设计
+
+> **状态一致性边界说明**：这五层防线不是“串行盲目重试五次”，而是分别守护 **单次网络调用（L1/L2）→ 整次模型可用性（L3）→ Worker 进程生命周期（L4）→ 外围步骤与队列投递对账（L5）** 的正交防线。系统严格保证 **已落库步骤与业务账本的状态一致性（`lease_epoch` 围栏挡住旧进程脏写，已提交步骤绝不重复落库）**；而在 Worker 崩溃瞬间尚未落库的在途外部模型 HTTP 调用属于“至少一次”，由新代次从最新 `attempts.checkpoint` 接续重做。
+
+| 防线层级 | 守护故障边界 | 核心兜底动作与一致性机制 | 对应监控指标与 Prometheus 告警 |
+|---|---|---|---|
+| **L1 网关前退牌重试** | 单次调用在跨过 HTTP `200` 正文前遇 `429 / 502 / 503` 或建连失败 | **第一顺位退还 Redis 并发令牌** → 按 `Retry-After` 或指数退避 + 抖动睡眠 → 重新借牌复核租约再试（最多 3 次，防占牌死等） | `margin_defense_l1_http_retries_5m`<br/>`MarginLLMUpstreamDegraded` |
+| **L2 单轮流中断重做** | 已进 `200` 流后遇静默读超时、`RemoteProtocolError / ReadError` 或缺 `[DONE]` EOF | 当前轮原地重做 1 次；Redis 实时流携带 `retry=1` 让前端自动丢弃半截思考残片，此前已落库步骤毫发无损 | `margin_defense_l2_turn_retries_5m`<br/>`MarginLLMUpstreamDegraded` |
+| **L3 整题免费切备用模型** | 主循环仍因可重试上游故障失败（首次交题或手动重新生成轮） | `lease.fail` 同事务免费新建 `trigger='retry'` 执行（免扣每小时配额）并自动切换 `MARGIN_LLM_FALLBACK_MODEL`（如 `GLM`），SSE 带 `will_retry=true` 无缝续流 | `margin_defense_l3_attempt_retries_5m`<br/>`MarginAttemptFailureRateHigh`（warning） vs `MarginFinalDeliveryFailureRateHigh`（critical） |
+| **L4 租约监督与断点接管** | Worker 被 `SIGKILL` / OOM，或主线程死锁超阶段预算（`LeaseKeeper` 停租后冻满 `60s` 执行 `os._exit(1)` 自杀） | `90s` 租约到期后巡检重置 `Outbox`（保留规则 3a 自愈窗口）；新 Worker `claim` 推进 `lease_epoch + 1` 从 `attempts.checkpoint` 续跑（满 3 次接管封顶判 `worker_lost`），死令牌由 Redis `210s` TTL 自动收回 | `margin_lease_expired_requeues_total`<br/>`margin_defense_l4_takeovers_5m`<br/>`MarginWorkerTakeoverOccurred` |
+| **L5 外围局部降级 & 队列对账** | ① `understand` 异常；② 向量检索超 `30s`；③ `compose` 报错；④ 无引文二次交卷；⑤ MQ 丢消息 | ① 退回题干前 20 字（记 `degraded=true`）；② 事务级 `statement_timeout` 转可修正 `tool_timeout`；③ 落库 `written.error` 退回短结论 + 引文卡；④ 标 `uncited` 放行；⑤ `60s` 指数退避 `resend_lost` 补发 | `margin_defense_l5_degradations_5m`<br/>`margin_outbox_redeliveries_total`<br/>`MarginOutboxRedelivery` / `MarginDispatchNoProgress` |
+
+![Grafana 四行十六面板全景监控大盘实拍](docs/assets/grafana-m6-overview.png)
+
+---
+
+## 五、实测基准成绩单
+
+### 1. 生产同链路 E80 在线评测与 A/B 消融（M5，4 批共 320 次完整在线 Run）
+
+| 模型与协议配置 | 部署硬件环境 | 标准自动容错准确率 | 跨文档多选 `multi` | 平均工具步数 | 题均总 Token | 执行耗时 P95 | 单请求解码吞吐 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **`DeepSeek` (`rc6c`)** | 商用模型网关 | **`76.2% (61/80)`** | `66.0% (31/47)` | `18.34` | `436.3K` | `86.3s` | — |
+| **`Qwen3.5-4B C3` (`rc6c`)** | 实验室 `4×RTX 3080`（2 副本×TP2） | **`76.2% (61/80)`** | `66.0% (31/47)` | **`13.43` (`-26.8%`)** | **`250.9K` (`-42.5%`)** | **`59.4s` (`-31.2%`)** | `44.87 tok/s` |
+| **`Qwen3.5-4B G4_NoteRL` (`rc6c`)** | Colab 单卡 `NVIDIA L4 24GB` + MTP `k=3` | `71.2% (57/80)` | `63.8% (30/47)` | `13.12` | `247.5K` | `67.1s` | `43.75 tok/s` |
+| **`Qwen3.5-4B G4_NoteRL` (`rc6c_v2`)** | Colab 单卡 `NVIDIA L4 24GB` + MTP `k=3` | `72.5% (58/80)` | **`70.2% (33/47)`** | **`12.70`** | **`241.4K`** | `71.5s`（跨洋隧道） | **`44.63 tok/s`**（破 L4 `34.1` 带宽墙） |
+
+> 补充消融结论：① 四路检索对照中，多轮改写搜索将 40 道多文档题目标全找齐率从单轮 `25.0%` 推升至 `92.5%～97.5%`（突破单次原问题直查 `62.5%` 天花板）；② 双自训 4B 模型互补并集 `C3 ∪ G4_v2` 达 `68/80 (85.0%)`；③ 20 题逐句语义审计中 `DeepSeek` 与 `C3` 已挂引文逐字真实存在率均为 **`100%`**。
+
+### 2. 全网关部署、多租户治理与五层故障演练实测（M6，Locust + 真实五步工具协议网关）
+
+| 实验代号 | 压测 / 故障演练内容 | 核心实测数据与一致性结论 |
+|---|---|---|
+| **G1 网关热恢复 & 双路径续传** | 不重启 `web` 重建 `api` 换 IP；真模型运行中分别杀 Nginx worker 与停 `api` `4.2s` | `api` 换 IP 后 **`2.05s`** 自动重解析恢复 `200`；CDP 抓包实证浏览器原生 `Last-Event-ID: 7 → seq=8` 续传与 `502 → ?after=8 → seq=9..12` 回退全程零重零漏 |
+| **L1a 稳态多租户背压** | `16` 并发用户经 Nginx 交题读流 `45s`（`worker=4`，并发牌 `=4`） | 完成 **`195 / 195 (100.0%)` `valid`**，`0` HTTP 失败、`0` 账本违例；`RabbitMQ ready` 峰值 **`0.0`**、误补发 **`0`**；`submit` P50/P95 **`57 / 64 ms`**，`sse_first_event` P50/P95 **`7 / 20 ms`**，全链路完题 P50/P95 **`760 / 1,500 ms`** |
+| **L1b 公平调度防饿死** | 大户一口气连交 `15` 题占满个人槽位，新用户随后交 `1` 题 | 大户在途严格封顶 **`<= 3`**；新用户按 `(pending_rn=1, NULLS FIRST)` 在第 `8` 顺位发出，**成功插队越过大户后 `8` 道排队题** |
+| **L2 配额行锁原子性** | `10/h` 配额下 `20` 会话 `Barrier(20)` 同步并发异键提交 + 满额幂等校验 | 精确返回 **`10 × 202` + `10 × 429`**（`10` 个 `429` 响应均带正整数 `Retry-After`，`0` 死锁 / `5xx`）；满额后同键同体重放仍返 **`202`**、同键篡改题干返 **`409`** |
+| **L3a 七项单故障告警闭环** | 逐项注入 `429`、流缺 `[DONE]`、主模型全 `502`、`compose 502`、`SIGKILL` 持牌 Worker、清空 MQ、停 `dispatcher` | 主模型全 `502` 时免费切 `GLM` **`3/3 valid`**（仅 `MarginAttemptFailureRateHigh` 点亮，`MarginFinalDeliveryFailureRateHigh` 保持 `inactive`）；`SIGKILL` 持牌子进程后 **`99.55s`** 以 `epoch=2` 零重复接管完题、死牌 **`216.91s`** TTL 自动回收；清空 MQ 后 **`65.69s`** `resend_lost` 补发完题；`dispatcher` 停启完整走通 `pending → firing → resolved` |
+| **L3b 三角色混沌混压** | `12` 并发（普通读流 + 突发大户 + 中途取消）叠加 `8% 429` + `6% 残流` + `8% compose 502` 混压 `40s` | 共 `129` 题：主动取消 `11` 题（`cancel` P50 **`60 ms`**），其余 **`118 / 118 (100.0%)` 全部 `valid`**！后台自动触发 `63` 次 L1 退牌重试 + `30` 次 L2 单轮重做 + `1` 次 L2→L3 跨层升级切 `GLM` 救回，`0` 账本违例 |
+
+---
+
+## 六、目录结构与常用命令
+
+```text
+src/margin/
+  harness/       Agent 十工具循环、提示词协议（rc6c / rc6c_v2）、每步断点快照与单轮重做
+  retrieval/     BM25 + 实体别名 + pgvector 向量三路 RRF 检索（30s 端到端截止预算）
+  llm/           OpenAI 兼容流式客户端（180s 硬截止、0.5s 可中断读片、TTFT 采集）
+  api.py         FastAPI 接口（认证、幂等交题、按需瘦身详情、取消、双层 SSE 流、/metrics）
+  runs.py        事务 Outbox、配额行锁、幂等键比对、REPEATABLE READ 事件补发
+  lease.py       租约 + lease_epoch 围栏、5s 监督者心跳（预算停租 + 60s 自杀）、同事务切备用模型、免围栏记账
+  semaphore.py   Redis ZSET + Lua 带 TTL 分布式并发信号量、第一顺位退牌与 L1 退避重试
+  dispatcher.py  有空位才按用户公平轮转派单、过期租约补投、60s 丢消息对账、:9101/metrics
+  worker.py      Celery prefork 执行入口（并行理解题目 + 主循环 + 撰写带 [n] 回答）
+  metrics.py     纯 ASGI 流耗时中间件 + 4s 缓存 / 2s 超时集群快照与五层容错指标采集器
+  eval.py        answer-contract-v3 八类格式评分器与三套准确率评测汇总
+deploy/          Nginx 反代配置、Prometheus 抓取与 16 条告警规则（含 promtool 单测）、Grafana Provisioning 大盘
+scripts/         建账号、导向量、在线评测回放（eval_replay.py）、真实工具协议假网关与 Locust 压测套件
+web/             React + TypeScript 前端应用（web/app）、多阶段 Dockerfile 与交互设计稿（web/design）
+migrations/      Alembic 数据库迁移脚本（0001 ~ 0012）
+review/          全链路运行导图、M1.6~M6 逐提交代码导读与可视化阶段报告 HTML
 ```
 
-- embedding 模型 `models/Qwen3-Embedding-0.6B-Q8_0.gguf` 不进仓库，需要自己放进去（compose 只读挂载给容器）。
-- RabbitMQ 管理界面：http://127.0.0.1:15672（用户 `margin`，密码是 `.env` 的 `MARGIN_MQ_PASSWORD`，默认 `margin_dev`），
-  能看到任务队列 `celery` 的排队数、消费者数和预取数。
-- 集成测试：`conda run -n margin pytest -m integration`（会新建测试库 margin_test，不碰开发库；需要 PG 和 Redis）。
-- WSL 空闲时会自动关机，服务随之停止；跑长任务时保持一个 WSL 终端开着。
-
-打开前端（服务起好之后）：
+### 本地开发、测试与压测复现
 
 ```bash
-cd web/app
-npm install        # 第一次；依赖只装在 web/app/node_modules
-npm run dev        # http://localhost:5173 （先登录），/api 由 Vite 转发到 127.0.0.1:8000
-npm test           # vitest
+# 1. 后端静态检查、单元测试与隔离库（margin_test）PG/Redis 集成测试
+conda run -n margin ruff check src tests scripts
+conda run -n margin pytest
+conda run -n margin pytest -m integration
+
+# 2. 前端依赖安装、静态检查、组件单测、生产构建与 Playwright E2E（子 shell 执行不改变当前目录）
+(cd web/app && npm ci && npm run lint && npm test && npm run build && npm run e2e)
+
+# 3. 启用无侵入压测覆盖栈（零改动本地 .env）运行 Locust 压测，跑完一键清理恢复
+# ⚠️ 注意：压测与默认栈共用同一开发库，仅在可清理的开发环境中执行！
+#    lt_ 为压测保留用户名空间：seed/warmup 会重置同名 lt_* 账号密码，cleanup 会删除全部 lt_ 前缀账号及其关联业务数据。
+docker compose -f compose.yaml -f compose.loadtest.yaml up -d --wait
+LOADTEST_PASSWORD='<临时随机密码>' conda run -n margin --no-capture-output python scripts/loadtest/run_suite.py warmup
+LOADTEST_PASSWORD='<临时随机密码>' conda run -n margin --no-capture-output python scripts/loadtest/run_suite.py l1a --users 16 --duration 45
+conda run -n margin --no-capture-output python scripts/loadtest/run_suite.py cleanup
+docker compose up -d --remove-orphans --wait
 ```
 
-## 文档
+---
 
-- [docs/PLAN.md](docs/PLAN.md)：后端完整计划（技术栈、架构、里程碑）
-- [docs/DECISIONS.md](docs/DECISIONS.md)：技术决策记录
-- [docs/MIGRATION.md](docs/MIGRATION.md)：RC6-C 移植说明（保留了什么、简化了什么）
-- [AGENTS.md](AGENTS.md)：给 AI 编程助手的工作约定
+## 七、深入阅读与代码导读导航
+
+- **架构与决策主文档**：[docs/PLAN.md](docs/PLAN.md)（架构设计与里程碑蓝图） · [docs/DECISIONS.md](docs/DECISIONS.md)（`D1`～`D36` 全部技术选型与取舍记录） · [STATUS.md](STATUS.md)（各阶段实测基线与演进台账）
+- **五分钟串起整条调用链**：[review/01_运行链路.md](review/01_运行链路.md)
+- **分里程碑逐提交代码导读**：[review/02_代码导读/README.md](review/02_代码导读/README.md)
+  - [M1.6 投递与对账改造](review/02_代码导读/M1.6_投递与对账改造.md) · [M3a 登录和隔离](review/02_代码导读/M3a_登录和隔离.md) · [M3b 多用户资源治理](review/02_代码导读/M3b_治理.md) · [M4 可靠性与断点接管](review/02_代码导读/M4_可靠性.md) · [M5 评测回放与开发者视图](review/02_代码导读/M5_评测回放与开发者视图.md) · [M6 部署压测与监控交付](review/02_代码导读/M6_部署压测与监控交付.md)
+- **交互式阶段报告（本地浏览器打开）**：`review/M1.6_阶段报告.html` ～ `review/M6_阶段报告.html`
