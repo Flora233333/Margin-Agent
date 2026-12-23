@@ -1,49 +1,101 @@
-# Margin-Agent
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero-dark.webp">
+  <img src="docs/assets/readme/hero-light.webp" width="100%" alt="Margin：言必有据。金融长文档 Agent 问答系统，每个数字，都有来处">
+</picture>
 
-**金融长文档 Agent 问答系统**：可追溯原文的 Agent Harness + 异步任务后端
+<p align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/pills-dark.webp">
+  <img src="docs/assets/readme/pills-light.webp" width="88%" alt="技术栈：Python、FastAPI、PostgreSQL、RabbitMQ、Celery、Redis、React、Grafana">
+</picture>
+</p>
 
-面向年报、募集说明书、监管规则、保险条款等金融长文档。用户提出一个跨文档的问题，Agent 自主检索、阅读原文、完成计算，给出带引用的回答；每条引用都能在页边打开对应的原文卡片核对。
+<p align="center">
+  <a href="#看它怎么答题">演示</a> ·
+  <a href="#寻读算证">工作方式</a> ·
+  <a href="#实测结果">实测结果</a> ·
+  <a href="#系统架构">架构</a> ·
+  <a href="#快速启动">快速启动</a> ·
+  <a href="#深入阅读">深入阅读</a>
+</p>
 
-![Margin 端到端流式思考、页边原文溯源、调用账本与 Grafana 监控演示](docs/assets/margin-demo.gif)
+<br>
 
----
+**Margin 是一个金融长文档 Agent 问答系统。** 它面向年报、募集说明书、监管规则和保险条款，自主检索、阅读原文、完成计算，再给出带引用的回答。
 
-## 一、项目概览
+margin 有两个意思：一是页边，读书人在这里批注；二是金融里的保证金、利润率。这个系统做的事也在这里：**在页边为每个结论标出原文**。
 
-### 主要功能
+## 看它怎么答题
 
-- **跨文档问答与指标计算**：支持多轮检索、条款判断、跨期与跨公司计算，计算由确定性工具完成。
-- **原文溯源**：引文逐字核验，回答中的引用对应到原文段落。
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/demo-dark.webp">
+  <img src="docs/assets/readme/demo-light.webp" width="100%" alt="提问比亚迪境外收入增幅，Agent 检索、计算并作答，点击引用后展开对应的年报原文">
+</picture>
+
+<p align="center"><sub>界面实录，内容来自一次真实运行（原耗时 46 秒，画面加速播放）。悬停引用，连线指向来源；点击引用，展开年报原文。</sub></p>
+
+## 寻读算证
+
+<p align="center">
+  <img src="docs/assets/readme/step-seek.webp" width="24%" alt="寻 · 混合检索：BM25、向量、实体别名三路召回，RRF 融合排序">
+  <img src="docs/assets/readme/step-read.webp" width="24%" alt="读 · 原文阅读：按段落和表格整行阅读，用工作笔记压缩上下文">
+  <img src="docs/assets/readme/step-calc.webp" width="24%" alt="算 · 确定性计算：同比、占比、日期交给计算工具，不靠模型心算">
+  <img src="docs/assets/readme/step-prove.webp" width="24%" alt="证 · 引文核验：引文与原文逐字比对，通过后才能成为引用">
+</p>
+
+除了答题，它也是一套完整的后端服务：
+
 - **实时进度**：通过 SSE 推送思考过程和执行步骤，断线后从上次的位置继续。
-- **多用户使用**：登录隔离、每小时配额、按用户公平排队，任务可随时取消。
-- **模型可切换**：通过 OpenAI 兼容接口接入 DeepSeek、GLM，或用 vLLM 部署的自训 Qwen3.5-4B。
+- **多用户**：登录隔离、每小时配额、按用户公平排队，任务可随时取消。
+- **模型可切换**：接入 DeepSeek、GLM，或用 vLLM 部署的自训 Qwen3.5-4B。
 
-### 技术实现
+## 实测结果
 
-| 模块 | 实现 | 技术栈 |
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/stats-dark.webp">
+  <img src="docs/assets/readme/stats-light.webp" width="100%" alt="并发压测 226/226 个任务全部完成；提交接口 P95 延迟 67 ms；自训 4B 模型单题 Token 降低 42.5%，准确率与 DeepSeek 同为 76.2%；354 项自动化测试">
+</picture>
+
+<p align="center"><sub>压测：16 用户、4 个 Worker、45 秒，使用模拟模型接口。Token：自训 4B 对比 DeepSeek，准确率同为 76.2%。</sub></p>
+
+<details>
+<summary><b>展开完整成绩单：320 次在线评测、并发压测与故障演练</b></summary>
+<br>
+
+### 1. 生产同链路 E80 在线评测与 A/B 消融（M5，4 批共 320 次完整在线 Run）
+
+| 模型与协议配置 | 部署硬件环境 | 标准自动容错准确率 | 跨文档多选 `multi` | 平均工具步数 | 题均总 Token | 单轮执行耗时 P95（不含排队） | 单请求解码吞吐 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **`DeepSeek` (`rc6c`)** | 商用模型网关 | **`76.2% (61/80)`** | `66.0% (31/47)` | `18.34` | `436.2K` | `354.2s` | — |
+| **`Qwen3.5-4B C3` (`rc6c`)** | 实验室 `4×RTX 3080`（2 副本×TP2） | **`76.2% (61/80)`** | `66.0% (31/47)` | **`13.43` (`-26.8%`)** | **`250.9K` (`-42.5%`)** | **`243.7s` (`-31.2%`)** | `44.87 tok/s` |
+| **`Qwen3.5-4B G4_NoteRL` (`rc6c`)** | Colab 单卡 `NVIDIA L4 24GB` + MTP `k=3` | `71.2% (57/80)` | `63.8% (30/47)` | `13.12` | `247.5K` | **`216.2s` (`-39.0%`)** | `43.75 tok/s` |
+| **`Qwen3.5-4B G4_NoteRL` (`rc6c_v2`)** | Colab 单卡 `NVIDIA L4 24GB` + MTP `k=3` | `72.5% (58/80)` | **`70.2% (33/47)`** | **`12.70`** | **`241.4K`** | `230.9s`（`-34.8%`，跨洋隧道） | **`44.63 tok/s`**（破 L4 `34.1` 带宽墙） |
+
+> 补充消融结论：① 四路检索对照中，多轮改写搜索将 40 道多文档题目标全找齐率从单轮 `25.0%` 推升至 `92.5%～97.5%`（突破单次原问题直查 `62.5%` 天花板）；② 双自训 4B 模型互补并集 `C3 ∪ G4_v2` 达 `68/80 (85.0%)`；③ 20 题逐句语义审计中 `DeepSeek` 与 `C3` 已挂引文逐字真实存在率均为 **`100%`**。
+
+### 2. 全网关部署、多租户治理与五层故障演练实测（M6，Locust + 真实五步工具协议网关）
+
+| 实验代号 | 压测 / 故障演练内容 | 核心实测数据与一致性结论 |
 |---|---|---|
-| Agent Harness | 工具调用循环、工作笔记、引文核验、断点续跑 | Python |
-| 混合检索 | BM25、向量、实体别名三路召回，RRF 融合 | PostgreSQL + pgvector、Qwen3-Embedding |
-| 异步任务后端 | 事务 Outbox 投递、租约接管、失败重试与备用模型切换 | FastAPI、RabbitMQ、Celery、Redis |
-| 前端 | 流式回答、页边原文卡片、调用记录视图 | React、TypeScript |
-| 部署与监控 | 一条命令启动全部服务，指标大盘与告警 | Docker Compose、Nginx、Prometheus、Grafana |
+| **G1 网关热恢复 & 双路径续传** | 不重启 `web` 重建 `api` 换 IP；真模型运行中分别杀 Nginx worker 与停 `api` `4.2s` | `api` 换 IP 后本次实测 **`2.05s`** 自动重解析恢复 `200`；CDP 抓包实证浏览器原生 `Last-Event-ID: 7 → seq=8` 续传与 `502 → ?after=8 → seq=9..12` 回退全程零重零漏 |
+| **L1a 稳态多租户背压** | `16` 并发用户经 Nginx 交题读流 `45s`（4 Worker 全池预热，并发牌 `=4`） | 完成 **`226 / 226 (100.0%)` `valid`**（`694` 次真实 HTTP 请求，`0` 失败、`0` 账本违例）；12+ 道排队背压留在 PG `Outbox`，23 次采样 `RabbitMQ ready` 峰值仅 **`1.0`**（结束归 `0.0`）、误补发 **`0`**；`submit` P50/P95 **`57 / 67 ms`**，`sse_first_event` P50/P95 **`7 / 18 ms`**，终态详情拉取 P50/P95 **`11 / 31 ms`**，含排队端到端完题 P50/P95 **`2,700 / 3,400 ms`** |
+| **L1b 多租户隔离与防饿死** | 大户一口气连交 `15` 题占满个人槽位，新用户随后交 `1` 题 | 大户在途严格封顶 **`<= 3`**；新用户在单人槽位隔离与 `(pending_rn=1, NULLS FIRST)` 轮转下于第 `8` 顺位发出，**越过大户后 `8` 道排队题**，`16/16 valid` |
+| **L2 配额行锁原子性** | `10/h` 配额下 `20` 会话 `Barrier(20)` 同步并发异键提交 + 满额幂等校验 | 精确返回 **`10 × 202` + `10 × 429`**（`10` 个 `429` 响应均带正整数 `Retry-After`，`0` 死锁 / `5xx`）；满额后同键同体重放仍返 **`202`**、同键篡改题干返 **`409`** |
+| **L3a 七项单故障告警闭环** | 逐项注入 `429`、流缺 `[DONE]`、主模型全 `502`、`compose 502`、`SIGKILL` 持牌 Worker、清空 MQ、停 `dispatcher` | 主模型全 `502` 时免费切 `GLM` **`3/3 valid`**（仅 `MarginAttemptFailureRateHigh` 点亮，`MarginFinalDeliveryFailureRateHigh` 保持 `inactive`）；`SIGKILL` 持牌子进程后 **`99.55s`** 以 `epoch=2` 零重复接管完题、死牌 **`216.91s`** 探针确认跨过 `210s` TTL 回收；清空 MQ 后 **`65.69s`** `resend_lost` 补发完题；`dispatcher` 停启完整走通 `pending → firing → resolved` |
+| **L3b 三角色混沌混压** | `12` 并发（普通读流 + 突发大户 + 中途取消）叠加 `8% 429` + `6% 残流` + `8% compose 502` 混压 `40s` | 共 `141` 题：主动取消 `12` 题（取消受理延迟 `cancel_ms` P50/P95 **`59 / 73 ms`**），其余 **`129 / 129 (100.0%)` 全部 `valid`**！假网关命中 `58` 次 `429` + `14` 次 `compose 502` + `30` 次残流，PG 账本精确吻合 `72` 次 L1 退牌重试 + `30` 次 L2 单轮重做，`0` 账本违例 |
 
-### 关键结果
+</details>
 
-| 项目 | 结果 | 测试条件 |
-|---|---|---|
-| 并发压测 | `226 / 226` 个任务全部完成，提交接口 P95 延迟 `67 ms` | 16 用户、4 个 Worker、持续 45 秒，模拟模型接口 |
-| 故障混合压测 | 除主动取消外，`129 / 129` 个任务全部完成 | 12 用户，注入限流、流中断和 502 错误，模拟模型接口 |
-| 自训 4B 模型替换 DeepSeek | 准确率同为 `76.2%`，单题 Token 降低 `42.5%` | 80 道金融问答题，同一套系统在线评测 |
-| 自动化测试 | 共 `354` 项：后端 271、前端 37、浏览器端到端 46 | GitHub Actions |
+## 系统架构
 
-完整数据和测试方法见[第五节](#五实测基准成绩单)。
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/architecture-dark.webp">
+  <img src="docs/assets/readme/architecture-light.webp" width="100%" alt="浏览器经 Nginx 到 FastAPI，任务写入 PostgreSQL，由 Dispatcher 派单到 RabbitMQ，Celery Worker 执行 Agent 并调用模型，每一步写回数据库">
+</picture>
 
-> 名字取自 margin 的两个意思：一是页边，对应在页边批注原文证据；二是金融里的保证金、利润率。
-
----
-
-## 二、系统架构
+<details>
+<summary><b>展开详细组件图</b></summary>
+<br>
 
 ```mermaid
 flowchart LR
@@ -63,9 +115,34 @@ flowchart LR
   Grafana["Grafana (:3000)<br/>五层容错全景大盘"] --> Prom
 ```
 
----
+</details>
 
-## 三、快速启动（一条命令拉起完整生产级服务栈）
+### 出错之后，接着往下跑
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/fault-dark.webp">
+  <img src="docs/assets/readme/fault-light.webp" width="100%" alt="模型限流或网关报错：退还并发令牌，等待后重试。回答传到一半断流：只重做当前这一轮，已完成的步骤保留。主模型持续不可用：自动切换备用模型，不扣用户配额。Worker 进程崩溃：新 Worker 从最近的断点继续执行。检索超时、消息丢失：单步降级，定时对账并补发">
+</picture>
+
+<details>
+<summary><b>展开五层容错的一致性机制、监控指标与告警</b></summary>
+<br>
+
+> **状态一致性边界说明**：这五层防线不是“串行盲目重试五次”，而是分别守护 **单次网络调用（L1/L2）→ 整次模型可用性（L3）→ Worker 进程生命周期（L4）→ 外围步骤与队列投递对账（L5）** 的正交防线。系统严格保证 **已落库步骤与业务账本的状态一致性（`lease_epoch` 围栏挡住旧进程脏写，已提交步骤绝不重复落库）**；而在 Worker 崩溃瞬间尚未落库的在途外部模型 HTTP 调用属于“至少一次”，由新代次从最新 `attempts.checkpoint` 接续重做。
+
+| 防线层级 | 守护故障边界 | 核心兜底动作与一致性机制 | 对应监控指标与 Prometheus 告警 |
+|---|---|---|---|
+| **L1 网关前退牌重试** | 单次调用在跨过 HTTP `200` 正文前遇 `429 / 502 / 503` 或建连失败 | **第一顺位退还 Redis 并发令牌** → 按 `Retry-After` 或指数退避 + 抖动睡眠 → 重新借牌复核租约再试（最多 3 次，防占牌死等） | `margin_defense_l1_http_retries_5m`<br/>`MarginLLMUpstreamDegraded` |
+| **L2 单轮流中断重做** | 已进 `200` 流后遇静默读超时、`RemoteProtocolError / ReadError` 或缺 `[DONE]` EOF | 当前轮原地重做 1 次；Redis 实时流携带 `retry=1` 让前端自动丢弃半截思考残片，此前已落库步骤毫发无损 | `margin_defense_l2_turn_retries_5m`<br/>`MarginLLMUpstreamDegraded` |
+| **L3 整题免费切备用模型** | 主循环仍因可重试上游故障失败（首次交题或手动重新生成轮） | `lease.fail` 同事务免费新建 `trigger='retry'` 执行（免扣每小时配额）并自动切换 `MARGIN_LLM_FALLBACK_MODEL`（如 `GLM`），SSE 带 `will_retry=true` 无缝续流 | `margin_defense_l3_attempt_retries_5m`<br/>`MarginAttemptFailureRateHigh`（warning） vs `MarginFinalDeliveryFailureRateHigh`（critical） |
+| **L4 租约监督与断点接管** | Worker 被 `SIGKILL` / OOM，或主线程死锁超阶段预算（`LeaseKeeper` 停租后冻满 `60s` 执行 `os._exit(1)` 自杀） | `90s` 租约到期后巡检重置 `Outbox`（保留规则 3a 自愈窗口）；新 Worker `claim` 推进 `lease_epoch + 1` 从 `attempts.checkpoint` 续跑（满 3 次接管封顶判 `worker_lost`），死令牌由 Redis `210s` TTL 自动收回 | `margin_lease_expired_requeues_total`<br/>`margin_defense_l4_takeovers_5m`<br/>`MarginWorkerTakeoverOccurred` |
+| **L5 外围局部降级 & 队列对账** | ① `understand` 异常；② 向量检索超 `30s`；③ `compose` 报错；④ 无引文二次交卷；⑤ MQ 丢消息 | ① 退回题干前 20 字（记 `degraded=true`）；② 事务级 `statement_timeout` 转可修正 `tool_timeout`；③ 落库 `written.error` 退回短结论 + 引文卡；④ 标 `uncited` 放行；⑤ `60s` 指数退避 `resend_lost` 补发 | `margin_defense_l5_degradations_5m`<br/>`margin_outbox_redeliveries_total`<br/>`MarginOutboxRedelivery` / `MarginDispatchNoProgress` |
+
+![Grafana 四行十六面板全景监控大盘实拍](docs/assets/grafana-m6-overview.png)
+
+</details>
+
+## 快速启动
 
 ### 1. 前置准备（首次克隆只需做一次）
 
@@ -102,51 +179,13 @@ conda run -n margin --no-capture-output python scripts/create_user.py dev
 | `http://127.0.0.1:15672` | **RabbitMQ 管理台** | 查看 `celery` 队列的消费者、预取数与在途未确认消息（账号 `margin`） |
 | `http://127.0.0.1:8000/docs` | **FastAPI OpenAPI** | 后端调试文档（对外生产部署去掉 `8000` 宿主机映射即可完全收归 Nginx 内网） |
 
----
+## 开发
 
-## 四、Agent 五层正交容错与状态一致性设计
+<a href="https://github.com/Flora233333/Margin-Agent/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Flora233333/Margin-Agent/ci.yml?branch=main&style=flat&label=CI&labelColor=374e63&color=5f8a6e" alt="CI"></a>
 
-> **状态一致性边界说明**：这五层防线不是“串行盲目重试五次”，而是分别守护 **单次网络调用（L1/L2）→ 整次模型可用性（L3）→ Worker 进程生命周期（L4）→ 外围步骤与队列投递对账（L5）** 的正交防线。系统严格保证 **已落库步骤与业务账本的状态一致性（`lease_epoch` 围栏挡住旧进程脏写，已提交步骤绝不重复落库）**；而在 Worker 崩溃瞬间尚未落库的在途外部模型 HTTP 调用属于“至少一次”，由新代次从最新 `attempts.checkpoint` 接续重做。
-
-| 防线层级 | 守护故障边界 | 核心兜底动作与一致性机制 | 对应监控指标与 Prometheus 告警 |
-|---|---|---|---|
-| **L1 网关前退牌重试** | 单次调用在跨过 HTTP `200` 正文前遇 `429 / 502 / 503` 或建连失败 | **第一顺位退还 Redis 并发令牌** → 按 `Retry-After` 或指数退避 + 抖动睡眠 → 重新借牌复核租约再试（最多 3 次，防占牌死等） | `margin_defense_l1_http_retries_5m`<br/>`MarginLLMUpstreamDegraded` |
-| **L2 单轮流中断重做** | 已进 `200` 流后遇静默读超时、`RemoteProtocolError / ReadError` 或缺 `[DONE]` EOF | 当前轮原地重做 1 次；Redis 实时流携带 `retry=1` 让前端自动丢弃半截思考残片，此前已落库步骤毫发无损 | `margin_defense_l2_turn_retries_5m`<br/>`MarginLLMUpstreamDegraded` |
-| **L3 整题免费切备用模型** | 主循环仍因可重试上游故障失败（首次交题或手动重新生成轮） | `lease.fail` 同事务免费新建 `trigger='retry'` 执行（免扣每小时配额）并自动切换 `MARGIN_LLM_FALLBACK_MODEL`（如 `GLM`），SSE 带 `will_retry=true` 无缝续流 | `margin_defense_l3_attempt_retries_5m`<br/>`MarginAttemptFailureRateHigh`（warning） vs `MarginFinalDeliveryFailureRateHigh`（critical） |
-| **L4 租约监督与断点接管** | Worker 被 `SIGKILL` / OOM，或主线程死锁超阶段预算（`LeaseKeeper` 停租后冻满 `60s` 执行 `os._exit(1)` 自杀） | `90s` 租约到期后巡检重置 `Outbox`（保留规则 3a 自愈窗口）；新 Worker `claim` 推进 `lease_epoch + 1` 从 `attempts.checkpoint` 续跑（满 3 次接管封顶判 `worker_lost`），死令牌由 Redis `210s` TTL 自动收回 | `margin_lease_expired_requeues_total`<br/>`margin_defense_l4_takeovers_5m`<br/>`MarginWorkerTakeoverOccurred` |
-| **L5 外围局部降级 & 队列对账** | ① `understand` 异常；② 向量检索超 `30s`；③ `compose` 报错；④ 无引文二次交卷；⑤ MQ 丢消息 | ① 退回题干前 20 字（记 `degraded=true`）；② 事务级 `statement_timeout` 转可修正 `tool_timeout`；③ 落库 `written.error` 退回短结论 + 引文卡；④ 标 `uncited` 放行；⑤ `60s` 指数退避 `resend_lost` 补发 | `margin_defense_l5_degradations_5m`<br/>`margin_outbox_redeliveries_total`<br/>`MarginOutboxRedelivery` / `MarginDispatchNoProgress` |
-
-![Grafana 四行十六面板全景监控大盘实拍](docs/assets/grafana-m6-overview.png)
-
----
-
-## 五、实测基准成绩单
-
-### 1. 生产同链路 E80 在线评测与 A/B 消融（M5，4 批共 320 次完整在线 Run）
-
-| 模型与协议配置 | 部署硬件环境 | 标准自动容错准确率 | 跨文档多选 `multi` | 平均工具步数 | 题均总 Token | 单轮执行耗时 P95（不含排队） | 单请求解码吞吐 |
-|---|---|---:|---:|---:|---:|---:|---:|
-| **`DeepSeek` (`rc6c`)** | 商用模型网关 | **`76.2% (61/80)`** | `66.0% (31/47)` | `18.34` | `436.2K` | `354.2s` | — |
-| **`Qwen3.5-4B C3` (`rc6c`)** | 实验室 `4×RTX 3080`（2 副本×TP2） | **`76.2% (61/80)`** | `66.0% (31/47)` | **`13.43` (`-26.8%`)** | **`250.9K` (`-42.5%`)** | **`243.7s` (`-31.2%`)** | `44.87 tok/s` |
-| **`Qwen3.5-4B G4_NoteRL` (`rc6c`)** | Colab 单卡 `NVIDIA L4 24GB` + MTP `k=3` | `71.2% (57/80)` | `63.8% (30/47)` | `13.12` | `247.5K` | **`216.2s` (`-39.0%`)** | `43.75 tok/s` |
-| **`Qwen3.5-4B G4_NoteRL` (`rc6c_v2`)** | Colab 单卡 `NVIDIA L4 24GB` + MTP `k=3` | `72.5% (58/80)` | **`70.2% (33/47)`** | **`12.70`** | **`241.4K`** | `230.9s`（`-34.8%`，跨洋隧道） | **`44.63 tok/s`**（破 L4 `34.1` 带宽墙） |
-
-> 补充消融结论：① 四路检索对照中，多轮改写搜索将 40 道多文档题目标全找齐率从单轮 `25.0%` 推升至 `92.5%～97.5%`（突破单次原问题直查 `62.5%` 天花板）；② 双自训 4B 模型互补并集 `C3 ∪ G4_v2` 达 `68/80 (85.0%)`；③ 20 题逐句语义审计中 `DeepSeek` 与 `C3` 已挂引文逐字真实存在率均为 **`100%`**。
-
-### 2. 全网关部署、多租户治理与五层故障演练实测（M6，Locust + 真实五步工具协议网关）
-
-| 实验代号 | 压测 / 故障演练内容 | 核心实测数据与一致性结论 |
-|---|---|---|
-| **G1 网关热恢复 & 双路径续传** | 不重启 `web` 重建 `api` 换 IP；真模型运行中分别杀 Nginx worker 与停 `api` `4.2s` | `api` 换 IP 后本次实测 **`2.05s`** 自动重解析恢复 `200`；CDP 抓包实证浏览器原生 `Last-Event-ID: 7 → seq=8` 续传与 `502 → ?after=8 → seq=9..12` 回退全程零重零漏 |
-| **L1a 稳态多租户背压** | `16` 并发用户经 Nginx 交题读流 `45s`（4 Worker 全池预热，并发牌 `=4`） | 完成 **`226 / 226 (100.0%)` `valid`**（`694` 次真实 HTTP 请求，`0` 失败、`0` 账本违例）；12+ 道排队背压留在 PG `Outbox`，23 次采样 `RabbitMQ ready` 峰值仅 **`1.0`**（结束归 `0.0`）、误补发 **`0`**；`submit` P50/P95 **`57 / 67 ms`**，`sse_first_event` P50/P95 **`7 / 18 ms`**，终态详情拉取 P50/P95 **`11 / 31 ms`**，含排队端到端完题 P50/P95 **`2,700 / 3,400 ms`** |
-| **L1b 多租户隔离与防饿死** | 大户一口气连交 `15` 题占满个人槽位，新用户随后交 `1` 题 | 大户在途严格封顶 **`<= 3`**；新用户在单人槽位隔离与 `(pending_rn=1, NULLS FIRST)` 轮转下于第 `8` 顺位发出，**越过大户后 `8` 道排队题**，`16/16 valid` |
-| **L2 配额行锁原子性** | `10/h` 配额下 `20` 会话 `Barrier(20)` 同步并发异键提交 + 满额幂等校验 | 精确返回 **`10 × 202` + `10 × 429`**（`10` 个 `429` 响应均带正整数 `Retry-After`，`0` 死锁 / `5xx`）；满额后同键同体重放仍返 **`202`**、同键篡改题干返 **`409`** |
-| **L3a 七项单故障告警闭环** | 逐项注入 `429`、流缺 `[DONE]`、主模型全 `502`、`compose 502`、`SIGKILL` 持牌 Worker、清空 MQ、停 `dispatcher` | 主模型全 `502` 时免费切 `GLM` **`3/3 valid`**（仅 `MarginAttemptFailureRateHigh` 点亮，`MarginFinalDeliveryFailureRateHigh` 保持 `inactive`）；`SIGKILL` 持牌子进程后 **`99.55s`** 以 `epoch=2` 零重复接管完题、死牌 **`216.91s`** 探针确认跨过 `210s` TTL 回收；清空 MQ 后 **`65.69s`** `resend_lost` 补发完题；`dispatcher` 停启完整走通 `pending → firing → resolved` |
-| **L3b 三角色混沌混压** | `12` 并发（普通读流 + 突发大户 + 中途取消）叠加 `8% 429` + `6% 残流` + `8% compose 502` 混压 `40s` | 共 `141` 题：主动取消 `12` 题（取消受理延迟 `cancel_ms` P50/P95 **`59 / 73 ms`**），其余 **`129 / 129 (100.0%)` 全部 `valid`**！假网关命中 `58` 次 `429` + `14` 次 `compose 502` + `30` 次残流，PG 账本精确吻合 `72` 次 L1 退牌重试 + `30` 次 L2 单轮重做，`0` 账本违例 |
-
----
-
-## 六、目录结构与常用命令
+<details>
+<summary><b>展开目录结构、测试与压测命令</b></summary>
+<br>
 
 ```text
 src/margin/
@@ -192,12 +231,17 @@ conda run -n margin --no-capture-output python scripts/loadtest/run_suite.py cle
 docker compose up -d --remove-orphans --wait
 ```
 
----
+</details>
 
-## 七、深入阅读与代码导读导航
+## 深入阅读
 
 - **架构与决策主文档**：[docs/PLAN.md](docs/PLAN.md)（架构设计与里程碑蓝图） · [docs/DECISIONS.md](docs/DECISIONS.md)（`D1`～`D36` 全部技术选型与取舍记录） · [STATUS.md](STATUS.md)（各阶段实测基线与演进台账）
 - **五分钟串起整条调用链**：[review/01_运行链路.md](review/01_运行链路.md)
 - **分里程碑逐提交代码导读**：[review/02_代码导读/README.md](review/02_代码导读/README.md)
   - [M1.6 投递与对账改造](review/02_代码导读/M1.6_投递与对账改造.md) · [M3a 登录和隔离](review/02_代码导读/M3a_登录和隔离.md) · [M3b 多用户资源治理](review/02_代码导读/M3b_治理.md) · [M4 可靠性与断点接管](review/02_代码导读/M4_可靠性.md) · [M5 评测回放与开发者视图](review/02_代码导读/M5_评测回放与开发者视图.md) · [M6 部署压测与监控交付](review/02_代码导读/M6_部署压测与监控交付.md)
 - **交互式阶段报告（本地浏览器打开）**：`review/M1.6_阶段报告.html` ～ `review/M6_阶段报告.html`
+
+<br>
+
+<p align="center"><img src="docs/assets/readme/scroll.webp" width="100%" alt="山水手卷：孤舟缓行，飞雁掠过"></p>
+<p align="center"><sub>朱丝系卷，落墨有据</sub></p>
