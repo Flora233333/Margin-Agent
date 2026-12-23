@@ -142,7 +142,7 @@ details .body { padding: 0 18px 12px; }
 <!-- ============================================================ -->
 <h2 id="why">一、为什么做</h2>
 
-<p>M3a 之后多个人能同时登录用了，但如果没有资源治理，马上会遇到两头堵死的问题：一头是下游模型网关会被多进程并发打爆（以前 run 62 做到第 9 步被学校网关 <code>429</code> 直接作废）；另一头是一个人连交几十道题会把所有 worker 占满，后来的用户只能排在几十道题后面干等。</p>
+<p>M3a 之后多个人能同时登录用了，但如果没有资源治理，马上会遇到两头堵死的问题：一头是下游模型网关会被多进程并发打爆（以前 run 62 做到第 9 步被模型网关 <code>429</code> 直接作废）；另一头是一个人连交几十道题会把所有 worker 占满，后来的用户只能排在几十道题后面干等。</p>
 
 <div class="cols">
 <div class="card">
@@ -152,7 +152,7 @@ details .body { padding: 0 18px 12px; }
   <div class="arrow">↓</div>
   <div class="s bad">4 个 worker 子进程各跑主循环 + 后台“理解题目”线程 → 峰值 8 个请求同时扑向网关</div>
   <div class="arrow">↓</div>
-  <div class="s bad">学校网关 ≥ 4 并发就回 <code>429</code> → 没有单步重试，做到第 9 步的题直接判失败</div>
+  <div class="s bad">模型网关 ≥ 4 并发就回 <code>429</code> → 没有单步重试，做到第 9 步的题直接判失败</div>
   <div class="arrow">↓</div>
   <div class="s bad">网关慢滴水不发换行符时，<code>iter_lines()</code> 与固定单步超时卡住不退</div>
 </div>
@@ -207,7 +207,7 @@ details .body { padding: 0 18px 12px; }
 <div class="card commit">
   <div class="id">bb740e8<br>M3b-7</div>
   <div><b>实验 B1～B5 的记录</b> <span class="tag t-pass">实验</span><br>
-  在双副本自训 <code>Qwen3.5-4B + RL LoRA C3</code> 与学校网关 <code>DeepSeek</code>（配 WSL2 确定性 <code>429</code> 假网关）上跑完 B1～B5，全部符合预期，无业务代码修复提交。</div>
+  在双副本自训 <code>Qwen3.5-4B + RL LoRA C3</code> 与模型网关 <code>DeepSeek</code>（配 WSL2 确定性 <code>429</code> 假网关）上跑完 B1～B5，全部符合预期，无业务代码修复提交。</div>
 </div>
 <div class="card commit">
   <div class="id">M3b-8</div>
@@ -301,7 +301,7 @@ _call_with_retry（最多重试 3 次）：
 <!-- ============================================================ -->
 <h2 id="exp">五、实验 B1～B5</h2>
 
-<p>环境：WSL2 Docker Compose 全套 8 个服务（迁移至 <code>0009</code>，Redis 开启 AOF）。按作者决定，<b>B1、B2、B4、B5</b> 使用实验室服务器 <code>csu4m</code>（4 × RTX 3080）部署的两个 <code>TP=2</code> 自训 <code>Qwen3.5-4B + GRPO RL LoRA C3</code> 副本（经 WSL SSH 隧道映射为 <code>18080 / 18081</code>，<code>worker</code> 按 <code>attempt_id % 2</code> 分流并共用 <code>model_slots:C3</code> 上限 3）；<b>B3</b> 切回学校网关 <code>DeepSeek</code> 实测 8 并发探针，并配 WSL2 内确定性 <code>429</code> 假网关跑通真容器退牌重试闭环。</p>
+<p>环境：WSL2 Docker Compose 全套 8 个服务（迁移至 <code>0009</code>，Redis 开启 AOF）。按作者决定，<b>B1、B2、B4、B5</b> 使用 GPU 服务器（4 × RTX 3080）部署的两个 <code>TP=2</code> 自训 <code>Qwen3.5-4B + GRPO RL LoRA C3</code> 副本（经 WSL SSH 隧道映射为 <code>18080 / 18081</code>，<code>worker</code> 按 <code>attempt_id % 2</code> 分流并共用 <code>model_slots:C3</code> 上限 3）；<b>B3</b> 切回模型网关 <code>DeepSeek</code> 实测 8 并发探针，并配 WSL2 内确定性 <code>429</code> 假网关跑通真容器退牌重试闭环。</p>
 
 <div class="wrap">
 <table>
@@ -363,7 +363,7 @@ t = 264.7s   5 道同伴题 5 / 5 全部 completed；收尾一次性连借 3 张
 <summary>B3 · 临时调至并发 8 探针 + 真容器确定性 429 退牌退避重试</summary>
 <div class="body">
 <ul>
-  <li><b>真实学校网关 8 并发探针</b>：字节备份 <code>.env</code> 后追加 <code>MARGIN_MODEL_MAX_CONCURRENCY=8</code> 重建 worker（核实生效值为 <code>8</code>），容器内并发发起 8 路受控流式请求，Redis <code>ZCARD model_slots:DeepSeek</code> 峰值冲至 <b><code>8</code></b>。当晚深夜低负载下 8 路单工具流均返 <code>200 OK</code>（未触发真实网关 <code>429</code>）；完整 10 工具题目（&gt;16KB 请求体）遇网关前置 <code>openresty/1.27.1.2</code> 返回 <code>HTTP 500</code>，worker 按设计零重试快速判为 <code>llm_http_500</code>。</li>
+  <li><b>真实模型网关 8 并发探针</b>：字节备份 <code>.env</code> 后追加 <code>MARGIN_MODEL_MAX_CONCURRENCY=8</code> 重建 worker（核实生效值为 <code>8</code>），容器内并发发起 8 路受控流式请求，Redis <code>ZCARD model_slots:DeepSeek</code> 峰值冲至 <b><code>8</code></b>。当晚深夜低负载下 8 路单工具流均返 <code>200 OK</code>（未触发真实网关 <code>429</code>）；完整 10 工具题目（&gt;16KB 请求体）遇网关前置 <code>openresty/1.27.1.2</code> 返回 <code>HTTP 500</code>，worker 按设计零重试快速判为 <code>llm_http_500</code>。</li>
   <li><b>真容器确定性 429 全链路验证</b>：在 WSL2 内起假网关（第 1 次返 <code>429 + Retry-After: 1</code>，第 2 次返无头部的 <code>429</code>，第 3 次起正常返 JSON / SSE <code>[DONE]</code>），提交 run 197 走完容器全链路，<code>worker</code> 同一线程连续打出两条退牌重试日志并最终 <code>completed</code>：</li>
 </ul>
 <pre>[19:09:13,852: WARNING/ForkPoolWorker-2] 模型 DeepSeek 调用遇到临时错误（llm_http_429），已归还名额，1.00 秒后第 1/3 次重试
@@ -397,7 +397,7 @@ t = 264.7s   5 道同伴题 5 / 5 全部 completed；收尾一次性连借 3 张
 </div>
 </details>
 
-<p><b>还原</b>：远端 <code>csu4m</code> 的 <code>m3b_vllm</code> 会话已关（4 张 RTX 3080 显存回到 <code>9 MiB</code>），WSL 隧道、假网关与临时覆盖文件已删，本地服务全部切回原 <code>.env</code>（<code>DeepSeek</code>、上限 3、子进程 4），<code>exp_b*</code> 测试账号与题目全部清理（<code>users</code> 剩 <code>dev</code> 与 <code>m2-other-user</code>，最大 run id 回到 <code>195</code>，Redis 0 键，RabbitMQ 0 积压）。</p>
+<p><b>还原</b>：远端 GPU 服务器的 <code>m3b_vllm</code> 会话已关（4 张 RTX 3080 显存回到 <code>9 MiB</code>），WSL 隧道、假网关与临时覆盖文件已删，本地服务全部切回原 <code>.env</code>（<code>DeepSeek</code>、上限 3、子进程 4），<code>exp_b*</code> 测试账号与题目全部清理（<code>users</code> 剩 <code>dev</code> 与 <code>m2-other-user</code>，最大 run id 回到 <code>195</code>，Redis 0 键，RabbitMQ 0 积压）。</p>
 
 <!-- ============================================================ -->
 <h2 id="codex">六、分阶段 Codex 6.2-Sol XHigh 审查与采纳 / 筛除汇报</h2>
@@ -467,7 +467,7 @@ t = 264.7s   5 道同伴题 5 / 5 全部 completed；收尾一次性连借 3 张
 <tr>
   <td><b>M3b-7</b><br><code>01a2615e</code></td>
   <td>
-    校准导读实验记录中的构造函数真实参数名 <code>default_limit</code>、B3 零值采样 10s 窗口口径与同一线程间隔 <code>1.007s</code> 连续 <code>第 1/3 → 第 2/3 次</code> 重试证据、总表明确“学校网关深夜未触发真实 429，由假网关验证退牌重试”、以及阶段间数据库序列复位说明。
+    校准导读实验记录中的构造函数真实参数名 <code>default_limit</code>、B3 零值采样 10s 窗口口径与同一线程间隔 <code>1.007s</code> 连续 <code>第 1/3 → 第 2/3 次</code> 重试证据、总表明确“模型网关深夜未触发真实 429，由假网关验证退牌重试”、以及阶段间数据库序列复位说明。
   </td>
   <td>要求重跑实验补充每个工具子步骤的中间时间戳——现有微秒级 <code>MONITOR</code> 扫描线、实时查库快照与最终派单序列已完整闭环证明各验收条件。</td>
 </tr>
@@ -618,12 +618,12 @@ t = 264.7s   5 道同伴题 5 / 5 全部 completed；收尾一次性连借 3 张
 </div>
 
 <div class="tcard">
-<div class="check"><input type="checkbox" id="t53"><label for="t53"><b>53. 实验 B1/B2/B4/B5 用双副本自训 Qwen3.5-4B + C3，B3 用学校网关探针 + WSL2 确定性 429 假网关</b></label></div>
+<div class="check"><input type="checkbox" id="t53"><label for="t53"><b>53. 实验 B1/B2/B4/B5 用双副本自训 Qwen3.5-4B + C3，B3 用模型网关探针 + WSL2 确定性 429 假网关</b></label></div>
 <dl class="kv">
-  <dt>这是什么</dt><dd>学校网关单步 ~50s 太慢且当晚深夜未返真实 <code>429</code>、对 10 工具大请求体返 OpenResty <code>500</code>。</dd>
-  <dt>我选了</dt><dd>按你拍板在 <code>csu4m</code> 起双副本自训 <code>C3</code> 跑完 B1/B2/B4/B5；B3 如实记录学校网关 8 并发实测表现，并用 WSL2 真容器假网关验证 <code>Retry-After</code> 与指数退避完整闭环。</dd>
-  <dt>另一种</dt><dd>白天高峰期再对学校网关补撞一次真实 <code>429</code>。</dd>
-  <dt>代价</dt><dd>当晚未在学校网关上观测到野生 <code>429</code>（已由容器级假网关 100% 覆盖代码路径）。</dd>
+  <dt>这是什么</dt><dd>模型网关单步 ~50s 太慢且当晚深夜未返真实 <code>429</code>、对 10 工具大请求体返 OpenResty <code>500</code>。</dd>
+  <dt>我选了</dt><dd>按你拍板在 GPU 服务器 起双副本自训 <code>C3</code> 跑完 B1/B2/B4/B5；B3 如实记录模型网关 8 并发实测表现，并用 WSL2 真容器假网关验证 <code>Retry-After</code> 与指数退避完整闭环。</dd>
+  <dt>另一种</dt><dd>白天高峰期再对模型网关补撞一次真实 <code>429</code>。</dd>
+  <dt>代价</dt><dd>当晚未在模型网关上观测到野生 <code>429</code>（已由容器级假网关 100% 覆盖代码路径）。</dd>
   <dt>我的建议</dt><dd><b>同意。</b></dd>
 </dl>
 </div>

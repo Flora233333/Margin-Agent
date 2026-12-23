@@ -255,7 +255,7 @@ figcaption { font-size: 13px; color: var(--muted); margin-top: 4px; }
 <div class="card commit">
   <div class="id">52aa1f0<br>M4-7</div>
   <div><b>容器全栈与真实模型故障演练记录（C1～C5）</b> <span class="tag t-pass">实验</span><br>
-  在全套 8 容器 + 真实学校网关（<code>DeepSeek</code> 主用 + <code>GLM</code> 备用）+ 真浏览器上保持生产原始 90s 租约与 60s 自杀宽限跑完 C1～C5，全部一次通过，无业务代码修复提交。</div>
+  在全套 8 容器 + 真实模型网关（<code>DeepSeek</code> 主用 + <code>GLM</code> 备用）+ 真浏览器上保持生产原始 90s 租约与 60s 自杀宽限跑完 C1～C5，全部一次通过，无业务代码修复提交。</div>
 </div>
 <div class="card commit">
   <div class="id">dbb3e6b<br>M4-8</div>
@@ -447,7 +447,7 @@ GovernedChatModel 先在 Redis 等模型并发名额（最长 600s，不计阶�
 <div class="cols">
 <div class="card">
 <h4>为什么不在监督线程直接 <code>sock.close()</code> 掐断主线程？</h4>
-<p>学校网关走 HTTPS，底层是 Python 的 <code>ssl.SSLSocket</code>（包裹 C 层 OpenSSL <code>SSL*</code> 结构体）。当主线程正阻塞在 <code>SSL_read</code> 时，如果另一个后台线程并发关闭或销毁同一个 socket，会触发 OpenSSL 未定义行为甚至进程段错误。</p>
+<p>模型网关走 HTTPS，底层是 Python 的 <code>ssl.SSLSocket</code>（包裹 C 层 OpenSSL <code>SSL*</code> 结构体）。当主线程正阻塞在 <code>SSL_read</code> 时，如果另一个后台线程并发关闭或销毁同一个 socket，会触发 OpenSSL 未定义行为甚至进程段错误。</p>
 <p>让读线程自己用 <code>selector.select(0.5)</code> 分片等待可读：平时没挂停止钩子时零额外开销；挂了钩子时哪怕网关一字不吐完全静默，主线程也能在 <b>≤ 0.5 秒</b>内自己醒来检查标志、抛错并在同一条线程里干净关闭 TLS 连接、退还 Redis 名额。</p>
 </div>
 <div class="card">
@@ -515,7 +515,7 @@ POST /api/runs/42/cancel   ──▶ 锁序 Attempt → Run → Outbox（若等�
 <!-- ============================================================ -->
 <h2 id="exp">五、真容器与真实模型故障演练 C1～C5</h2>
 
-<p>环境：WSL2 Docker Compose 全套 8 个服务（迁移至 <code>0010</code>）+ 本地 Vite 前端（<code>http://localhost:5173</code>）+ Playwright Chromium 浏览器真实登录操作，连接真实学校网关（主模型 <code>DeepSeek</code>、备用模型 <code>GLM</code>，并发上限 <code>5</code>、worker 子进程 <code>4</code>）。<b>全部 5 组实验均保持生产原始计时常量</b>（90s 租约、15s 心跳、5s 监督、35s 检索预算、60s 自杀宽限、10s 调度巡检、210s 令牌 TTL），不改短任何生产参数。</p>
+<p>环境：WSL2 Docker Compose 全套 8 个服务（迁移至 <code>0010</code>）+ 本地 Vite 前端（<code>http://localhost:5173</code>）+ Playwright Chromium 浏览器真实登录操作，连接真实模型网关（主模型 <code>DeepSeek</code>、备用模型 <code>GLM</code>，并发上限 <code>5</code>、worker 子进程 <code>4</code>）。<b>全部 5 组实验均保持生产原始计时常量</b>（90s 租约、15s 心跳、5s 监督、35s 检索预算、60s 自杀宽限、10s 调度巡检、210s 令牌 TTL），不改短任何生产参数。</p>
 
 <div class="wrap">
 <table>
@@ -573,7 +573,7 @@ POST /api/runs/42/cancel   ──▶ 锁序 Attempt → Run → Outbox（若等�
 <summary>C4 · DeepSeek 持续 502 → 同事务原子切备用模型 GLM 同流跑完 + 侧栏配额实时 +1（含 20/20 满额封顶对照）</summary>
 <div class="body">
 <ul>
-  <li><b>组 A（<code>run 217</code>，常规配额余量）</b>：提交后配额为 <code>2 / 20</code>；<code>Attempt 230 (DeepSeek)</code> 完成第 0 步后在第 1 轮命中代理持续 <code>502</code>（走满第 1 层退牌重试后抛 <code>llm_http_502</code>）。<code>12:00:55.083785 UTC</code> 同事务写出 <code>seq=5 attempt_failed(will_retry=true)</code> 与 <code>seq=6 attempt_queued(attempt_id=231, trigger='retry', model='GLM')</code>；浏览器同一条 SSE 流无刷新展开 <code>第 2 次执行（自动重试 · GLM）</code>，侧栏实时更新为 <b><code>本小时已用 3 / 20 次</code></b>，真实学校网关 <code>GLM</code> 跑完 5 步输出招商银行 2025 年营业收入 <code>3375.32 亿元</code>。</li>
+  <li><b>组 A（<code>run 217</code>，常规配额余量）</b>：提交后配额为 <code>2 / 20</code>；<code>Attempt 230 (DeepSeek)</code> 完成第 0 步后在第 1 轮命中代理持续 <code>502</code>（走满第 1 层退牌重试后抛 <code>llm_http_502</code>）。<code>12:00:55.083785 UTC</code> 同事务写出 <code>seq=5 attempt_failed(will_retry=true)</code> 与 <code>seq=6 attempt_queued(attempt_id=231, trigger='retry', model='GLM')</code>；浏览器同一条 SSE 流无刷新展开 <code>第 2 次执行（自动重试 · GLM）</code>，侧栏实时更新为 <b><code>本小时已用 3 / 20 次</code></b>，真实模型网关 <code>GLM</code> 跑完 5 步输出招商银行 2025 年营业收入 <code>3375.32 亿元</code>。</li>
   <li><b>组 B（<code>run 219</code>，<code>20 / 20</code> 满额对照）</b>：<code>exp_c4_cap</code> 在第 20 次提交满额时遇同条件 <code>502</code>，<code>lease.fail</code> 在用户行锁下写出 <code>will_retry: false</code>、<code>attemptsCount = 1</code>，配额严格封顶在 <b><code>20 / 20</code></b>，未穿限到 <code>21 / 20</code>。</li>
 </ul>
 <figure><img src="../.cache/m4-experiments/m4_c4_auto_retry_glm.png" alt="C4 同条 SSE 流自动切换 GLM 重试完成且侧栏配额实时变为 3/20"><figcaption><b>C4 实测截图</b>：上方保留第 1 次失败记录（“已自动发起重试。”），下方自动展开 <code>第 2 次执行（自动重试 · GLM）</code> 跑完，左下角侧栏配额实时变为 <code>3 / 20 次</code>。</figcaption></figure>
@@ -639,7 +639,7 @@ t = +374.32s  宿主机轮询观测到终态（PG 于到期 47.5ms 后的 12:15:
   </td>
   <td>
     ① 为心跳线程自己的 <code>renew()</code> 再套一层额外守护子线程（数据库会话已有 <code>statement_timeout=30s</code>，为心跳线程再套子线程徒增复杂度）；<br>
-    ② 魔改 <code>httpcore</code> 内部 HTTPS-in-HTTPS 双层代理隧道连接池私有状态（学校网关/本地 vLLM 不走双层 TLS 隧道，不侵入第三方库私有属性）。
+    ② 魔改 <code>httpcore</code> 内部 HTTPS-in-HTTPS 双层代理隧道连接池私有状态（模型网关/本地 vLLM 不走双层 TLS 隧道，不侵入第三方库私有属性）。
   </td>
 </tr>
 <tr>
@@ -687,7 +687,7 @@ t = +374.32s  宿主机轮询观测到终态（PG 于到期 47.5ms 后的 12:15:
     <b>P1（采纳修复）</b>：主线程在 <code>suspend_phase()</code> 等待后台理解结果时若遇取消且后台线程僵死在不可中断调用里，阶段名被清空会使 60s 强退兜底失效。已加 <code>_wait_understood</code> 可中断等待，并让监督者在触发停止后无论有无阶段名、只要停留满 <code>STUCK_GRACE_SECONDS</code> 未退出即触发 <code>os._exit(1)</code> 回收槽位（附双分支回归测试）。
   </td>
   <td>
-    <b>过滤 2 条 P2</b>：① 19m58s 已算完答案仅因 <code>finish</code> 等行锁跨过 20m 时保留成功结果，不强行作废已算好的答案；② 真实学校网关在 C1/C3/C4 已跑通 &gt;16KB 请求，保留 <code>HTTP 500</code> 切备用模型以覆盖单渠道故障。
+    <b>过滤 2 条 P2</b>：① 19m58s 已算完答案仅因 <code>finish</code> 等行锁跨过 20m 时保留成功结果，不强行作废已算好的答案；② 真实模型网关在 C1/C3/C4 已跑通 &gt;16KB 请求，保留 <code>HTTP 500</code> 切备用模型以覆盖单渠道故障。
   </td>
 </tr>
 </table>
@@ -1041,7 +1041,7 @@ t = +374.32s  宿主机轮询观测到终态（PG 于到期 47.5ms 后的 12:15:
         },
         {
           title: 'Dispatcher 派发 Attempt #2 → Worker 全程改调备用模型 GLM 跑完交卷',
-          desc: 'Dispatcher 将 Outbox#2 投递至 RabbitMQ（pending → sent），Worker 认领（sent → claimed），看到 held.model == "GLM"，改向 model_slots:GLM 借牌调用学校网关 GLM 完整跑通并 lease.finish(completed)。',
+          desc: 'Dispatcher 将 Outbox#2 投递至 RabbitMQ（pending → sent），Worker 认领（sent → claimed），看到 held.model == "GLM"，改向 model_slots:GLM 借牌调用模型网关 GLM 完整跑通并 lease.finish(completed)。',
           hl: { mq: 'node-mq', wmain: 'node-ok', gateway: 'node-ok', browser: 'node-ok' },
           texts: {
             'pg-1': ['attempts: #2 completed (GLM)', 'good'],

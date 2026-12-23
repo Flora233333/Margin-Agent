@@ -1,6 +1,6 @@
 """模型客户端测试：用 httpx.MockTransport 和本地真 socket 模拟网关异常，不发外网请求。
 
-流式样例照着学校网关（vLLM）的真实返回格式写：思考在 delta.reasoning，
+流式样例照着模型网关（vLLM）的真实返回格式写：思考在 delta.reasoning，
 工具参数分多块到达，最后一个 chunk 只带 usage。
 """
 

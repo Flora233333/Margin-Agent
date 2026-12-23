@@ -86,7 +86,7 @@ GET /api/runs/196/events（EventSource 也自动带 cookie）──▶ 同上，
 
 合计：后端单元 71、集成 89；前端单元 23、端到端 33；ruff、lint 无报错。
 
-**实验结果**（M3a-7，compose 全套服务 + 学校网关 DeepSeek，详细记录见“逐步记录”的 M3a-7 一节）：
+**实验结果**（M3a-7，compose 全套服务 + 模型网关 DeepSeek，详细记录见“逐步记录”的 M3a-7 一节）：
 
 | # | 实验 | 结果 |
 |---|---|---|
@@ -528,7 +528,7 @@ curl 不加 Origin：→ 403；加 -H 'Origin: http://localhost:5173' 并带上 
 - `/__expire` 为什么要顺便断开事件流：真 API 只在连接时检查登录，已经连着的流会一直推到这次执行结束；
   要测“过期后重连”这条路径，得让连接断一次（真实环境里是网络抖动、API 重启等）。
 
-### M3a-7：实验验证 A1～A6（compose 全套服务 + Vite + 学校网关 DeepSeek，2026-10-22）
+### M3a-7：实验验证 A1～A6（compose 全套服务 + Vite + 模型网关 DeepSeek，2026-10-22）
 
 **环境**：M3a-6 之后的代码 `docker compose build` + `up -d`（迁移到 0008）；前端 `npx vite --port 5173`；
 浏览器用 Playwright CLI（两个独立会话 = 两个人）；接口用 curl 直连 `127.0.0.1:8000`。

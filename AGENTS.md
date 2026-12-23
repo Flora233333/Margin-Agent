@@ -42,7 +42,7 @@
 | 前端 | Windows，Node 24 + Vite | `npm run dev` |
 | 前端端到端测试 | Windows，本机 Chrome；假 API 和 Vite 由 Playwright 自动起 | `cd web/app && npm run e2e` |
 | 前端设计稿 | 本地浏览器直接打开 `web/design/*.html` | 不发布到任何在线平台 |
-| 自训模型 | 实验室服务器 vLLM，OpenAI 兼容接口 | `.env` 里配 `MARGIN_LLM_BASE_URL` |
+| 自训模型 | GPU 服务器 vLLM，OpenAI 兼容接口 | `.env` 里配 `MARGIN_LLM_BASE_URL` |
 | CI | GitHub Actions（ubuntu） | push 时自动跑 |
 
 ### Python 环境：conda 环境 `margin`

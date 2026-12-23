@@ -343,7 +343,7 @@ with lease.LeaseKeeper(engine, held), ThreadPoolExecutor(1) as pool:
 <!-- ============================================================ -->
 <h2 id="exp">五、实验 V1～V11</h2>
 
-<p>在 compose 全套 8 个服务（postgres、rabbitmq、redis、embedding、migrate、api、worker、dispatcher）+ 学校网关 DeepSeek 上做，worker 4 个子进程。
+<p>在 compose 全套 8 个服务（postgres、rabbitmq、redis、embedding、migrate、api、worker、dispatcher）+ 模型网关 DeepSeek 上做，worker 4 个子进程。
 观察：PG 的 <code>attempts</code> / <code>outbox</code>，<code>rabbitmqctl list_queues</code>，dispatcher / worker 日志，页面逐帧记录和截图。时间都是 UTC。</p>
 
 <div class="wrap">

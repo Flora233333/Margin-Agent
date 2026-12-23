@@ -326,7 +326,7 @@ GET /api/runs/196/events（EventSource 也自动带 cookie）──▶ 同上，
 <!-- ============================================================ -->
 <h2 id="exp">五、实验 A1～A6</h2>
 
-<p>环境：compose 全套服务（迁移到 0008）+ Vite + 学校网关 DeepSeek。两个实验账号 <code>test_a</code>（id 3）、<code>test_b</code>（id 4）用脚本建，
+<p>环境：compose 全套服务（迁移到 0008）+ Vite + 模型网关 DeepSeek。两个实验账号 <code>test_a</code>（id 3）、<code>test_b</code>（id 4）用脚本建，
 密码随机生成、只放在临时目录。页面用 Playwright CLI 开两个独立的浏览器会话（= 两个人），接口用 curl 直连 API。
 API 看到的客户端 IP 都是 Docker 网关 <code>172.18.0.1</code>。实际顺序 A6 → A1 → A2 → A4 → A5（开始）→ A3 → A5（10 分钟窗口过去后）。</p>
 

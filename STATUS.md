@@ -8,13 +8,15 @@
 
 2026-12-24 README 改为图文版：头图、产品演示、四步图、架构图等素材在 docs/assets/readme/，长表格折叠；头图取自登录页动效稿《山水寻证》，经作者同意公开。代码未改动。
 
+2026-12-24 仓库文档与注释脱敏：去掉模型网关、GPU 服务器的单位归属和服务器代号；README 的模型评测表直接展示并精简。未改运行逻辑。
+
 ## 所在阶段：M1.5、M2、M2 补完（A）、M2.5 回答形态、端到端测试和 CI、M1.6 投递与对账改造、M3a 登录和隔离、M3b 多用户资源治理、M4 可靠性、M5 评测回放 + 开发者视图、M6 交付全部完成；作者已 review 完 M1.5（2026-10-13）、M2 / M2.5 和 M1.6（2026-10-21）、M3a（2026-12-10，D32 定稿）、M3b（2026-12-11，D33 定稿）、M4（2026-12-12，D34 定稿）、M5（2026-12-13，D35 定稿）；下一步请作者 review M6 并确认取舍 74～81（M4.5 按需待定）
 
 2026-12-14 M6 交付完成（`c8eba56` … `M6-6`）：后端单测 **122** 项、隔离 PG / Redis 集成测试 **149** 项、前端单测 **37** 项、Playwright 端到端 **46** 项（全仓共 **354** 项自动化测试）全部通过，依赖检查、ruff、oxlint、类型检查、前端生产构建、双 Docker 镜像构建与 `promtool` 告警及 41 条 Grafana PromQL 校验全部通过；10 个常驻容器一键启动验收 `G1`（含 `api` 重建换 IP `2.05s` 自动恢复与真浏览器 CDP 抓包实证原生 `Last-Event-ID` 续传，关闭未决问题 #7）、Locust 多租户并发压测 `L1a / L1b / L2` 与五层容错告警演练 `L3a (1～7) / L3b`、门面 `README.md` 与核心演示动图 `docs/assets/margin-demo.gif` 全部完成，压测临时账号与数据已清理并恢复默认服务栈。
 
-2026-12-13 M5 完成并经作者 review 定稿（`3cf56d9` … `M5-8`）：后端单测 **116** 项、隔离 PG / Redis 集成测试 **138** 项、前端单测 **37** 项、Playwright 端到端 **45** 项（全仓共 **336** 项自动化测试）全部通过，依赖检查、ruff、oxlint、类型检查和前端生产构建全部通过；真容器在线评测 `D1`～`D6`（含 `DeepSeek`、实验室 `4×RTX 3080` `C3`、Colab `NVIDIA L4` `G4_NoteRL + MTP k=3` 在 `rc6c / rc6c_v2` 下的全部 4 批 320 次 E80 在线回放）与 `M5-8` 收尾改进（`CallLedger` `Write Note` 角标 + 进 `200` 流后 `RemoteProtocolError / ReadError` 单轮原地重做）全部完成，并已恢复默认服务配置。
+2026-12-13 M5 完成并经作者 review 定稿（`3cf56d9` … `M5-8`）：后端单测 **116** 项、隔离 PG / Redis 集成测试 **138** 项、前端单测 **37** 项、Playwright 端到端 **45** 项（全仓共 **336** 项自动化测试）全部通过，依赖检查、ruff、oxlint、类型检查和前端生产构建全部通过；真容器在线评测 `D1`～`D6`（含 `DeepSeek`、`4×RTX 3080` `C3`、Colab `NVIDIA L4` `G4_NoteRL + MTP k=3` 在 `rc6c / rc6c_v2` 下的全部 4 批 320 次 E80 在线回放）与 `M5-8` 收尾改进（`CallLedger` `Write Note` 角标 + 进 `200` 流后 `RemoteProtocolError / ReadError` 单轮原地重做）全部完成，并已恢复默认服务配置。
 
-2026-12-12 M4 作者 review 定稿与收尾修复（`M4-9`～`M4-11`）：后端单测 **99** 项、隔离 PG / Redis 集成测试 **133** 项、前端单测 **30** 项、Playwright 端到端 **41** 项（全仓共 **303** 项自动化测试）全部通过，依赖检查、ruff、oxlint、类型检查和前端生产构建全部通过；真容器 + 学校网关 `DeepSeek / GLM` 故障演练 C1～C5 全部通过。
+2026-12-12 M4 作者 review 定稿与收尾修复（`M4-9`～`M4-11`）：后端单测 **99** 项、隔离 PG / Redis 集成测试 **133** 项、前端单测 **30** 项、Playwright 端到端 **41** 项（全仓共 **303** 项自动化测试）全部通过，依赖检查、ruff、oxlint、类型检查和前端生产构建全部通过；真容器 + 模型网关 `DeepSeek / GLM` 故障演练 C1～C5 全部通过。
 
 计划全文见 [docs/PLAN.md](docs/PLAN.md)。
 
@@ -110,7 +112,7 @@ M3b（模型并发上限、重试、配额、轮流投递）不做，开发者�
 
 **实验验证（M1.6-7）怎么做：**
 
-- 在 compose 全套服务 + 真实模型（学校网关 DeepSeek）上做，每个实验在导读里记：操作命令、观察方法、预期、实际、结论。
+- 在 compose 全套服务 + 真实模型（模型网关 DeepSeek）上做，每个实验在导读里记：操作命令、观察方法、预期、实际、结论。
 - 观察手段：PG 查 `attempts` / `outbox`（`status`、`sent_at`、`redeliveries`、`tries`）；
   `wsl docker compose exec rabbitmq rabbitmqctl list_queues name messages_ready messages_unacknowledged consumers`；
   dispatcher / worker 日志；页面用 Playwright CLI 截图。
@@ -220,7 +222,7 @@ STATUS 写“M1.6 记录”（提交范围、实验结果、和方案的差异�
 ## M0.5 记录（真实运行）
 
 0. 前端方案已选定（D14）：简洁风 + 衬线 + 石墨 + 浅色为主，手绘风为候选。
-1. ~~接通真实模型~~（2026-10-04 完成）：学校网关，主用 `DeepSeek`（v4.1-flash），备用 `GLM`（glm5.3-flash），
+1. ~~接通真实模型~~（2026-10-04 完成）：模型网关，主用 `DeepSeek`（v4.1-flash），备用 `GLM`（glm5.3-flash），
    用 `--model` 切换。首次真实运行：“广晟控股 2023 年营业收入”9 轮完成，逐字引用合并利润表，答 1275.99（亿元）。
    网关上三个对话模型都支持工具调用，也接受历史里的 `reasoning_content`。
 2. ~~三类题各跑通~~（2026-10-04 完成）：E80 里挑 7 道开放检索题（数值 2、百分比 2、判断 / 单选 / 多选各 1），
@@ -238,7 +240,7 @@ STATUS 写“M1.6 记录”（提交范围、实验结果、和方案的差异�
 3. ~~LLM 客户端流式输出~~（完成）：`chat(..., on_delta=回调)` 走 SSE，思考逐字回调，工具参数分片拼接，
    最后一块取 usage；`run_episode(on_delta=...)` 给每个片段带上轮次。脚本加 `--stream` 可直接看效果。
 4. ~~向量检索~~（2026-10-04 完成，D15 / D16）：对齐 RC6-C 当前索引 `rc6-local-qwen3emb06b-q8_0-v2`
-   （从实验室服务器拷回，7 个文件 sha256 一致），向量导入 PG（pgvector，精确检索）；查询向量由本机 CPU 上的
+   （从GPU 服务器拷回，7 个文件 sha256 一致），向量导入 PG（pgvector，精确检索）；查询向量由本机 CPU 上的
    llama.cpp（compose 的 embedding 服务，端口 18082）计算。本机重算与 v2 余弦最低 0.99947；
    E80 80 题 search_docs 结果与 Chroma 完全相同 76/80。查询格式修正为“指令 + 空格 + 查询”。
 5. ~~E80 全量~~（2026-10-04 完成）：margin Harness + 三路检索，官方评分器（与服务器 sha256 一致，
@@ -424,7 +426,7 @@ PLAN 里 M2 的验收写的是“演示视频”：这次只留了截图和请�
 ## M2.5 记录（已完成，2026-10-21 已 review）
 
 - **M2.5-0 实验**（2026-10-06，作者确认）：E1–E5 的结果和据此做的调整见 PLAN §5.8“实验结果”、D23。
-  脚本在 `scripts/experiments/m25/`，结果在 `.cache/m25/`（不进仓库）。学校网关 4 并发会被 429 限流，实验改为 2 并发 + 重试。
+  脚本在 `scripts/experiments/m25/`，结果在 `.cache/m25/`（不进仓库）。模型网关 4 并发会被 429 限流，实验改为 2 并发 + 重试。
 - **M2.5-1 引用编号移到后端**：`citations.py`，随 step 事件下发 `citation_no`；迁移 0003 给旧事件补编号。
 - **M2.5-2 理解题目**：迁移 0004（`runs.title`、`answer_label`，`answer_format` 可空）；worker 第一次执行时
   在另一个线程里理解题目、写 `run_understood` 事件，finalize 只在没给格式时等它；重新生成不再调用。
@@ -472,7 +474,7 @@ PLAN 里 M2 的验收写的是“演示视频”：这次只留了截图和请�
 7. M1.6-7a 实验 V8 发现：broker 重连后 Celery 把预取数降到 3 不再调回，关掉这个调低。
 8. M1.6-7 实验 V1～V11 的记录；M1.6-8 收尾文档。
 
-实验（compose 8 个服务 + 学校网关 DeepSeek，2026-10-21，全部通过）：
+实验（compose 8 个服务 + 模型网关 DeepSeek，2026-10-21，全部通过）：
 
 | # | 实验 | 结果 |
 |---|---|---|
@@ -524,7 +526,7 @@ RabbitMQ 和 dispatcher 的分工。
 7. M3a-6 端到端测试：假 API 加账号、session、限流、owner；新增 5 个登录场景。
 8. M3a-7 实验 A1～A6 的记录；M3a-8 收尾文档。
 
-实验（compose 全套服务 + Vite + 学校网关 DeepSeek，2026-10-22，全部一次通过，没有修复提交）：
+实验（compose 全套服务 + Vite + 模型网关 DeepSeek，2026-10-22，全部一次通过，没有修复提交）：
 
 | # | 实验 | 结果 |
 |---|---|---|
@@ -561,27 +563,27 @@ RabbitMQ 和 dispatcher 的分工。
 6. M3b-6（`9f76b04`）前端侧栏底部显示 `本小时已用 X / Y 次` 及满额朱批红进度条；提交、重新生成与收到 `429` 时同源刷新配额；补齐端到端治理测试 `governance.spec.ts`。
 7. M3b-7（`bb740e8`）实验 B1～B5 实测记录；M3b-8 收尾文档与阶段报告。
 
-实验（compose 全套 8 个服务；B1/B2/B4/B5 按作者决定在实验室 `csu4m` 双副本自训 `Qwen3.5-4B + RL LoRA C3` 上执行，B3 在学校网关 `DeepSeek` + WSL2 确定性 `429` 假网关上执行，2026-12-11，全部通过，无代码修复提交）：
+实验（compose 全套 8 个服务；B1/B2/B4/B5 按作者决定在 GPU 服务器双副本自训 `Qwen3.5-4B + RL LoRA C3` 上执行，B3 在模型网关 `DeepSeek` + WSL2 确定性 `429` 假网关上执行，2026-12-11，全部通过，无代码修复提交）：
 
 | # | 实验 | 结果 |
 |---|---|---|
 | B1 | A、B 各提交 10 道（上限 3） | `1,151` 次 `0.5s` `ZCARD model_slots:C3` 采样峰值 **`3`**；`MONITOR` 配对全部 `241` 个持牌区间微秒级最大重叠 **`3`**；双副本分别承接 `111 / 130` 次调用；`0` 次 `429`；**`20 / 20` 全部完成**（共 202 步） |
 | B2 | 执行中 `SIGKILL` 持牌 worker 子进程 | 强杀握有两张令牌的 PID `28` 后令牌当场保留；`99.2s` 判被害执行 `lease_expired`；自借牌起 **`210.56s`**（3.51 分钟）死令牌清除；期间发出 `347` 条 `waiting` 提示，5 道同伴题 **`5 / 5` 完成**，收尾 3 牌可完整同时借出 |
-| B3 | 上限临时调 8 测网关 429 与第 1 层重试并还原 | 学校网关 `DeepSeek` 实测 `ZCARD` 冲至 **`8`**（深夜低负载未触发真实 `429`，10 工具请求遇前置 OpenResty `500` 按设计零重试快速失败）；WSL2 确定性假网关真容器链路走通同一调用连续经历 `Retry-After: 1`（睡 `1.00s`）与指数退避（睡 `2.24s`）退牌重试并 `completed`；还原后上限回 `3`、`.env` `SHA-256` 一致 |
+| B3 | 上限临时调 8 测网关 429 与第 1 层重试并还原 | 模型网关 `DeepSeek` 实测 `ZCARD` 冲至 **`8`**（深夜低负载未触发真实 `429`，10 工具请求遇前置 OpenResty `500` 按设计零重试快速失败）；WSL2 确定性假网关真容器链路走通同一调用连续经历 `Retry-After: 1`（睡 `1.00s`）与指数退避（睡 `2.24s`）退牌重试并 `completed`；还原后上限回 `3`、`.env` `SHA-256` 一致 |
 | B4 | 第 21 次提交配额拦截、幂等回放与窗口滑出 | 提交 + 重新生成累计至 `20 / 20` 后，第 21 次新提交与重新生成均返 `429`（`Retry-After: 3490`、“请 59 分钟后再试”）；旧幂等键回放仍返 `202` 原 `run_id`；滑出窗口后恢复 `202` |
 | B5 | A 先交 10 道、B 再交 1 道（4 槽空余 + 3 槽饱和） | 两组按 `outbox.sent_at` 派单顺序均为 `A1 → A2 → A3 → B1 → A4 … → A10`（`22 / 22` 完成），按数据库记录重建的 A 全程在途峰值严格为 **`3`** |
 
 自动化：后端单元 **83**、集成 **107**（M3b 前 74、90），ruff 无报错；前端 vitest **26**、Playwright e2e **36**（M3b 前 24、34），oxlint 与构建无报错。每个阶段提交前均经 Codex `6.2-Sol XHigh` 只读审查并按可读性优先原则择优采纳（详见阶段报告第六节）。
-动过的环境都已还原：远端 `csu4m` 4 张 RTX 3080 显存释放回 `9 MiB` 空闲基线，WSL 隧道与临时覆盖文件删除，`.env` `SHA-256` 一致，所有 `exp_b*` 账号与题目已删（`users` 回到 `dev` + `m2-other-user`，最大 run id 回到 `195`，Redis 0 键，RabbitMQ 队列 0 积压）。
+动过的环境都已还原：远端 GPU 服务器 4 张 RTX 3080 显存释放回 `9 MiB` 空闲基线，WSL 隧道与临时覆盖文件删除，`.env` `SHA-256` 一致，所有 `exp_b*` 账号与题目已删（`users` 回到 `dev` + `m2-other-user`，最大 run id 回到 `195`，Redis 0 键，RabbitMQ 队列 0 积压）。
 
-和方案的差异：无功能删减；B3 因学校网关深夜未返真实 `429` 而采用“真实网关 8 并发探针 + WSL2 确定性 `429` 假网关真容器链路”组合验证；计划没写清的实现细节见下方“执行中的取舍”42～53。
+和方案的差异：无功能删减；B3 因模型网关深夜未返真实 `429` 而采用“真实网关 8 并发探针 + WSL2 确定性 `429` 假网关真容器链路”组合验证；计划没写清的实现细节见下方“执行中的取舍”42～53。
 
 **2026-12-11 M3b 独立审查（`78b472e..6fc2caa`，共 8 个提交）**
 
 - **P1 已修复**。vLLM 0.24.0 可能在生成错误后仍发送 `[DONE]`。`llm/client.py` 现在先识别 SSE 错误帧，再处理空 `choices`，沿用 `LLMIncompleteStream`。回归测试覆盖半截正文、错误帧、`[DONE]` 依次到达时，撰写回退到短答案，模型只调用一次，名额已归还。
 - **P2 已修复**。`App.refreshQuota` 在切换账号和更新配额前统一校验请求序号及会话版本。Playwright 回归覆盖另一标签页换号后，两次 `/auth/me` 响应倒序返回，验证迟到的旧响应不会覆盖侧栏账号和配额。
 - 两条回归用例在修复前复现失败，修复后通过。后端单测 84 项、隔离 PostgreSQL / Redis 集成测试 107 项、前端单测 26 项、Playwright 37 项通过。Ruff、依赖检查、oxlint 和前端构建通过。
-- B3 的假网关已验证退牌重试。学校 DeepSeek 完整工具链路在原实验返回 `500`，真实网关验收仍待复核。
+- B3 的假网关已验证退牌重试。网关 DeepSeek 完整工具链路在原实验返回 `500`，真实网关验收仍待复核。
 
 **2026-12-11 重新生成的前端修复（DeepSeek，run `196`「查一下美的集团的业绩」）**
 
@@ -608,9 +610,9 @@ RabbitMQ 和 dispatcher 的分工。
 4. M4-4（`b5e4a2e`）`Settings.llm_fallback_model`（代码默认空串，本地 `.env` 配 `GLM`）与 `is_retryable_for_attempt`；首次提交或手动重新生成的主循环遇上游临时错误时，在 `lease.fail` 同一事务内按 `User -> Attempt -> Run -> Outbox` 锁序检查配额余量、扣减 1 次 `20/小时` 配额并新建 `trigger="retry"` 备用模型执行（满 `20/20` 不越界重试），`attempt_failed` 带 `will_retry` + `events_after` 启用 `REPEATABLE READ` 保证同条 SSE 流不断线续推、前端侧栏配额实时刷新。
 5. M4-5（`4786519`）`POST /runs/{id}/cancel` 与 `runs.cancel_run`（循环重锁防漏掉并发自动重试，可选 `attempt_no` 保护跨标签页新开的手工 `regenerate` 并一并取消同轮 `retry`，终态幂等，已扣配额不退）；Redis `attempt:{id}:stop` 短期键 + `run:{id}:stop` 广播（单线程收妥 `SUBSCRIBE` 回执后再查键，收到广播仍调 PG `renew()` 核实唯一事实源）实现亚秒级断流退牌；前端顶栏新增“停止”按钮与中性“已取消”视图。
 6. M4-6（`c330185`）对照 `03_架构对齐与租约方案.md §6` 完成 7 大故障注入集成测试总检，补齐失权 worker 禁派生自动重试、毒任务 4 代全链路封顶、取消等锁穿插自动重试（`pg_blocking_pids` 实测）及自然租约过期与服务端 TCP 断流断言。
-7. M4-7（`52aa1f0`）真容器与学校网关 `DeepSeek / GLM` 故障演练 C1～C5 实测记录；M4-8 收尾文档与阶段报告。
+7. M4-7（`52aa1f0`）真容器与模型网关 `DeepSeek / GLM` 故障演练 C1～C5 实测记录；M4-8 收尾文档与阶段报告。
 
-实验（compose 全套 8 个服务 + Vite 前端 + Playwright Chromium + 学校网关 `DeepSeek` 主用 / `GLM` 备用，保持生产原始 90s 租约与 60s 自杀宽限期，2026-12-11，全部一次通过，无代码修复提交）：
+实验（compose 全套 8 个服务 + Vite 前端 + Playwright Chromium + 模型网关 `DeepSeek` 主用 / `GLM` 备用，保持生产原始 90s 租约与 60s 自杀宽限期，2026-12-11，全部一次通过，无代码修复提交）：
 
 | # | 实验 | 结果 |
 |---|---|---|
@@ -623,7 +625,7 @@ RabbitMQ 和 dispatcher 的分工。
 自动化：后端单元 **95**、集成 **134**（M4 前 84、107），ruff 与 `pip check` 无报错；前端 vitest **30**、Playwright e2e **41**（M4 前 27、40），oxlint 与构建无报错（全仓共 **300** 项自动化测试，M4 新增 **42** 项）。开工前计划与 `M4-1`～`M4-8` 每个阶段提交前均经 Codex `6.2-Sol XHigh` 只读审查并按可读性优先择优采纳（详见阶段报告第六节）。
 动过的环境都已还原：临时 Vite 服务、C3 只读探针挂载与 C4 临时代理容器均已移除，服务栈按原始 `compose.yaml` 重建运行；所有 `exp_c*` 临时账号与题目已删除并复位序列，各表行数与 `max(id)` 与演练前基线快照完全一致（`users` 为 `dev` + `m2-other-user`，`runs` 210 行 / `max_id=212`，Redis 0 键，RabbitMQ 队列 0 积压）；本地 `.env` 保留作者确认的 `MARGIN_MODEL_MAX_CONCURRENCY=5` 与 `MARGIN_LLM_FALLBACK_MODEL=GLM`。
 
-和方案的差异：无功能删减；按作者开工前拍板的 4 项决定落地（流式维持 `60s` 单步读超时 + `0.5s` 可中断轮询、备用模型配置驱动、第 2 层自动重试计入并扣减每小时 20 次配额、顶栏“停止”按钮 + 学校网关演练）；其余实现细节见下方“执行中的取舍”54～64。
+和方案的差异：无功能删减；按作者开工前拍板的 4 项决定落地（流式维持 `60s` 单步读超时 + `0.5s` 可中断轮询、备用模型配置驱动、第 2 层自动重试计入并扣减每小时 20 次配额、顶栏“停止”按钮 + 模型网关演练）；其余实现细节见下方“执行中的取舍”54～64。
 
 ### M4 审查与 P1 收尾修复（2026-12-11 ～ 2026-12-12）
 
@@ -631,7 +633,7 @@ RabbitMQ 和 dispatcher 的分工。
 
 - **P1（已修，M4-9）**：取消时 worker 若恰在等待后台理解结果，`suspend_phase()` 清掉了阶段名导致监督者 60s 强退兜底不触发。现改为：① 主线程通过 `_wait_understood` 轮询 `keeper.check_stop()` 可中断等待后台理解结果，取消/失权立即跳出不进撰写；② 监督者在触发 `stop_reason` 后不再要求必须处于命名 `phase`，只要在同一阶段/收尾点停留满 `STUCK_GRACE_SECONDS` 仍未退出 `with keeper` 即执行 `os._exit(1)` 回收槽位（正常离开原阶段进入收尾时重置计时不误杀）。新增 `test_cancel_while_waiting_on_understanding_exits_fast_or_fires_stuck_kill_when_wedged` 覆盖常规排队快退与后台 `save_understanding` 死锁强退。
 - **P2（按设计不改）**：完成事务 `lease.finish` 等行锁跨过 20 分钟仍写成 `completed`——此时推理与回答撰写均已 100% 算完，保留现成答案优于为死守秒表把好结果作废报错；若等锁超租约期则已有 `_fence` 的状态与 `epoch` 围栏兜底。
-- **P2（按设计不改）**：整次重试将 `HTTP 500` 归为可切备用模型的临时错误——真容器实验 C1 / C3 / C4 已在真实学校网关跑通 >16KB 完整 10 工具请求（证伪“固定 16KB 拦截”），而聚合网关单模型渠道故障常返回 `500`，保留它才能在主模型单渠道崩掉时切备用模型自愈（最坏仅多耗 1 次小时配额且封顶重试 1 次）。
+- **P2（按设计不改）**：整次重试将 `HTTP 500` 归为可切备用模型的临时错误——真容器实验 C1 / C3 / C4 已在真实模型网关跑通 >16KB 完整 10 工具请求（证伪“固定 16KB 拦截”），而聚合网关单模型渠道故障常返回 `500`，保留它才能在主模型单渠道崩掉时切备用模型自愈（最坏仅多耗 1 次小时配额且封顶重试 1 次）。
 
 2026-12-12 独立复查 M4-9（`0e09631`）：后端单元 95 项、隔离 PostgreSQL/Redis 集成 134 项及 Ruff 全通过，包含等模型名额时取消快退、后台保存挂起时触发强退钩子的 P1 回归。另验证一处异常边界：后台任务自身抛出内建 `TimeoutError` 时，`_wait_understood` 会反复读取已结束的 `Future`（**已在 `M4-10` 改用 `wait()` 先判完成再 `result()` 修复**）。
 
@@ -664,10 +666,10 @@ RabbitMQ 和 dispatcher 的分工。
 4. M5-4（`ef5eb82`）`src/margin/eval.py` 完整移植 `answer-contract-v3` 8 类格式规范化与多分量 `text` 条件拆分（与本地 240 份历史 E80 样本 100% 逐题一致），分离 `first_attempt`（首次执行）、`standard_auto`（同模型自动容错）与 `after_manual_regenerate`（最新最终 Attempt，含跨模型备用重试与手动重新生成补交）三套准确率及排队 vs 执行墙钟耗时；新增 `scripts/eval_replay.py` 支持同链路幂等断点续跑、配额 `429` 自动等待与双模型对比表。
 5. M5-5（`30df6f4`）前端 `RunPage` 全程传 `includeSteps: false`，`appliedMetaSeq` + `650ms` 延迟补刷防乱序冲掉账单；回答底部账目行与失败卡下方新增默认折叠的 `CallLedger` 调用明细抽屉。
 6. M5-6a（`76c5fa1`）新增无侵入 `MARGIN_HARNESS_VERSION=rc6c|rc6c_v2` 协议开关（默认 `rc6c` 零改动，协议版本持久化进 `attempts.checkpoint`，旧无字段断点固定回退 `"rc6c"`）；新增四路检索消融脚本 `scripts/eval_retrieval_ablation.py` 与笔记压缩/全历史对照脚本 `scripts/eval_compaction_ablation.py`。
-7. M5-6b & M5-7：完成真容器全量在线评测 `D1`～`D6`（含学校网关 `DeepSeek`、实验室双副本 `C3`、Colab 单卡 `L4` `G4_NoteRL + MTP k=3` 在 `rc6c` 与 `rc6c_v2` 下的全部 4 批 320 次 E80 在线回放；产物保存在 gitignore 目录 `outputs/m5_eval/` 与 `.cache/m5-experiments/`），退卡释放算力并恢复默认 `compose.yaml` 配置，补齐代码导读、阶段报告与文档同步。
+7. M5-6b & M5-7：完成真容器全量在线评测 `D1`～`D6`（含模型网关 `DeepSeek`、双副本 `C3`、Colab 单卡 `L4` `G4_NoteRL + MTP k=3` 在 `rc6c` 与 `rc6c_v2` 下的全部 4 批 320 次 E80 在线回放；产物保存在 gitignore 目录 `outputs/m5_eval/` 与 `.cache/m5-experiments/`），退卡释放算力并恢复默认 `compose.yaml` 配置，补齐代码导读、阶段报告与文档同步。
 8. M5-8：作者实机 review 收尾改进——前端 `CallLedger` 对成功执行 `write_note` 笔记压缩的步骤标注主题色 `Write Note` 角标（仅打在该步最终成功的主循环调用行上）；后端 `harness/loop.py` 将已跨过 `HTTP 200` 响应头后底层 TCP / chunked 闪断的 `httpx.RemoteProtocolError` 与 `httpx.ReadError` 纳入 `TURN_RETRYABLE_ERRORS` 单轮原地重做 1 次，补齐跨网流式断连的低成本恢复闭环。
 
-实验与五组 A/B 消融结果（WSL2 Docker 全套 8 个服务 + 真浏览器 + 学校网关 `DeepSeek` + 实验室双副本 `Qwen3.5-4B C3` + Colab `L4` `G4_NoteRL + MTP k=3`）：
+实验与五组 A/B 消融结果（WSL2 Docker 全套 8 个服务 + 真浏览器 + 模型网关 `DeepSeek` + 双副本 `Qwen3.5-4B C3` + Colab `L4` `G4_NoteRL + MTP k=3`）：
 
 | # | 实验 / 消融 | 结果 |
 |---|---|---|
@@ -694,7 +696,7 @@ RabbitMQ 和 dispatcher 的分工。
 5. M6-5（`c74f232`）在默认真模型栈实录门面演示动图 `docs/assets/margin-demo.gif`（`3.3MB`）与监控大盘插图 `docs/assets/grafana-m6-overview.png`，重写门面 `README.md`，补齐导读总览与 `review/M6_阶段报告.html`，同步 `PLAN / STATUS / DECISIONS (D36)`。
 6. M6-6：经 `gpt-6.3-astra (xhigh)` 事后全局深度审计收官修复——校准 `README.md` 四组 E80 单轮执行耗时 P95 真实值（`354.2s / 243.7s / 216.2s / 230.9s`）；`test_metrics_pg.py` 改用随机专属测试模型名防误删开发机 `DeepSeek` 令牌，`metrics.py` 收紧为独立 1 连接短超时 `REPEATABLE READ` 只读监控池 + 非阻塞刷新锁 + `3.2s` 抓取预算 + 锁外直读业务池水位，并将 `escalate` 单列为 `abstained`；修复 Locust SSE 读尽 EOF + `finally: resp.close()` 与真实提交前 E2E 计时，补齐 Prom 空集返 `None` 门禁、假网关 `detail.raw_quote` 消歧字段及账本闭合检查，4 Worker 全池预热后重跑刷新 `L1a` 与 `L3b` 实测数据。
 
-实验结果（WSL2 Docker 10 常驻服务 + 真浏览器 + 学校网关 `DeepSeek` 及 `compose.loadtest.yaml` 真实五步工具协议网关，2026-12-14）：
+实验结果（WSL2 Docker 10 常驻服务 + 真浏览器 + 模型网关 `DeepSeek` 及 `compose.loadtest.yaml` 真实五步工具协议网关，2026-12-14）：
 
 | # | 实验 | 结果 |
 |---|---|---|
@@ -727,7 +729,7 @@ RabbitMQ 和 dispatcher 的分工。
 2026-10-06 作者试用网页后提出两类问题，方案已在对话里批准（PLAN §7 两行、§5.8、D23）：
 
 1. **M2 补完（A）**：已完成，见上一节。
-2. **M2.5 回答形态（B）**：已完成（M2.5-0～6，导读开头有总览）。自训模型等实验室服务器空出来后用同样的脚本复测。
+2. **M2.5 回答形态（B）**：已完成（M2.5-0～6，导读开头有总览）。自训模型等GPU 服务器空出来后用同样的脚本复测。
 3. **Playwright 端到端测试**：已完成（D26，`web/app/e2e/`，23 个测试）。测试中发现 API 停机重连期间
    “连接中断，正在重连…”每 2 秒闪掉一次，已修（M2.5-8）。
    **CI**：已加 GitHub Actions（D27，`.github/workflows/ci.yml`），push 时跑后端 lint / 单元 / 集成测试和前端 lint / 单元 / 构建 / 端到端。
@@ -851,7 +853,7 @@ M1.5 / M2 执行时遇到、计划里没写清的取舍。每条写“问题 →
 42. **治理用的 Redis 连不上时，拒绝裸奔调模型（该次执行判失败）**（M3b-1/M3b-2，`semaphore.try_acquire`）：
     实时思考片段在 Redis 挂掉时可以降级（只是看不到逐字），但模型并发信号量是防多进程同时扑垮下游网关的唯一闸门，和 M3a 登录限流一样采用“保护失效不放行”。已跑完调用、归还名额时若遇瞬时 Redis 抖动则只记告警不抛错（不覆盖已拿到的回复，靠 210 秒 TTL 收回），同时若归还失败则不进入重试防一人占两张名额。不同意的话：`try_acquire` 捕获 `RedisError` 返回一个特殊放行令牌。
 43. **第 1 层重试只管响应头前的 `429 / 502 / 503` 与连接错误；`HTTP 500`、超长 `Retry-After`（>60s）与进 `200` 流后断线不重试**（M3b-3，`client.is_retryable_before_output`）：
-    `500` 往往是请求体或上游内部错误（如 B3 中学校网关前置 OpenResty 对 >16KB 请求体返回 `500`），原地重试 3 次只会干耗几秒再失败；已跨过 `200 OK` 响应头进入读正文阶段后断线（或缺少 `data: [DONE]` 抛 `LLMIncompleteStream`），无论发没发过文字都不在单步内重发，交给 M4 的整次执行级恢复（主循环因此失败时整次执行判 `failed`；`understand` 和 `compose` 的普通模型报错仍按既有设计降级）。不同意的话：在 `RETRYABLE_STATUS` 里加入 `500` 或 `504`。
+    `500` 往往是请求体或上游内部错误（如 B3 中模型网关前置 OpenResty 对 >16KB 请求体返回 `500`），原地重试 3 次只会干耗几秒再失败；已跨过 `200 OK` 响应头进入读正文阶段后断线（或缺少 `data: [DONE]` 抛 `LLMIncompleteStream`），无论发没发过文字都不在单步内重发，交给 M4 的整次执行级恢复（主循环因此失败时整次执行判 `failed`；`understand` 和 `compose` 的普通模型报错仍按既有设计降级）。不同意的话：在 `RETRYABLE_STATUS` 里加入 `500` 或 `504`。
 44. **每小时 20 次提交配额直接在同一 PG 事务里查 `attempts.created_at`，不另存 Redis**（M3b-4，`runs._check_quota`）：
     提交和重新生成本来就要在 PG 写 `attempts` 行。先锁当前用户的 `users` 行（`FOR NO KEY UPDATE`），先放行不扣配额的分支（幂等键回放、`404`、执行中 `409`），再用 `ix_attempts_created_at` 查近 1 小时记录数——天然与业务写库同提交同回滚，不会出现 Redis 与 PG 双写不一致或 Redis 重启配额清零。代价：每次提交多一次 1 毫秒级的索引查询。
 45. **侧栏配额不在前端本地 `+1` 或后台轮询，登录直取返回配额，页面初始化、提交、重新生成和撞上 `429` 时调 `/auth/me` 刷新**（M3b-6，`App.refreshQuota`）：
@@ -870,8 +872,8 @@ M1.5 / M2 执行时遇到、计划里没写清的取舍。每条写“问题 →
     防止第 3 道因 RabbitMQ 确认超时处于 2 秒退避或待重发时第 4 道越位发出，恢复后冲破 3 道；`seconds_until_due` 复用同一子查询，无合格待发任务时睡 `10s` 不空转。
 52. **跨轮公平轮转用独立小表 `user_dispatch(owner_id, last_sent_at)`（单实例 `dispatcher`），配额锁用 `FOR NO KEY UPDATE`**（M3b-4/M3b-5，迁移 `0009` + `runs.py` + `dispatcher.py`）：
     按 `(pending_rn ASC, last_sent_at ASC NULLS FIRST, outbox.id ASC)` 派单，防止手上挂着 1 道慢题的用户被快题反复插队饿死；游标独立成表加 `FOR NO KEY UPDATE` 让派单等 RabbitMQ 网络确认（含首次插入外键 `KEY SHARE`）期间绝不阻塞同一用户提交新题。
-53. **实验 B1/B2/B4/B5 用实验室双副本自训 `Qwen3.5-4B + C3`，B3 用学校网关 `DeepSeek` 8 并发探针 + WSL2 确定性 `429` 假网关**（M3b-7）：
-    按作者决定部署双副本 `C3` 提升多题并发实验效率，并验证双副本共享同一个 `model_slots:C3` 信号量；B3 如实记录学校网关深夜未返 `429` 与 OpenResty `500` 零重试表现，再在 WSL2 内起确定性假网关跑通真容器 `Retry-After` 与指数退避退牌重试闭环。
+53. **实验 B1/B2/B4/B5 用双副本自训 `Qwen3.5-4B + C3`，B3 用模型网关 `DeepSeek` 8 并发探针 + WSL2 确定性 `429` 假网关**（M3b-7）：
+    按作者决定部署双副本 `C3` 提升多题并发实验效率，并验证双副本共享同一个 `model_slots:C3` 信号量；B3 如实记录模型网关深夜未返 `429` 与 OpenResty `500` 零重试表现，再在 WSL2 内起确定性假网关跑通真容器 `Retry-After` 与指数退避退牌重试闭环。
 
 54～64 是 M4 执行时的取舍（2026-12-11，汇总在 D34；作者 2026-12-12 review 后确认——第 57 条改为系统自动重试免扣配额，其余按原方案通过，D34 定稿）：
 
@@ -940,7 +942,7 @@ M1.5 / M2 执行时遇到、计划里没写清的取舍。每条写“问题 →
 
 ## 未决问题
 
-1. ~~DeepSeek 是否拒绝历史里的 `reasoning_content`~~：学校网关上不拒绝（2026-10-04 实测）。
+1. ~~DeepSeek 是否拒绝历史里的 `reasoning_content`~~：模型网关上不拒绝（2026-10-04 实测）。
    若以后接 DeepSeek 官方 API 再验证一次。
 2. ~~向量检索未在真实环境验证~~：已验证（见上）。
 4. ~~embedding 服务放哪里~~：已放进 compose（D16），Windows 版 llama.cpp 已删除。

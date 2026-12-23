@@ -301,7 +301,7 @@ figcaption { font-size: 13px; color: var(--muted); margin-top: 4px; }
 <!-- ============================================================ -->
 <h2 id="d1">四、D1 轻量开发者视图实机核验与 93.25% 载荷瘦身</h2>
 
-<p>在 WSL2 Docker 全套 8 个容器 + 学校网关真实 <code>DeepSeek</code> 上跑完 26 步金融研报核数题 <code>run_id = 213</code>（<code>res_a_015</code>），用 Playwright Chromium 真浏览器核对页面渲染、接口字节数与 PostgreSQL <code>llm_calls</code> 原表：</p>
+<p>在 WSL2 Docker 全套 8 个容器 + 模型网关真实 <code>DeepSeek</code> 上跑完 26 步金融研报核数题 <code>run_id = 213</code>（<code>res_a_015</code>），用 Playwright Chromium 真浏览器核对页面渲染、接口字节数与 PostgreSQL <code>llm_calls</code> 原表：</p>
 
 <div class="wrap">
 <table>
@@ -323,7 +323,7 @@ figcaption { font-size: 13px; color: var(--muted); margin-top: 4px; }
 
 <h3>5.1 AB-1（D2 vs D3-1）：商用大模型 <code>DeepSeek</code> vs 自训 <code>Qwen3.5-4B C3</code> 同链路 E80 全量对决</h3>
 
-<p>两批次均通过 <code>scripts/eval_replay.py</code> 走完全相同的登录鉴权、Outbox 公平调度、RabbitMQ、Celery 4 子进程、Redis 模型并发信号量、<code>understand + harness + compose</code> 全链路评测 E80 全部 80 题（<code>C3</code> 部署在实验室 <code>csu4m</code> 双副本 RTX 3080 vLLM，并发上限 4；<code>DeepSeek</code> 走学校网关，并发上限 5）：</p>
+<p>两批次均通过 <code>scripts/eval_replay.py</code> 走完全相同的登录鉴权、Outbox 公平调度、RabbitMQ、Celery 4 子进程、Redis 模型并发信号量、<code>understand + harness + compose</code> 全链路评测 E80 全部 80 题（<code>C3</code> 部署在 GPU 服务器双副本 RTX 3080 vLLM，并发上限 4；<code>DeepSeek</code> 走模型网关，并发上限 5）：</p>
 
 <div class="svg-box">
 <svg viewBox="0 0 860 336" width="100%" style="min-width:680px" xmlns="http://www.w3.org/2000/svg">
@@ -387,7 +387,7 @@ figcaption { font-size: 13px; color: var(--muted); margin-top: 4px; }
 
 <div class="wrap">
 <table>
-<tr><th>指标维度</th><th><code>DeepSeek (rc6c)</code> · 学校网关</th><th><code>C3 (rc6c)</code> · 自训 Qwen3.5-4B LoRA GRPO</th><th>A/B 对比结论</th></tr>
+<tr><th>指标维度</th><th><code>DeepSeek (rc6c)</code> · 模型网关</th><th><code>C3 (rc6c)</code> · 自训 Qwen3.5-4B LoRA GRPO</th><th>A/B 对比结论</th></tr>
 <tr><td>首次执行准确率（Attempt #1）</td><td><code>60 / 80</code> (75.0%)</td><td><b><code>61 / 80</code> (76.2%)</b></td><td><code>C3</code> 首次即领先 <code>+1.25pp</code></td></tr>
 <tr><td>标准自动容错准确率（同模型）</td><td><b><code>61 / 80</code> (76.2%)</b></td><td><b><code>61 / 80</code> (76.2%)</b></td><td>M4 同模型自动重试救回 <code>DeepSeek</code> 的 <code>ins_a_002</code>，双模型打平</td></tr>
 <tr><td>分题型准确率（<code>multi / mcq / tf / num / pct / date / text</code>）</td><td><code>31/47 · 11/11 · 7/8 · 8/8 · 1/2 · 2/2 · 1/2</code></td><td><code>31/47 · 11/11 · 7/8 · 7/8 · 1/2 · 2/2 · 2/2</code></td><td>各题型均衡；<code>DeepSeek</code> 数值全对，<code>C3</code> 多分量文本全对</td></tr>
@@ -660,7 +660,7 @@ figcaption { font-size: 13px; color: var(--muted); margin-top: 4px; }
 <table>
 <tr>
   <th>指标维度（全量 E80 在线同链路）</th>
-  <th><code>C3 (rc6c)</code><br><span class="small">实验室 4×RTX 3080 (2副本×TP2, 无 MTP)</span></th>
+  <th><code>C3 (rc6c)</code><br><span class="small">4×RTX 3080 (2副本×TP2, 无 MTP)</span></th>
   <th><code>G4_NoteRL (rc6c)</code><br><span class="small">Colab 单卡 L4 24GB + MTP k=3</span></th>
   <th><code>G4_NoteRL (rc6c_v2)</code><br><span class="small">Colab 单卡 L4 24GB + MTP k=3 + 协议对齐</span></th>
 </tr>
@@ -687,7 +687,7 @@ figcaption { font-size: 13px; color: var(--muted); margin-top: 4px; }
   <li><b>违规结构演化诊断：<code>max_turns</code> 拖延症从 <code>11 → 2</code> 被根治，但暴露出无 KL GRPO 的“翻页原地打转”</b>：拆解违规类型可见，<code>G4_NoteRL (rc6c_v2)</code> 把困扰大模型的 <code>max_turns</code> 超步数从 <code>DeepSeek</code> 的 <code>11</code> 题、<code>rc6c</code> 的 <code>7</code> 题大幅压降至仅 <b><code>2</code> 题</b>；但总分仍比 <code>C3 (61/80)</code> 低 3 题，根因抓在 <b><code>6</code> 道 <code>duplicate_no_progress</code>（如 <code>fin_b_015 / fin_b_016 / reg_b_024</code> 读到长表末尾连续 3 次传相同 <code>row_offset</code> 翻页）与 <code>3</code> 道 <code>repeated_tool_error</code></b>——这是<b>无 KL 散度约束下继续跑专项 GRPO 导致局部采样多样性下降（轻微熵坍缩）</b>的真实指纹，也支撑了线上主力 4B 客观保留 <code>C3</code> 的工程选型决策。</li>
   <li><b>抓出短答案 RL 的“引文偷懒捷径（Reward Hacking）”</b>：统计有效交卷题的 <code>cite</code> 覆盖率发现鲜明梯度——<code>DeepSeek</code> 为 <b><code>98.5% (67/68)</code></b>（均 <code>3.30</code> 条），<code>C3</code> 降至 <b><code>30.7% (23/75)</code></b>，而继续强化上下文预算收敛的 <code>G4_NoteRL</code> 进一步降至 <b><code>5.8%～8.8%</code></b>（模型学会了“<code>read_section</code> 读完直接心算调 <code>finalize</code> 省掉 <code>cite</code> 步数”来拿满分奖励）。这一发现直接串起了 M2.5 与 M5 的闭环价值：① 产品侧 <code>compose</code> 阶段必须保留客观引文核验兜底（零引文时自动诚实声明“未能引用原文核对”）；② 下一代 RL 奖励函数必须把 <code>grounded cite &ge; 1</code> 设为正向奖励门禁。</li>
   <li><b>为什么 <code>G4_NoteRL (rc6c_v2)</code> 写笔记率是 <code>0%</code>？——检索精准化把全场峰值自然压到了 <code>54K</code></b>：<code>G4_NoteRL (rc6c_v2)</code> 首轮搜索全找齐率升至 <b><code>65.0%</code></b>（多轮 <b><code>97.5%</code></b>），把盲目页内搜索 <code>search_in_document</code> 从 <code>DeepSeek</code> 的题均 <code>3.66</code> 次压到 <code>1.95</code> 次，使得 <b>80 题全场最大单步输入峰值仅 <code>54,038</code> Token（较 <code>DeepSeek</code> 的 <code>106,603</code> 直接砍半！）</b>，全程稳居 <code>v4_compact_guarded</code> 的 <code>80K</code> 起扣警戒线之下，实现了“先靠精准检索控体量，超长题再靠笔记兜底”。</li>
-  <li><b>MTP（<code>k=3</code>）投机解码突破单卡访存带宽墙实证</b>：<code>NVIDIA L4</code>（72W）显存带宽仅 <b><code>300 GB/s</code></b>（读取一次 <code>8.8 GB</code> bf16 权重的单 token 物理理论上限仅 <code>~34.1 tok/s</code>）；开启 3-token MTP 一次前向并行验证最多 4 个 token 后，<b>单张 24GB <code>L4</code> 实测单请求解码达 <code>44.63 tok/s</code>，突破单 token 访存带宽上限并 1:1 追平实验室 4 张 <code>RTX 3080</code>（双副本×TP2，单卡带宽 <code>760 GB/s</code>，无 MTP）的 <code>44.87 tok/s</code></b>。同时定位并记录了 <code>vLLM 0.24.0</code> 下 Qwen3.5 GDN + MTP 在 <code>FULL</code> CUDA Graph 捕获期触发 Triton JIT 的坑（切 <code>PIECEWISE</code> 或升级 <code>vLLM 0.34.0</code> 解决）。</li>
+  <li><b>MTP（<code>k=3</code>）投机解码突破单卡访存带宽墙实证</b>：<code>NVIDIA L4</code>（72W）显存带宽仅 <b><code>300 GB/s</code></b>（读取一次 <code>8.8 GB</code> bf16 权重的单 token 物理理论上限仅 <code>~34.1 tok/s</code>）；开启 3-token MTP 一次前向并行验证最多 4 个 token 后，<b>单张 24GB <code>L4</code> 实测单请求解码达 <code>44.63 tok/s</code>，突破单 token 访存带宽上限并 1:1 追平 4 张 <code>RTX 3080</code>（双副本×TP2，单卡带宽 <code>760 GB/s</code>，无 MTP）的 <code>44.87 tok/s</code></b>。同时定位并记录了 <code>vLLM 0.24.0</code> 下 Qwen3.5 GDN + MTP 在 <code>FULL</code> CUDA Graph 捕获期触发 Triton JIT 的坑（切 <code>PIECEWISE</code> 或升级 <code>vLLM 0.34.0</code> 解决）。</li>
   <li><b>跨洋高抖动隧道下的 M3b+M4+M5 容错与记账实战闭环</b>：<code>D3-3</code> 长跑 1 小时期间跨太平洋 WebSocket SSH 隧道发生 <code>68</code> 笔断连（<code>53 ConnectError + 15 RemoteProtocolError</code>），M3b 第 1 层退牌退避重试发起 <b><code>56</code> 次</b>（其中 <code>21</code> 次等 2s 隧道重连当场转 <code>ok</code>），M4 第 2 层新建 <code>Attempt #2</code> 从头重跑接住 <b><code>5</code> 道</b>流中断题目并<b>5/5 完赛、救回 3 道正确答案（<code>55/80 → 58/80</code>）</b>，<code>68</code> 笔断连在 <code>llm_calls</code> 中如实记为 <code>NULL</code> Token（覆盖率 <code>94.6%</code>），不污染均值分母。</li>
 </ol>
 </div>
