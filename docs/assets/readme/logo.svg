@@ -1,13 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <clipPath id="tile"><path d="M116 0H396A116 116 0 0 1 512 116V384L384 512H116A116 116 0 0 1 0 396V116A116 116 0 0 1 116 0Z"/></clipPath>
-  <path d="M512 384V396A116 116 0 0 1 396 512H384Z" fill="#fce8d6"/>
-  <g clip-path="url(#tile)">
-    <path d="M0 0H512V512H0Z" fill="#1f4a3d"/>
-    <path d="M0 40.0H512M0 94.4H512M0 148.8H512M0 203.2H512M0 257.6H512M0 312.0H512M0 366.4H512M0 420.8H512M0 475.2H512" stroke="#fffaf0" stroke-opacity=".11" stroke-width="3"/>
-    <path d="M384 512C380 480 382 446 377 414C373 390 390 373 414 377C446 382 480 380 512 384Z" fill="#183b31"/>
-    <path d="M122 148H196L272.0 259.8L338 148H358L253 326H243ZM338 148H420V158C402 159 394 165 394 182V332C394 349 402 355 420 356V366H312V356C330 355 338 349 338 332Z" fill="#fffaf0"/>
-    <path d="M104 0V512" stroke="#ee5133" stroke-width="5"/><path d="M131 0V512" stroke="#ee5133" stroke-width="24"/>
-  </g>
-  <path d="M512 384C478 391 446 392 416 387C397 384 384 397 387 416C392 446 391 478 384 512Z" fill="#f4b98f"/>
-  <path d="M512 384L384 512C386 503 387 494 388 486L486 388C494 387 503 386 512 384Z" fill="#d99a6e"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="74 116 380 294">
+  <path d="M96 372C110 286 124 138 172 138C216 138 224 222 262 262C290 290 306 304 306 328C306 356 284 376 256 376C228 376 206 356 206 328C206 304 222 290 250 262C288 222 296 138 340 138C388 138 402 286 416 372" fill="none" stroke="#ee5133" stroke-width="32" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="416" cy="372" r="32" fill="#ee5133"/>
 </svg>

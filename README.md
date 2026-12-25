@@ -4,7 +4,7 @@
 </picture>
 
 <p align="center">
-  <img src="docs/assets/readme/logo.svg" width="96" alt="Margin 图标：红色页边线是 M 的左边一竖，右下角折起一页">
+  <img src="docs/assets/readme/logo.svg" width="104" alt="Margin 标志：一根朱线写成的 M">
 </p>
 
 <p align="center">

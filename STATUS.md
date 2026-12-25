@@ -4,7 +4,7 @@
 
 2026-12-25 前端分支 `frontend/login`：登录接口和登录页检查后修复，包括同一 IP 的登录总次数上限、特殊字符导致的 500、字体站连不上时页面白屏、跳转地址检查漏掉 `/\`、换账号仍被锁、已登录打开登录页不跳走、过时的错误提示不消失，取舍见 DECISIONS 末尾。设计稿是 [login-flat2.html](web/design/login-flat2.html)。
 
-2026-12-25 换掉脚手架自带的紫色闪电图标：软件图标（标签页、手机桌面）用带页边线和折角的 M，页面里的标志（侧栏、登录页左上角、登录成功的章）用朱线 M。图标源文件和对比页在 [web/design/icon/](web/design/icon/index.html)，改图标先跑 `gen.mjs` 再跑 `export.mjs`；README 里的图标是 `2-fold.svg` 的副本 `docs/assets/readme/logo.svg`。
+2026-12-25 换掉脚手架自带的紫色闪电图标：软件图标（标签页、手机桌面）用带页边线和折角的 M，页面里的标志（侧栏、登录页左上角、登录成功的章）用朱线 M。图标源文件和对比页在 [web/design/icon/](web/design/icon/index.html)，改图标先跑 `gen.mjs` 再跑 `export.mjs`；README 里放的是朱线标志 `docs/assets/readme/logo.svg`，形状和 `web/app/src/mark.ts` 相同。
 
 2026-12-25 新登录页已接入正式前端（分支 `frontend/login`，作者已看过效果）：表单在 `web/app/src/pages/LoginPage.tsx`，画面在 `web/app/src/login/`，字体改为随前端打包，取舍见 DECISIONS 末尾。用打包后的页面连真实 API、PostgreSQL、Redis（临时库，已删）走过登录、密码错、锁定、过期、退出、提交一道题、API 停机；没有起 worker，也没有用 Docker 镜像和 Nginx 验证。前端单测 37 项、端到端 50 项通过。Windows 上从小写盘符（`d:`）的路径启动 vitest 会整体失败，用 `D:` 就正常，和代码无关。
 
