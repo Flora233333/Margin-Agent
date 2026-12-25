@@ -67,6 +67,23 @@ def test_failed_login_gets_the_same_401_and_no_cookie(db, make_client, username,
     assert session_rows(db) == []
 
 
+@pytest.mark.parametrize("body", [
+    r'{"username": "a\u0000", "password": "my secret"}',  # 空字符：数据库不收
+    r'{"username": "a\ud800", "password": "my secret"}',  # 半个 Unicode 字符：编码不成 UTF-8
+    r'{"username": "test_a", "password": "my secret\ud800"}',
+])
+def test_unstorable_characters_in_login_get_422_without_echoing_the_password(make_client, body):
+    """用户名、密码里有存不了的字符：是输入不合格（422），不是服务器出错（500）；
+    响应里也不带用户刚输入的密码。用原始 JSON 发，因为测试客户端自己编码不了半个字符。"""
+    client = make_client(login=False)
+
+    response = client.post("/auth/login", content=body,
+                           headers={"Content-Type": "application/json"})
+
+    assert response.status_code == 422
+    assert "my secret" not in response.text
+
+
 @pytest.mark.parametrize(("method", "path"), [
     ("GET", "/auth/me"), ("GET", "/runs"), ("POST", "/runs"), ("GET", "/runs/1"),
     ("POST", "/runs/1/regenerate"), ("GET", "/runs/1/events"),

@@ -31,6 +31,7 @@ from typing import Annotated, Any, Literal
 import redis
 from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import Engine
@@ -150,6 +151,14 @@ def get_login_limiter() -> SlidingWindowLimiter:
 
 
 @cache
+def get_login_ip_limiter() -> SlidingWindowLimiter:
+    """同一个 IP 的登录总次数，和上面那个共用时间窗口，只是上限更宽。"""
+    settings = get_settings()
+    return SlidingWindowLimiter(live.make_redis(settings.redis_url), settings.login_ip_max_attempts,
+                                settings.login_window_seconds)
+
+
+@cache
 def _redis_client(redis_url: str) -> redis.Redis:
     """按 redis_url 缓存连接池：供取消广播复用，测试替换 get_redis_url 时也自动跟随。"""
     return live.make_redis(redis_url)
@@ -159,15 +168,21 @@ User = Annotated[CurrentUser, Depends(current_user)]
 Hub = Annotated[EventHub, Depends(get_hub)]
 RedisURL = Annotated[str, Depends(get_redis_url)]
 LoginLimiter = Annotated[SlidingWindowLimiter, Depends(get_login_limiter)]
+LoginIpLimiter = Annotated[SlidingWindowLimiter, Depends(get_login_ip_limiter)]
 
 
 # ---- 请求 / 响应的数据格式（Pydantic 校验用户输入，不合格自动返回 422）----
 
+# 要写进数据库的文字。空字符（\x00）在 JSON 里合法，但 PostgreSQL 的 text 存不了、查询时也会报错，
+# 不在这里拦下就会变成 500
+DbText = Annotated[str, Field(pattern=r"^[^\x00]*$")]
+
+
 class RunCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")  # 多传了未知字段也算错，及早暴露前端 bug
 
-    question: str = Field(min_length=1, max_length=2000)
-    options: dict[Literal["A", "B", "C", "D"], str] | None = None  # 选择题的选项
+    question: DbText = Field(min_length=1, max_length=2000)
+    options: dict[Literal["A", "B", "C", "D"], DbText] | None = None  # 选择题的选项
     # 产品里不传，由 worker 理解题目后判断（PLAN §5.8 ①）；评测回放按题集给定的格式传
     answer_format: Literal["num", "pct", "tf", "mcq", "multi", "date", "rank", "text"] | None = None
     # 没有引用就交答案时提醒一次（PLAN §5.8 ②）；评测回放、自训模型对照实验传 false，规则和以前一样
@@ -178,7 +193,7 @@ class RunCreate(BaseModel):
 
 class LoginBody(BaseModel):
     # 上限防止有人发几 MB 的“密码”让 argon2 白算；用户名的格式在建账号时检查过，这里不重复
-    username: str = Field(min_length=1, max_length=64)
+    username: DbText = Field(min_length=1, max_length=64)
     password: str = Field(min_length=1, max_length=256)
 
 
@@ -273,6 +288,18 @@ class RunDetail(BaseModel):
 
 # ---- 业务异常 -> HTTP 状态码 ----
 
+@app.exception_handler(RequestValidationError)
+def invalid_request(request: Request, exc: RequestValidationError) -> Response:
+    """请求格式不对（422）。FastAPI 自带的处理会把用户传来的原值放进响应里，有两个毛病：
+      - 原值里有残缺的 Unicode 字符（半个表情符号，如 \\ud800）时，编码不成 UTF-8，422 变成 500；
+      - 登录时密码不合格，密码会原样出现在响应里。
+    所以只返回前端要用的三项。json.dumps 默认把非 ASCII 字符写成 \\uXXXX，残缺的字符也写得出来
+    （字段路径 loc 里也可能有：选项的键是用户传的）。
+    """
+    errors = [{"loc": e["loc"], "msg": e["msg"], "type": e["type"]} for e in exc.errors()]
+    return Response(json.dumps({"detail": errors}), status_code=422, media_type="application/json")
+
+
 @app.exception_handler(RunNotFound)
 def not_found(request: Request, exc: RunNotFound) -> JSONResponse:
     return JSONResponse({"detail": "run 不存在"}, status_code=404)
@@ -320,7 +347,7 @@ def prometheus_metrics(db: DB, redis_url: RedisURL) -> Response:
 
 @app.post("/auth/login")
 def login(body: LoginBody, request: Request, db: DB, response: Response,
-          limiter: LoginLimiter) -> Me:
+          limiter: LoginLimiter, ip_limiter: LoginIpLimiter) -> Me:
     """用户名或密码不对一律同一句话、同一个 401：不告诉对方是哪一个不对
     （否则能试出哪些用户名存在）。
 
@@ -328,14 +355,19 @@ def login(body: LoginBody, request: Request, db: DB, response: Response,
     Retry-After 头给出还要等几秒。
     先计数、再验密码：超了就不再花 30 毫秒算 argon2。登录成功清零：输错几次后登录上的人，
     不会被之前的次数拖累（取舍 35）。
+    只有这一道还不够：拿一个常见密码挨个试几百个用户名，每个用户名都只试了一次，永远拦不住。
+    所以同一个 IP 再加一道总次数（10 分钟 60 次）。它登录成功也不清零：
+    否则攻击者每试几十次就用自己的账号登录一下，又能从头开始。
+    先数用户名、再数 IP：一个账号已被锁住还在反复点，不会把同一个网络里其他人的次数用完。
     IP 取直接连过来的那一端（request.client）：开发时都经 Vite 转发，大家是同一个 IP，
     所以键里还带用户名；M6 放到 Nginx 后面时要让 uvicorn 认 X-Forwarded-For（取舍 36）。
     Redis 连不上时不放行，返回 503（取舍 37）：防线失效时宁可暂时登不上；
     已登录的人不受影响（session 在 PG）。
     """
-    key = f"login:{body.username}:{request.client.host}"
+    ip = request.client.host
+    key = f"login:{body.username}:{ip}"
     try:
-        wait = limiter.hit(key)
+        wait = limiter.hit(key) or ip_limiter.hit(f"login-ip:{ip}")
     except redis.RedisError as exc:
         raise HTTPException(503, "暂时无法登录，请稍后再试") from exc
     if wait:

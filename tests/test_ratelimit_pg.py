@@ -104,6 +104,28 @@ def test_limit_counts_each_username_and_ip_separately(db, make_client):
     assert elsewhere.post("/auth/login", json=RIGHT).status_code == 200
 
 
+def test_trying_many_usernames_from_one_ip_is_blocked_too(db, make_client):
+    """拿一个常见密码挨个试账号：每个用户名只试一次，“用户名 + IP”那道限流永远碰不到。
+    同一个 IP 合计试满 60 次就拦下，中途用自己的账号登录成功也不清零；别的 IP 不受影响。"""
+    client = make_client(login=False)
+    set_password(db, "test_a", PASSWORD)
+
+    def guess(i):
+        return client.post("/auth/login", json={"username": f"user{i}", "password": "12345678"})
+
+    before = [guess(i).status_code for i in range(30)]
+    own_account = client.post("/auth/login", json=RIGHT)
+    after = [guess(i).status_code for i in range(30, 59)]
+    blocked = guess(59)
+    elsewhere = TestClient(app, headers={"Origin": ORIGIN}, client=("10.0.0.2", 50000))
+
+    assert before + after == [401] * 59
+    assert own_account.status_code == 200
+    assert blocked.status_code == 429
+    assert 0 < int(blocked.headers["retry-after"]) <= 600
+    assert elsewhere.post("/auth/login", json=RIGHT).status_code == 200
+
+
 def test_successful_login_clears_earlier_failures(db, make_client):
     """输错 9 次后登录成功：之前的次数清零，之后再输错还能试满 10 次才被拦。"""
     client = make_client(login=False)

@@ -45,6 +45,8 @@ def test_same_key_with_different_question_returns_409(client):
     ({"Idempotency-Key": "k1"}, {**QUESTION, "answer_format": "essay"}),  # 不认识的答案类型
     ({"Idempotency-Key": "k1"}, {**QUESTION, "question": ""}),  # 空题目
     ({"Idempotency-Key": "k1"}, {**QUESTION, "options": {"E": "多出来的选项"}}),
+    ({"Idempotency-Key": "k1"}, {**QUESTION, "question": "甲\x00"}),  # 数据库存不了空字符
+    ({"Idempotency-Key": "k1"}, {**QUESTION, "options": {"A": "是\x00"}}),
 ])
 def test_invalid_submission_is_rejected_without_creating_a_run(client, headers, body):
     assert client.post("/runs", json=body, headers=headers).status_code == 422

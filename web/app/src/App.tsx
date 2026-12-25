@@ -54,6 +54,11 @@ function NewRunPage({
 // （空串 = 打开页面时 API 连不上、不知道是谁：照常显示页面，各个请求自己报“连不上服务器”）
 type Who = undefined | null | string
 
+/** 登录后该去的页面：地址栏里的 next，没有就是首页 */
+function nextPage(): string {
+  return safeNext(new URLSearchParams(window.location.search).get('next'))
+}
+
 export function App() {
   const route = matchRoute(usePath())
   const [who, setWho] = useState<Who>()
@@ -124,6 +129,10 @@ export function App() {
         }
         changeWho(me.username, { used: me.quota_used, limit: me.quota_limit })
         reloadRuns()
+        // 已经登录着又打开登录页（收藏的地址、别人发的链接）：不用再登一次，直接去该去的页面
+        if (window.location.pathname === LOGIN_PATH) {
+          navigate(nextPage(), { replace: true })
+        }
       },
       (e) => getSessionVersion() === version && e.status !== 401 && changeWho(''), // 401 已经由上面的处理函数接手
     )
@@ -134,7 +143,7 @@ export function App() {
       changeWho(me.username, { used: me.quota_used, limit: me.quota_limit })
       setRuns([])
       reloadRuns()
-      navigate(safeNext(new URLSearchParams(window.location.search).get('next')), { replace: true })
+      navigate(nextPage(), { replace: true })
     },
     [changeWho, reloadRuns],
   )
@@ -162,6 +171,9 @@ export function App() {
     [reloadRuns, refreshQuota],
   )
 
+  if (who === undefined) {
+    return null // 正在确认是谁（登录页也等：已经登录的人不该先看到登录框闪一下）
+  }
   if (route.page === 'login') {
     return (
       <>
@@ -170,8 +182,8 @@ export function App() {
       </>
     )
   }
-  if (who === undefined || who === null) {
-    return null // 正在确认是谁，或者没登录、正在跳登录页
+  if (who === null) {
+    return null // 没登录，正在跳登录页
   }
   return (
     <div className="app">

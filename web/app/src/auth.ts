@@ -20,12 +20,16 @@ export function loginPath(current: string, expired: boolean): string {
   return query ? `${LOGIN_PATH}?${query}` : LOGIN_PATH
 }
 
+// 以一个 / 开头的本站路径。反斜杠和空白字符也不接受：浏览器把 \ 当成 /、把制表符和换行直接去掉，
+// 所以 /\evil.example 实际就是 //evil.example
+const LOCAL_PATH = /^\/(?!\/)[^\\\s]*$/
+
 /**
- * 登录后回到哪里。next 来自地址栏，谁都能改：只接受本站的路径（以一个 / 开头），
+ * 登录后回到哪里。next 来自地址栏，谁都能改：只接受本站的路径，
  * 不接受 //evil.example 或 https://evil.example——否则别人发一个“登录链接”就能在你登录后把你带到他的网站（开放重定向）。
  */
 export function safeNext(next: string | null): string {
-  if (!next || !next.startsWith('/') || next.startsWith('//') || next.startsWith(LOGIN_PATH)) {
+  if (!next || !LOCAL_PATH.test(next) || next.startsWith(LOGIN_PATH)) {
     return '/'
   }
   return next

@@ -205,7 +205,8 @@ export function LoginPage({ onLoggedIn }: { onLoggedIn: (me: Me) => void }) {
   const [submitting, setSubmitting] = useState(false)
   const [wrong, setWrong] = useState(false)
   const [error, setError] = useState('')
-  const [lockedUntil, setLockedUntil] = useState(0)
+  // 用户名 → 锁到什么时刻。后端按用户名锁，所以这里也分开记：a 被锁住，换成 b 照样能登录，换回 a 还是锁着
+  const [locks, setLocks] = useState<ReadonlyMap<string, number>>(new Map())
   const [now, setNow] = useState(() => Date.now())
   const [activeFocus, setActiveFocus] = useState<'user' | 'pass'>('user')
   const [interacted, setInteracted] = useState(false)
@@ -229,7 +230,7 @@ export function LoginPage({ onLoggedIn }: { onLoggedIn: (me: Me) => void }) {
   const sparksGroupRef = useRef<SVGGElement>(null)
   const passwordRef = useRef<HTMLInputElement>(null)
 
-  const secondsLeft = Math.max(0, Math.ceil((lockedUntil - now) / 1000))
+  const secondsLeft = Math.max(0, Math.ceil(((locks.get(username.trim()) ?? 0) - now) / 1000))
   const locked = secondsLeft > 0
   const hasAlert = wrong || locked || error !== ''
 
@@ -977,14 +978,19 @@ export function LoginPage({ onLoggedIn }: { onLoggedIn: (me: Me) => void }) {
 
   const canSubmit = username.trim() !== '' && password !== '' && !submitting && !locked
 
+  /** 用户开始改输入，上一次的“密码不对”“连不上服务器”就过时了 */
+  function clearAlert() {
+    setWrong(false)
+    setError('')
+  }
+
   async function submit(e: FormEvent) {
     e.preventDefault()
     if (!canSubmit) {
       return
     }
     setSubmitting(true)
-    setWrong(false)
-    setError('')
+    clearAlert()
     fxRef.current.spark(0.9)
     fxRef.current.burst(2)
     try {
@@ -997,7 +1003,7 @@ export function LoginPage({ onLoggedIn }: { onLoggedIn: (me: Me) => void }) {
         setPassword('')
         passwordRef.current?.focus()
       } else if (err.status === 429) {
-        setLockedUntil(Date.now() + err.retryAfter * 1000)
+        setLocks(new Map(locks).set(username.trim(), Date.now() + err.retryAfter * 1000))
         setNow(Date.now())
       } else {
         setError(err.message.replace(/。$/, ''))
@@ -1278,6 +1284,8 @@ export function LoginPage({ onLoggedIn }: { onLoggedIn: (me: Me) => void }) {
                         onChange={(e) => {
                           setInteracted(true)
                           setUsername(e.target.value)
+                          clearAlert()
+                          setNow(Date.now()) // 没锁住时不走表，换回被锁的用户名要按现在的时刻算剩余时间
                           fxRef.current.pluck(5)
                           fxRef.current.spark(0.75)
                           fxRef.current.burst(1)
@@ -1316,6 +1324,7 @@ export function LoginPage({ onLoggedIn }: { onLoggedIn: (me: Me) => void }) {
                         onChange={(e) => {
                           setInteracted(true)
                           setPassword(e.target.value)
+                          clearAlert()
                           fxRef.current.pluck(5)
                           fxRef.current.spark(0.75)
                           fxRef.current.burst(1)

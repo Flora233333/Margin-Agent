@@ -66,6 +66,50 @@ test('密码不对：提示并清空密码；连续试太多被锁住、按钮�
   await expect(page.locator('.account-name')).toContainText('test_lock')
 })
 
+test('一个账号被锁住后换成另一个账号：可以登录，不用跟着等', async ({ page }) => {
+  await page.goto('/login')
+  await page.route('**/api/auth/login', (route) =>
+    route.request().postDataJSON().username === 'locked_user'
+      ? route.fulfill({
+          status: 429,
+          headers: { 'Retry-After': '600' },
+          contentType: 'application/json',
+          body: JSON.stringify({ detail: '尝试次数太多' }),
+        })
+      : route.continue(),
+  )
+  const button = page.getByRole('button', { name: '登录' })
+  await fillLogin(page, 'locked_user', PASSWORD)
+  await expect(page.getByRole('alert')).toHaveText('尝试次数太多，请 10 分钟后再试')
+  await expect(button).toBeDisabled()
+
+  await page.getByLabel('用户名').fill('dev')
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  await expect(button).toBeEnabled()
+  await page.getByLabel('用户名').fill('locked_user') // 换回来还是锁着
+  await expect(button).toBeDisabled()
+
+  await fillLogin(page, 'dev', PASSWORD)
+  await expect(page.locator('.account-name')).toContainText('dev')
+})
+
+test('已经登录着打开登录页：直接去 next 指的页面，不再显示登录框', async ({ page }) => {
+  await loginAs(page, 'dev')
+  const id = await replayId(page, 'num_short')
+
+  await page.goto(`/login?next=%2Fruns%2F${id}`)
+  await expect(page).toHaveURL(`/runs/${id}`)
+  await page.goto('/login')
+  await expect(page).toHaveURL('/')
+  await expect(page.locator('.account-name')).toContainText('dev')
+})
+
+test('字体网站连不上：登录框照常马上出现，不等字体', async ({ page }) => {
+  await page.route('https://fonts.googleapis.com/**', () => {}) // 一直不回应
+  await page.goto('/login', { waitUntil: 'commit' }) // 默认会等所有资源下载完，这里永远等不到
+  await expect(page.getByLabel('用户名')).toBeVisible({ timeout: 4000 })
+})
+
 test('执行中登录过期：事件流重连拿到 401 → 跳登录页并提示“登录已过期”；重新登录后回到这道题，执行接着显示完', async ({ page }) => {
   await loginAs(page, 'test_c')
   const id = await submit(page, 'text_long')

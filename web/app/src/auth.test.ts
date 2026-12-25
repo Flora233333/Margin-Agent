@@ -16,6 +16,8 @@ test('登录后只回本站的页面，别人塞进地址栏的外站地址一�
   expect(safeNext(null)).toBe('/')
   expect(safeNext('https://evil.example')).toBe('/')
   expect(safeNext('//evil.example/runs/1')).toBe('/')
+  expect(safeNext('/\\evil.example')).toBe('/') // 浏览器把 \ 当成 /
+  expect(safeNext('/\t/evil.example')).toBe('/') // 浏览器会去掉中间的制表符
   expect(safeNext('/login?next=/runs/1')).toBe('/')
 })
 

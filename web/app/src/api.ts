@@ -123,6 +123,8 @@ const ERROR_TYPES: Record<string, string> = {
   string_too_long: '太长了',
   literal_error: '取值不在允许的范围内',
   extra_forbidden: '是多余的字段',
+  string_pattern_mismatch: '里有无法识别的特殊字符',
+  string_unicode: '里有无法识别的特殊字符',
 }
 
 /** 把后端返回的错误变成一句中文。422 的 detail 是字段错误列表，其余是一句话（见 api.py 的异常处理）。 */

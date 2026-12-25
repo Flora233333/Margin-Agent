@@ -71,6 +71,9 @@ class Settings(BaseSettings):
     # 防暴力猜密码：同一个“用户名 + IP”在任意 login_window_seconds 秒内
     # 最多尝试 login_max_attempts 次
     login_max_attempts: int = 10
+    # 同一个 IP 不管换多少个用户名，合计最多尝试几次（防拿一个常见密码挨个试账号）。
+    # 公司、学校常常很多人共用一个出口 IP，所以比上面宽得多
+    login_ip_max_attempts: int = 60
     login_window_seconds: int = 600
 
     # ---- 资源治理（M3b）----
