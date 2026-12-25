@@ -1,0 +1,513 @@
+<!doctype html>
+<!--
+  登录页设计稿《平面版·三页》。双击直接打开；没有后端，输入的内容不发送也不保存。
+  在 login-flat.html 的基础上：三张纸都有真实内容、可以翻；朱线改成有粗细、会荡的一笔；背景加了圆和起伏。
+    左边  收入 / 利润 / 现金 三页，数字都取自比亚迪 2025 年年度报告；点页边的标签或右下折角可以翻页
+    朱线  绕住一个数字，接到当前输入框；填用户名看收入页，填密码翻到利润页
+    输密码  圈住的数字跟着一位位变成圆点，点小眼睛一起显示
+    点数字  滑出一张小签，写着它在年报的哪一节、原文是多少
+    背景    圆是太阳，按现在几点钟升落，夜里换成月亮和会漂动的星尘
+    右边  登录表单
+  白天默认松青，18 点到 6 点默认夜间；地址参数 ?tone=song / mi 米白 / night 固定一套
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Margin · 登录</title>
+<style>
+:root{--ground:#faf9f5;--text:var(--ink);--mute:var(--soft);--field:#fff;--edge:#cfcfc4;--edge2:#a5a79c;--edge3:#59645e;--btn:var(--ink);--btnt:#fff;--btnh:#33433c;--btnd:#66716b;--err:var(--warn);--chip:#ecebe3;--panel:#c9d6ca;--shape:#dbe5da;--hill1:#b3c6b7;--hill2:#98b2a0;--ink:#1d2824;--soft:#5b655f;--paper:#fffefa;--red:#cb3d24;--warn:#b5341d;--dark:#2d4139;--blush:#f7dfd2;--peach:#f0bea6;--green:#6d9480;--home:#c9d6ca;--hatch:#e3ae97;--hatch2:#7f9f8e;--line:var(--ink);--slip:var(--blush);--deep:var(--dark);--contour:var(--ink);--moon:#fff3d6;--glow:#ffeed6;
+  --sans:"Noto Sans SC","Source Han Sans SC","PingFang SC","Microsoft YaHei",system-ui,sans-serif;--serif:"Noto Serif SC","Source Han Serif SC","Songti SC",SimSun,serif;--ease:cubic-bezier(.22,.61,.36,1)}
+/* 夜间：墨蓝夜色；三张纸也是深色（石板蓝、暮紫、海蓝），字和线用浅色，只有月亮、杏色和朱线是亮的 */
+[data-tone=night]{color-scheme:dark;--ground:#0f141c;--panel:#182231;--shape:#223046;--hill1:#141d2b;--hill2:#0f1622;--contour:#8ea3c0;--paper:#2a3850;--blush:#4b3c57;--peach:#e9a982;--dark:#23455f;--deep:#e9a982;--line:#7f93b1;--red:#f0633f;--home:#4d6b92;--green:#8fabd0;--hatch:#8a7a9c;--hatch2:#6f97b8;--moon:#ffe9b3;--glow:#46506a;
+  --slip:#e6dfcd;--text:#e6e2d6;--mute:#98a3b3;--field:#171f2b;--edge:#334052;--edge2:#56647a;--edge3:#8b98aa;--btn:#d8d2c2;--btnt:#141a24;--btnh:#e8e2d2;--btnd:#6d7683;--err:#ff9277;--chip:#1f2937}
+[data-tone=night] .sheet{--fg:#e9e5d8;--sub:#a5b2c5;--rule:#43536e;--hot:#ff9270}[data-tone=night] .s0{--backside:#3b4d6b}[data-tone=night] .s1{--backside:#665276;--sub:#c2b4cc;--rule:#675574}[data-tone=night] .s2{--backside:#376484;--sub:#a9c4d8;--rule:#3b627f}
+/* 两套配色：松青、米白 */
+[data-tone=song]{--glow:#ffeed6;--panel:#d6e5da;--shape:#e8f1e7;--hill1:#bdd6c6;--hill2:#8dbaa3;--dark:#1f4a3d;--blush:#fce8d6;--peach:#f4b98f;--red:#d23f22;--green:#5f9c83;--home:#d6e5da;--hatch:#efb991}[data-tone=song] .s1{--backside:#fff6ec;--sub:#7d6148;--rule:#ebcfb6}[data-tone=song] .s2{--backside:#3b6b5b;--rule:#41695c;--sub:#accabc}
+[data-tone=mi]{--glow:#f9d9c3;--panel:#f1eadc;--shape:#f9f5eb;--hill1:#d3dfd0;--hill2:#a3c0ae;--dark:#24493d;--blush:#d9e6db;--peach:#efb48f;--red:#cf3f23;--green:#6d9f88;--home:#d9e6db;--hatch:#9dbfac}[data-tone=mi] .s1{--backside:#eef4ee;--sub:#566b60;--rule:#b9cdbf}[data-tone=mi] .s2{--backside:#416a5b;--rule:#456a5d;--sub:#b3cabd}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;color:var(--text);background:var(--ground);transition:background .5s;font:15px/1.6 var(--sans);overflow:hidden}
+button,input{font:inherit;color:inherit}button{cursor:pointer;background:none;border:0;padding:0}
+.page{height:100vh;height:100dvh;padding:16px;display:grid;grid-template-columns:minmax(0,1.35fr) minmax(400px,1fr)}
+
+/* 左边：背景 */
+.art{color:var(--text);position:relative;border-radius:22px;background:var(--panel);overflow:hidden;transition:background .4s;user-select:none}
+.art svg{position:absolute;overflow:visible}
+#back-sun,#back-hill{left:0;top:0;width:200%;height:200%;transform-origin:0 0;will-change:transform} /* 曲线都按两倍精度画再缩小，边缘才平滑 */
+#sky-l,#sky-r{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;opacity:0}#sparks{position:fixed;left:0;top:0;width:100vw;height:100vh;pointer-events:none;z-index:4}
+#stars{left:0;top:0;width:100%;height:100%;fill:var(--moon);will-change:opacity}
+.tw{animation:tw var(--t) ease-in-out var(--l) infinite;transform-box:fill-box;transform-origin:center}@keyframes tw{0%,100%{opacity:1;transform:none}50%{opacity:.2;transform:scale(.6)}}
+[data-tone=song] #stars .tw{animation-play-state:paused}
+.brand{position:absolute;left:36px;top:28px;display:flex;align-items:center;gap:11px;font-weight:600;font-size:21px;letter-spacing:-.005em}.brand svg{position:static;width:27px;height:27px}
+.motto{position:absolute;left:36px;bottom:26px;margin:0;font:500 15px/1.6 var(--serif);letter-spacing:.06em}
+
+/* 左边：三张纸 */
+.rig{position:absolute;left:46%;top:49%;height:min(73%,760px);aspect-ratio:560/680;translate:-50% -50%}
+.sheet{position:absolute;inset:0;transform-origin:0 100%;--fg:var(--ink);--sub:var(--soft);--rule:#cdd0c5;--hot:var(--red)}
+.sheet svg{inset:0;width:100%;height:100%;font-family:var(--sans)}.sheet .in{position:absolute;inset:0}
+.sheet .fig{width:200%;height:200%;transform:scale(.5);transform-origin:0 0}
+.sheet .base,.sheet .fig,.sheet .flap{pointer-events:none}.sheet .tab{pointer-events:auto;cursor:pointer}
+.s0{--bg:var(--paper);--backside:#f1ebdb}.s1{--bg:var(--blush);--backside:#fdf1ea;--sub:#7a5b50;--rule:#e2c2b2;--hot:var(--warn)}.s2{--bg:var(--dark);--backside:#4c6a5c;--fg:#f4f0e3;--sub:#b3c6ba;--rule:#52695e;--hot:#ff9a7d}
+.txt{fill:var(--fg)}.cell{cursor:pointer}.cell text{transition:fill .3s}.on.cell text,.cell:hover text{fill:var(--hot)}
+.ghost{opacity:0}.dg text{transform-box:fill-box;transform-origin:center;transition:opacity .18s var(--w,0s),transform .3s var(--ease) var(--w,0s),fill .3s}.dg circle{fill:var(--fg);transform-box:fill-box;transform-origin:center;transform:scale(0);transition:transform .34s cubic-bezier(.3,1.7,.5,1) var(--w,0s),fill .3s}.on .dg circle,.cell:hover .dg circle{fill:var(--hot)}
+.dg.m text{opacity:0;transform:translateY(-35%) scale(.6)}.dg.m circle{transform:none}
+/* 出处小签 */
+#slip{left:0;top:0;width:100%;height:100%;z-index:10;pointer-events:none;font-family:var(--sans)}#slip g{opacity:0;transform:translateX(26px) rotate(1.5deg);transform-box:fill-box;transform-origin:100% 0;transition:opacity .16s,transform .22s ease-in}#slip.show g{opacity:1;transform:rotate(-1.2deg);transition:opacity .16s,transform .45s cubic-bezier(.2,1.3,.4,1)}
+.corner{position:absolute;right:0;bottom:0;width:15%;aspect-ratio:1;z-index:8;cursor:pointer;clip-path:polygon(100% 0,100% 100%,0 100%)}
+/* 一页翻到前面时：线画出来、柱子长起来、字浮现 */
+.ln{stroke-dasharray:1;stroke-dashoffset:1}.late{opacity:0}.grow{transform:scaleY(0);transform-box:fill-box;transform-origin:50% 100%}
+.show .ln{stroke-dashoffset:0;transition:stroke-dashoffset .95s cubic-bezier(.5,0,.2,1) var(--d,.2s)}.show .late{opacity:1;transition:opacity .55s var(--d,.4s)}.show .grow{transform:none;transition:transform .8s cubic-bezier(.2,.9,.25,1) var(--d,.3s)}
+.solid .ln{stroke-dasharray:none}
+.slice{transition:transform .45s cubic-bezier(.3,1.5,.5,1)}
+#seal{pointer-events:none;left:82.9%;top:87.4%;width:9.6%;aspect-ratio:1;z-index:9;opacity:0;transform:scale(1.5) rotate(-8deg)}.in-ok #seal{opacity:1;transform:rotate(-3deg);transition:transform .24s cubic-bezier(.5,0,.9,.6),opacity .1s}
+
+/* 朱线 */
+#pen{position:fixed;left:0;top:0;width:200vw;height:200vh;pointer-events:none;z-index:3;overflow:visible;transform:scale(.5);transform-origin:0 0;will-change:transform}
+
+/* 右边：表单 */
+main{position:relative;display:grid;place-items:center;padding:28px}
+.wrap{position:relative;width:100%;max-width:372px}
+h1{margin:0 0 38px;font:600 40px/1.2 var(--serif);letter-spacing:.01em}
+#expired{margin:-28px 0 10px;font-size:14px;line-height:18px;color:var(--mute)}#expired:empty{display:none}
+label{display:block;margin-bottom:9px;font-size:14px;font-weight:500}
+.box{position:relative;display:flex;align-items:center;height:54px;border-radius:12px;background:var(--field);box-shadow:inset 0 0 0 1px var(--edge);transition:box-shadow .25s}
+.box:hover{box-shadow:inset 0 0 0 1px var(--edge2)}.box:focus-within{box-shadow:inset 0 0 0 1.25px var(--edge3)}.bad .box{box-shadow:inset 0 0 0 1.5px var(--err)}
+/* 朱线碰到输入框时，边框从接触点往上下两边画过去，在右边合拢 */
+.tie{position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none}.tie path{fill:none;stroke:var(--text);stroke-width:2;stroke-dasharray:1 1.1;stroke-dashoffset:1.02;transition:stroke-dashoffset .3s ease-in}.tied .tie path{stroke-dashoffset:0;transition:stroke-dashoffset .7s cubic-bezier(.3,.1,.2,1)}.bad .tie path{stroke:var(--err)}
+#fp{position:relative;isolation:isolate}#caps{position:absolute;z-index:-1;right:18px;top:7px;height:32px;padding:2px 11px;font-size:12.5px;line-height:20px;color:var(--ink);background:var(--slip);border:1.25px solid var(--ink);border-radius:4px 4px 0 0;transform:translateY(28px);visibility:hidden;transition:transform .3s cubic-bezier(.3,1.5,.5,1),visibility 0s .3s}#caps.up{transform:none;visibility:visible;transition:transform .3s cubic-bezier(.3,1.5,.5,1)}
+input{flex:1;min-width:0;height:100%;border:0;outline:0;background:none;padding:0 18px;font-size:16px}
+input:-webkit-autofill{-webkit-text-fill-color:var(--text);transition:background-color 99999s}
+#eye{width:42px;height:42px;margin-right:6px;display:grid;place-items:center;border-radius:9px;color:var(--mute)}#eye:hover{color:var(--text)}#eye svg{width:20px;height:20px}
+#eye .slash{stroke-dasharray:1;transition:stroke-dashoffset .28s var(--ease)}#eye[aria-pressed=true] .slash{stroke-dashoffset:1}
+.msg{height:34px;margin:0;padding-top:7px;font-size:13px;line-height:18px;color:var(--err);opacity:0;transition:opacity .2s}.msg.show{opacity:1}
+#go{width:100%;height:54px;margin-top:4px;border-radius:12px;background:var(--btn);color:var(--btnt);font-weight:500;font-size:16px;transition:background .2s}
+#go:hover:not(:disabled){background:var(--btnh)}#go:disabled{cursor:default;background:var(--btnd)}
+button:focus-visible{outline:2px solid var(--text);outline-offset:3px}
+.foot{margin:22px 0 0;font-size:13.5px;color:var(--mute)}
+form,#hi{transition:opacity .35s,transform .5s var(--ease)}
+#hi{position:absolute;inset:0;display:grid;align-content:center;justify-items:start;opacity:0;transform:translateY(10px);visibility:hidden}
+#hi b{font:600 34px/1.35 var(--serif);overflow-wrap:anywhere}#hi span{margin-top:8px;color:var(--mute)}#hi button{margin-top:26px;height:44px;padding:0 20px;border-radius:11px;box-shadow:inset 0 0 0 1px var(--edge);font-weight:500}
+.done form{opacity:0;pointer-events:none}.done #hi{opacity:1;transform:none;visibility:visible}
+.try{position:fixed;z-index:5;right:26px;bottom:20px;display:flex;gap:2px;font-size:13px;color:var(--mute)}.try button{white-space:nowrap;padding:5px 10px;border-radius:8px}.try button:hover{color:var(--text)}.try [aria-pressed=true]{background:var(--chip);color:var(--text)}
+@media (max-width:860px){
+  body{overflow:auto}.page{height:auto;min-height:100dvh;padding:10px;grid-template-columns:minmax(0,1fr);grid-template-rows:264px auto}
+  .art{border-radius:18px}.brand{left:20px;top:15px;font-size:19px}.brand svg{width:23px;height:23px}.motto{display:none}.rig{height:400px;top:66px;left:46%;translate:-50% 0}main{padding:28px 14px 110px}h1{font-size:32px;margin-bottom:24px}#expired{margin:-16px 0 16px}.try{left:0;right:0;justify-content:center;flex-wrap:wrap;bottom:12px}
+}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+</head>
+<body>
+<div class="page">
+  <section class="art" aria-hidden="true"><svg id="back-sun" preserveAspectRatio="none"></svg><canvas id="sky-l"></canvas><svg id="stars"></svg><svg id="back-hill" preserveAspectRatio="none"></svg><div class="rig" id="rig"><div class="corner" id="corner"></div><svg id="slip" viewBox="0 0 560 680"></svg><svg id="seal" viewBox="0 0 48 48"><rect width="48" height="48" rx="7" fill="var(--red)"/><path d="M11 36V13L24 26L37 13V36" fill="none" stroke="#fffefa" stroke-width="4.6" stroke-linejoin="round" stroke-linecap="round"/></svg></div><div class="brand"><svg viewBox="0 0 48 48"><rect x="1.500" y="1.500" width="45" height="45" rx="9" fill="none" stroke="currentColor" stroke-width="3"/><path d="M11 36V13L24 26L37 13V36" fill="none" stroke="currentColor" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/></svg>Margin</div><p class="motto">朱丝系卷 · 落墨有据</p></section>
+  <main><canvas id="sky-r"></canvas><div class="wrap">
+    <form id="form" novalidate>
+      <h1>登录</h1>
+      <p id="expired" role="status"></p>
+      <div id="fu"><label for="user">用户名</label><div class="box" id="bu"><input id="user" autocomplete="username" spellcheck="false" autocapitalize="none"></div><p class="msg" id="mu" role="alert"></p></div>
+      <div id="fp"><label for="pass">密码</label><span id="caps" role="status"></span><div class="box" id="bp"><input id="pass" type="password" autocomplete="current-password"><button type="button" id="eye" aria-pressed="false" aria-label="显示明文"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 12S6 5.500 12 5.500 21.500 12 21.500 12 18 18.500 12 18.500 2.500 12 2.500 12Z"/><circle cx="12" cy="12" r="2.800"/><path class="slash" pathLength="1" d="M4.500 19.500 19.500 4.500"/></svg></button></div><p class="msg" id="mp" role="alert"></p></div>
+      <button id="go">登录</button>
+      <p class="foot">账号由管理员创建</p>
+    </form>
+    <div id="hi" role="status"><b></b><span>正式页面在这里进入首页</span><button type="button" id="back">回到登录</button></div>
+  </div></main>
+</div>
+<svg id="pen" aria-hidden="true"><g transform="scale(2)"><g id="ink"></g><circle id="ring" fill="none" stroke="var(--red)" stroke-width="1.300" opacity="0"/><circle id="dot" r="0" fill="var(--red)"/></g></svg>
+<canvas id="sparks"></canvas>
+<div class="try" role="group" aria-label="设计稿试用"><button data-try="ok" aria-pressed="true">成功</button><button data-try="wrong" aria-pressed="false">密码不对</button><button data-try="locked" aria-pressed="false">尝试太多</button><button data-try="down" aria-pressed="false">连不上</button><button data-try="expired" aria-pressed="false">已过期</button><button id="tone">配色</button><button id="time">时间：现在</button><button id="again">重看开场</button></div>
+<script>
+const $ = (id) => document.getElementById(id), still = matchMedia('(prefers-reduced-motion:reduce)').matches
+const { sin, cos, PI, min, max, hypot, abs, atan2, floor } = Math
+const clamp = (x) => min(1, max(0, x)), mix = (a, b, q) => a + (b - a) * q, smooth = (x) => { x = clamp(x); return x * x * (3 - 2 * x) }, softer = (x) => { x = clamp(x); return x ** 3 * (x * (6 * x - 15) + 10) }, out = (x) => 1 - (1 - clamp(x)) ** 4
+const small = () => innerWidth <= 860
+/* 弹簧：所有跟着鼠标或状态变的量都用它，速度连续，不会突然停 */
+const spring = (x, k, c) => ({ x, v: 0, to: x, step(dt) { if (still) { this.x = this.to; return } this.v += ((this.to - this.x) * k - this.v * c) * dt; this.x += this.v * dt } })
+
+/* ---------- 三页内容 ---------- 坐标 560 × 680；数字全部抄自比亚迪 2025 年年度报告 */
+const L = 48, R = 512, W = 560, H = 680
+const END = 'text-anchor="end"', MID = 'text-anchor="middle"', NUM = 'font-family="var(--serif)" style="font-variant-numeric:tabular-nums"', SUB = 'style="fill:var(--sub)"'
+const text = (x, y, s, size, o = '') => '<text x="' + x + '" y="' + y + '" font-size="' + size + '" ' + o + '>' + s + '</text>'
+const cell = (id, x, y, s, size, o = END) => '<g class="cell" data-cell="' + id + '">' + text(x, y, s, size, NUM + ' ' + o) + '</g>'
+const late = (t, h) => '<g class="late" style="--d:' + t + 's">' + h + '</g>'
+const line = (d, t = 0.2, w = 1, c = 'var(--fg)') => '<path class="ln" pathLength="1" d="' + d + '" style="--d:' + t + 's;fill:none;stroke:' + c + ';stroke-width:' + w + ';stroke-linecap:round;stroke-linejoin:round"/>'
+const rule = (y, t, strong) => strong ? line('M' + L + ' ' + y + 'H' + R, t, 1.25) : line('M' + L + ' ' + y + 'H' + R, t, 1, 'var(--rule)')
+/* 每页的骨架一样：页眉、大数字、中间一张图、三行表格、页脚 */
+function frame(key, title, change, big, rows, foot) {
+  let h = late(0.15, text(L, 54, '比亚迪 2025 年年度报告', 13.5, SUB) + text(R, 54, '单位：元', 13.5, SUB + ' ' + END)) + rule(72, 0.1, 1)
+  h += late(0.08, text(L, 112, title, 16, 'font-weight="500"') + text(R, 112, change, 13.5, SUB + ' ' + END) + cell(key + 'main', L - 2, 174, big, 48, 'font-weight="500" letter-spacing="-.4"')) + rule(442, 0.35, 1)
+  rows.forEach(([a, b], i) => { const y = 474 + i * 44; h += late(0.6 + i * 0.07, text(L, y, a, 14.5) + cell(key + 'row' + i, R, y + 1, b, 17.5)) + rule(y + 16, 0.4 + i * 0.06, i === 2) })
+  return h + late(0.85, text(L, 640, foot, 12.5, SUB) + (foot.length < 16 ? text(R - 26, 640, '点数字看原文', 12.5, SUB + ' ' + END + ' class="tip"') : ''))
+}
+const quarters = ['第一季度', '第二季度', '第三季度', '第四季度'], qx = [106, 222, 338, 454]
+const PAGES = [
+  () => { /* 收入：饼图 */
+    const cx = 138, cy = 312, r = 88, a0 = -PI / 2, a1 = a0 + 2 * PI * 0.3865, p = (a) => (cx + cos(a) * r).toFixed(2) + ' ' + (cy + sin(a) * r).toFixed(2)
+    const abroad = 'M' + cx + ' ' + cy + 'L' + p(a0) + 'A' + r + ' ' + r + ' 0 0 1 ' + p(a1) + 'Z', home = 'M' + cx + ' ' + cy + 'L' + p(a1) + 'A' + r + ' ' + r + ' 0 1 1 ' + p(a0) + 'Z'
+    let hatch = ''; for (let i = -r; i <= r; i += 7) { const w = Math.sqrt(r * r - i * i); hatch += 'M' + (cx - w) + ' ' + (cy + i) + 'H' + (cx + w) }
+    const fig = '<clipPath id="home"><path d="' + home + '"/></clipPath><g class="slice" data-for="ahome" data-to="-7,4">' + late(0.3, '<path d="' + home + '" fill="var(--home)"/><path d="' + hatch + '" clip-path="url(#home)" stroke="var(--green)" stroke-width="1.1" fill="none"/>') + line(home, 0.2, 1.25) + '</g><g transform="translate(5 -4)"><g class="slice" data-for="aabroad" data-to="9,-7">' + late(0.4, '<path d="' + abroad + '" fill="var(--peach)"/>') + line(abroad, 0.2, 1.25) + '</g></g>'
+    const part = (y, name, pct, id, n, c) => line('M272 ' + (y - 30) + 'H' + R, 0.3, 1, 'var(--rule)') + late(0.5, '<rect x="272" y="' + (y - 11) + '" width="11" height="11" fill="' + c + '" stroke="var(--fg)"/>' + text(291, y, name, 14) + text(R, y, pct, 14, NUM + ' ' + END) + cell(id, R, y + 36, n, 23))
+    return [fig, frame('a', '营业收入合计', '比上年增加 3.46%', '803,964,958,000', [['汽车、汽车相关产品及其他产品', '648,645,636,000'], ['手机部件、组装及其他产品', '155,236,528,000'], ['其他', '82,794,000']], '摘自“营业收入构成”') + part(268, '中国（包括港澳台地区）', '61.35%', 'ahome', '493,223,970,000', 'var(--home)') + part(358, '境外', '38.65%', 'aabroad', '310,740,988,000', 'var(--peach)')]
+  },
+  () => { /* 利润：四根柱子 */
+    const v = [9154985, 6355548, 7822640, 9285849], base = 392; let fig = '', t = ''
+    v.forEach((n, i) => { const h = n / 9285849 * 138, x = qx[i] - 37, y = base - h; let hatch = ''; for (let k = y + 7; k < base; k += 7) hatch += 'M' + x + ' ' + k.toFixed(1) + 'h74'
+      fig += '<g class="grow" style="--d:' + (0.2 + i * 0.08) + 's"><path d="M' + x + ' ' + base + 'V' + y + 'h74V' + base + 'Z" fill="' + ['var(--paper)', 'var(--paper)', 'var(--paper)', 'var(--deep)'][i] + '" stroke="var(--fg)" stroke-width="1.25" stroke-linejoin="round"/>' + (i < 3 ? '<path d="' + hatch + '" stroke="var(--hatch)" stroke-width="1.1"/>' : '') + '</g>'
+      t += late(0.55 + i * 0.07, cell('bq' + i, qx[i], y - 11, n.toLocaleString('en-US') + ',000', 14.5, MID) + text(qx[i], base + 24, quarters[i], 13.5, MID)) })
+    return [fig + rule(base, 0.15, 1), frame('b', '归属于上市公司股东的净利润', '比上年减少 18.97%', '32,619,022,000', [['扣除非经常性损益的净利润', '29,445,703,000'], ['2024 年净利润', '40,254,346,000'], ['2023 年净利润', '30,040,811,000']], '摘自“主要会计数据和财务指标”“分季度主要财务指标”') + t]
+  },
+  () => { /* 现金：一条折线 */
+    const v = [8580961, 23252510, 9012027, 18290046], base = 372, y = v.map((n) => base - n / 23252510 * 150), pts = v.map((_, i) => qx[i] + ' ' + y[i].toFixed(1)); let fig = '', t = '', hatch = ''
+    for (let x = qx[0] + 6; x < qx[3]; x += 7) { const i = min(2, floor((x - qx[0]) / 116)); hatch += 'M' + x + ' ' + base + 'V' + mix(y[i], y[i + 1], (x - qx[i]) / 116).toFixed(1) }
+    for (const k of [0, 50, 100, 150]) fig += line('M' + L + ' ' + (base - k) + 'H' + R, 0.1, 1, k ? 'var(--rule)' : 'var(--fg)')
+    fig += late(0.75, '<path d="' + hatch + '" stroke="var(--hatch2)" stroke-width="1.1"/>') + line('M' + pts.join('L'), 0.3, 2.2, 'var(--peach)')
+    v.forEach((n, i) => { fig += late(0.5 + i * 0.12, '<circle cx="' + qx[i] + '" cy="' + y[i] + '" r="5" fill="var(--dark)" stroke="var(--peach)" stroke-width="2.2"/>'); t += late(0.55 + i * 0.07, text(qx[i], base + 22, quarters[i], 13.5, MID) + cell('cq' + i, qx[i], base + 43, n.toLocaleString('en-US') + ',000', 14.5, MID)) })
+    return [fig, frame('c', '经营活动产生的现金流量净额', '比上年减少 55.69%', '59,135,544,000', [['经营活动现金流入小计', '861,740,107,000'], ['经营活动现金流出小计', '802,604,563,000'], ['2024 年净额', '133,453,873,000']], '摘自“现金流”“分季度主要财务指标”') + t]
+  },
+]
+const TABS = [['收入', 92], ['利润', 246], ['现金', 400]]
+const vb = 'viewBox="0 0 560 680"'
+const sheets = PAGES.map((make, i) => {
+  const el = document.createElement('div'), [fig, txt] = make(); el.className = 'sheet s' + i
+  el.innerHTML = '<svg class="base" ' + vb + '><g fill="var(--bg)" stroke="var(--line)" stroke-width="1.25" stroke-linejoin="round"><path class="tab"/><path class="body"/></g>' + text(586, TABS[i][1] + 20.5, TABS[i][0], 13.5, MID + ' class="name" font-weight="500" style="fill:var(--fg)"') + '</svg><div class="in"><svg class="fig" ' + vb + '>' + fig + '</svg><svg class="txt" ' + vb + '>' + txt + '</svg></div><svg class="flap" ' + vb + '><path fill="var(--backside)" stroke="var(--line)" stroke-width="1.25" stroke-linejoin="round"/></svg>'
+  $('rig').insertBefore(el, $('corner'))
+  const q = (s) => el.querySelector(s); q('.tab').addEventListener('click', () => look(i))
+  return { el, tab: q('.tab'), body: q('.body'), name: q('.name'), inner: q('.in'), flap: q('.flap path'), was: '' }
+})
+
+/* ---------- 翻页 ----------
+   折纸的几何：一条折线把纸切成两半，折过去的一半沿折线照镜子，就是翻起来的那一角。
+   折线从右下角一直扫到左边外面，这一页就翻走了；然后它从最后面重新露出来。
+   pos 是连续的页码（1.3 = 从第 1 页翻向第 2 页，翻了三成），倒着走就是往回翻，所以中途换方向也不会跳。 */
+const half = (poly, nx, ny, d, side) => { // 留下折线一侧的多边形
+  const res = []; poly.forEach((a, i) => { const b = poly[(i + 1) % poly.length], da = (a[0] * nx + a[1] * ny - d) * side, db = (b[0] * nx + b[1] * ny - d) * side
+    if (da <= 0) res.push(a); if (da < 0 !== db < 0) { const q = da / (da - db); res.push([mix(a[0], b[0], q), mix(a[1], b[1], q)]) } }); return res }
+const path = (p) => p.length > 2 ? 'M' + p.map((a) => a[0].toFixed(1) + ' ' + a[1].toFixed(1)).join('L') + 'Z' : ''
+const BODY = [[0, 0], [W, 0], [W, H], [0, H]]
+function pose(i, { r, turn, ear, z, y }) {
+  const s = sheets[i], now = [r.toFixed(3), turn.toFixed(4), ear.toFixed(2), z, y.toFixed(1)].join(); if (s.was === now) return; s.was = now
+  s.el.style.transform = 'translateY(' + y.toFixed(1) + '%) rotate(' + r.toFixed(3) + 'deg)'; s.el.style.zIndex = z
+  const a = mix(PI / 4, 0, out(turn * 0.8)), nx = cos(a), ny = sin(a), d = mix(W - ear, -100, turn) * nx + H * ny, ty = TABS[i][1], tab = [[W - 1, ty], [W + 50, ty], [W + 50, ty + 31], [W - 1, ty + 31]]
+  const flip = (p) => p.map(([x, y]) => { const k = 2 * (x * nx + y * ny - d); return [x - k * nx, y - k * ny] })
+  const keep = half(BODY, nx, ny, d, 1), kt = half(tab, nx, ny, d, 1)
+  s.body.setAttribute('d', path(keep)); s.tab.setAttribute('d', path(kt)); s.name.style.opacity = turn > 0 && kt.length !== 4 ? 0 : 1
+  s.flap.setAttribute('d', ear > 0.5 || turn > 0 ? path(flip(half(tab, nx, ny, d, -1))) + path(flip(half(BODY, nx, ny, d, -1))) : '')
+  s.inner.style.clipPath = turn > 0 ? 'polygon(' + (keep.length > 2 ? keep : [[0, 0], [0, 0], [0, 0]]).map(([x, y]) => (x / W * 100).toFixed(2) + '% ' + (y / H * 100).toFixed(2) + '%').join() + ')' : 'none'
+}
+/* 大数字拆成一位一位，输密码时每输一个字符就有一位变成圆点 */
+const NS = 'http://www.w3.org/2000/svg', digits = sheets.map(({ el }) => {
+  const t = el.querySelector('.cell text'), str = t.textContent, res = [], y = +t.getAttribute('y')
+  ;[...str].forEach((ch, i) => { const g = document.createElementNS(NS, 'g'), c = t.cloneNode(), p = t.getStartPositionOfChar(i), w = t.getEndPositionOfChar(i).x - p.x; c.textContent = ch; c.setAttribute('x', p.x); g.append(c); if (ch !== ',') { g.innerHTML += '<circle cx="' + (p.x + w / 2) + '" cy="' + (y - 16) + '" r="6"/>'; g.setAttribute('class', 'dg'); res.push(g) } t.parentNode.append(g) })
+  t.classList.add('ghost'); return res
+})
+function cover() { const n = focus === 'pass' && $('pass').type === 'password' ? $('pass').value.length : 0; digits.forEach((d) => { let k = 0; d.forEach((g, i) => { const m = i < n; if (g.classList.contains('m') === m) return; g.style.setProperty('--w', k++ * 0.026 + 's'); g.classList.toggle('m', m) }) }) }
+let pos = 0, speed = 0, goal = 0, hop = null, view = 0, born = 0
+const fan = spring(0, 55, 8.5), ear = spring(30, 160, 15), mx = spring(0, 40, 11), my = spring(0, 40, 11), press = spring(0, 420, 20)
+const mod3 = (n) => ((n % 3) + 3) % 3
+function look(i) { // 把第 i 页翻到最前面
+  view = i; hover = null; note(null); let step = mod3(i - goal); if (step === 2) step = -1; if (!step) return
+  goal += step; const ms = still ? 1 : 1150 * max(0.55, abs(goal - pos)); hop = { from: pos, v: max(-3, min(3, speed)), at: 0, ms }
+}
+function pages(t, dt) {
+  if (hop) { hop.at ||= t; const q = clamp((t - hop.at) / hop.ms), q2 = q * q, q3 = q2 * q, before = pos; pos = (2 * q3 - 3 * q2 + 1) * hop.from + (q3 - 2 * q2 + q) * hop.v * hop.ms / 1000 + (3 * q2 - 2 * q3) * goal; speed = (pos - before) / dt; if (q === 1) { pos = goal; hop = null; speed = 0 } }
+  fan.to = state === 'busy' || state === 'in' ? 0 : t > born + 520 ? 1 : 0
+  for (const s of [fan, ear, mx, my, press]) s.step(dt)
+  const f = floor(pos + 1e-6), p = clamp(pos - f), CUT = 0.76, r1 = 3.2 * fan.x * (1 + mx.x * 0.8), r2 = 6.8 * fan.x * (1 + mx.x * 0.7)
+  for (let i = 0; i < 3; i++) {
+    const k = mod3(i - f), y = still ? 0 : (1 - out((t - born - (2 - k) * 110) / 1000)) * 135
+    if (k === 0 && p < CUT) pose(i, { r: 0, turn: p / CUT, ear: ear.x, z: 6, y })
+    else if (k === 0) pose(i, { r: r2 * softer((p - CUT) / (1 - CUT)), turn: 0, ear: 0, z: 1, y })
+    else pose(i, { r: k === 1 ? r1 * (1 - smooth(p * 1.15)) : mix(r2, r1, smooth(p)), turn: 0, ear: k === 1 ? ear.x * smooth((p - 0.7) / 0.3) : 0, z: k === 1 ? 4 : 3, y })
+    // 快翻到时才画这一页的内容；完全翻走后清空，下次翻回来再画一遍
+    const el = sheets[i].el, front = i === mod3(goal) && abs(goal - pos) < 0.62 && t > born + 620
+    if (front && !el.classList.contains('show')) { el.classList.add('show'); clearTimeout(sheets[i].t); sheets[i].t = setTimeout(() => el.classList.add('solid'), 1900) }
+    if (i !== mod3(goal) && !hop && el.classList.contains('show')) { el.classList.remove('show', 'solid'); clearTimeout(sheets[i].t) }
+  }
+  const sx = mx.x * 7, sy = my.x * 5
+  $('rig').style.transform = 'translate(' + sx.toFixed(2) + 'px,' + sy.toFixed(2) + 'px) scale(' + (1 - press.x * 0.02).toFixed(4) + ')'
+  $('back-sun').style.transform = 'translate(' + (-sx * 1.6).toFixed(2) + 'px,' + (-sy * 1.6).toFixed(2) + 'px) scale(.5)'; $('stars').style.transform = 'translate(' + (-sx * 0.7).toFixed(2) + 'px,' + (-sy * 0.7).toFixed(2) + 'px)'; $('back-hill').style.transform = 'translate(' + (sx * 2).toFixed(2) + 'px,' + (sy * 0.8).toFixed(2) + 'px) scale(.5)'
+}
+$('corner').onpointerenter = () => { ear.to = 70 }; $('corner').onpointerleave = () => { ear.to = 30 }; $('corner').onclick = () => { ear.to = 30; look(mod3(view + 1)) }
+document.querySelector('.art').addEventListener('mousedown', (e) => e.preventDefault()) // 点左边的纸，不抢走输入框的光标
+
+/* ---------- 背景：一个圆、几圈错开的细线、两层起伏 ---------- */
+let dark = 0 // 夜色有多深，0 是白天
+const area = { w: 0, h: 0, was: '' }, hour = spring(12, 5.5, 4.4)
+$('back-sun').innerHTML = '<circle class="sun" fill="var(--shape)"/><circle class="sun glow" fill="var(--glow)"/><g class="rings" fill="none" stroke="var(--contour)">' + '<circle/>'.repeat(4) + '</g><path class="moon" fill="var(--moon)" stroke="var(--contour)" stroke-width="1"/>'
+function sky(dt) { // 6 点从左边升起，中午最高，18 点落到右边起伏后面；之后月牙和几颗星出来
+  hour.step(dt); const t = hour.x.toFixed(3); if (area.was === t) return; area.was = t
+  const { w, h } = area, q = clamp((hour.x - 6) / 12), night = max(smooth((hour.x - 17.7) / 1.4), 1 - smooth((hour.x - 4.6) / 1.4)), lift = sin(PI * q), r = min(w * 0.46, h * 0.42) * (1 - night * 0.25), x = w * mix(0.13, 0.87, smooth(q * 0.8 + 0.1)), y = h * (0.64 - 0.38 * lift + night * 0.3)
+  const set = (el, o) => { for (const k in o) el.setAttribute(k, o[k]) }, sky = $('back-sun'), all = (c) => sky.querySelectorAll(c)
+  all('.sun').forEach((c) => set(c, { cx: x, cy: y, r, opacity: 1 - night })); set(sky.querySelector('.glow'), { opacity: (0.9 * (1 - smooth(lift * 1.25)) * (1 - night)).toFixed(3) })
+  all('.rings circle').forEach((c, i) => set(c, { cx: x + 16, cy: y - 12, r: r + 6 + i * 15, opacity: (0.34 - i * 0.075) * (1 - night) }))
+  const m = h * 0.056, mx = w * 0.875, my = h * (0.105 + (1 - night) * 0.1), off = m * 0.46, m2 = m * 0.8, k = (off * off + m * m - m2 * m2) / (2 * off), z = Math.sqrt(m * m - k * k), cs = cos(-0.6), sn = sin(-0.6), at = (u, v) => (mx + u * cs - v * sn).toFixed(2) + ' ' + (my + u * sn + v * cs).toFixed(2) // 月牙：大圆减去偏右上的小圆
+  set(sky.querySelector('.moon'), { d: 'M' + at(k, -z) + 'A' + m + ' ' + m + ' 0 1 0 ' + at(k, z) + 'A' + m2 + ' ' + m2 + ' 0 1 1 ' + at(k, -z) + 'Z', opacity: night })
+  dark = night; $('stars').style.opacity = night
+}
+/* 星空：只撒在看得见的地方，避开月亮、品牌名和纸；几颗四角星慢慢闪，纸上方有五颗连成 M。小星点和流星在下面的粒子里 */
+function starry(w, h) {
+  let seed = 11, o = '', n = 0; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647, wide = w > 500, want = wide ? 9 : 3, put = []
+  const spark = (x, y, k) => 'M' + x + ' ' + (y - k) + 'Q' + x + ' ' + y + ' ' + (x + k) + ' ' + y + 'Q' + x + ' ' + y + ' ' + x + ' ' + (y + k) + 'Q' + x + ' ' + y + ' ' + (x - k) + ' ' + y + 'Q' + x + ' ' + y + ' ' + x + ' ' + (y - k) + 'Z'
+  const M = wide ? [[0, 1], [0.16, 0], [0.5, 0.72], [0.86, 0.04], [1, 1]].map(([u, v]) => [w * 0.47 + u * 66, h * 0.036 + v * 40]) : []
+  for (let i = 0; i < 1500 && n < want; i++) {
+    const x = w * rnd(), y = 12 + h * 0.62 * rnd() ** 1.3
+    if ((x < 190 && y < 84) || hypot(x - w * 0.875, y - h * 0.105) < h * 0.085 || (x > w * 0.13 && x < w * 0.79 && y > h * 0.115) || M.some((m) => hypot(m[0] - x, m[1] - y) < 26) || put.some((p) => hypot(p[0] - x, p[1] - y) < 70)) continue
+    put.push([x, y]); n++; o += '<path class="tw" style="--t:' + (2.6 + rnd() * 3.4).toFixed(1) + 's;--l:-' + (rnd() * 6).toFixed(1) + 's" d="' + spark(x, y, 4 + rnd() * 4) + '"/>'
+  }
+  if (wide) o += '<path d="M' + M.map((p) => p.join(' ')).join('L') + '" fill="none" stroke="var(--moon)" stroke-width=".9" opacity=".38"/>' + M.map(([x, y], i) => i === 1 || i === 3 ? '<path class="tw" style="--t:4s;--l:-' + i + 's" d="' + spark(x, y, 7) + '"/>' : '<circle cx="' + x + '" cy="' + y + '" r="1.9"/>').join('')
+  $('stars').setAttribute('viewBox', '0 0 ' + w + ' ' + h); $('stars').innerHTML = o
+}
+function backdrop() {
+  const w = document.querySelector('.art').clientWidth, h = document.querySelector('.art').clientHeight
+  for (const id of ['back-sun', 'back-hill']) $(id).setAttribute('viewBox', '0 0 ' + w + ' ' + h)
+  area.w = w; area.h = h; area.was = ''; starry(w, h)
+  const wave = (base, amp, ph) => (x) => base - amp * (sin(x / w * 4.2 + ph) + 0.35 * sin(x / w * 9.1 + ph * 2.3)), far = wave(h * 0.785, h * 0.04, 2.5), near = wave(h * 0.905, h * 0.034, 0.2)
+  const run = (f, dy, sq = 1) => { let d = ''; for (let x = -40; x <= w + 40; x += 8) d += (d ? 'L' : 'M') + x + ' ' + (mix(h, f(x), sq) + dy).toFixed(1); return d }
+  const land = (f, c) => '<path d="' + run(f, 0) + 'V' + (h + 60) + 'H-40Z" fill="' + c + '"/>', lines = (f, n, gap) => { let d = ''; for (let i = 1; i <= n; i++) d += run(f, i * gap, 1 - i * 0.055); return '<path d="' + d + '" fill="none" stroke="var(--contour)" stroke-width="1" opacity=".2"/>' }
+  $('back-hill').innerHTML = land(far, 'var(--hill1)') + lines(far, 9, 9) + land(near, 'var(--hill2)') + '<path d="' + run(near, 0) + '" fill="none" stroke="var(--contour)" stroke-width="1" opacity=".45"/>'
+}
+
+/* ---------- 粒子（只在夜里） ----------
+   星尘：沿一条斜斜的银河慢慢漂，左右两边是同一片天，右边淡一些，不干扰填表。鼠标附近的星会绕开一点，彼此连成星座。
+   星屑：朱线画过、接上输入框、盖章时溅出来的光点，画在最上层。 */
+const layers = [['sky-l', '.art', 1], ['sky-r', 'main', 0.5]].map(([id, host, alpha]) => ({ c: $(id), g: $(id).getContext('2d'), host: document.querySelector(host), alpha }))
+const top2 = $('sparks'), tg = top2.getContext('2d'), TINT = ['255,236,190', '214,226,246', '214,226,246', '244,186,150']; const glow = TINT.map((c) => { const k = document.createElement('canvas'), g = k.getContext('2d'), f = g.createRadialGradient(32, 32, 0, 32, 32, 32); k.width = k.height = 64; [[0, 1], [0.13, 0.95], [0.24, 0.3], [0.5, 0.08], [1, 0]].forEach(([p, a]) => f.addColorStop(p, 'rgba(' + c + ',' + a + ')')); g.fillStyle = f; g.fillRect(0, 0, 64, 64); return k }) // 一颗柔和的光点，先画好，用的时候直接贴
+let dust = [], sparks = [], dpr = 1, axis = null, inked = false
+function seedDust() {
+  dpr = min(2, devicePixelRatio || 1); const w = innerWidth, h = document.querySelector('.page').offsetHeight
+  for (const l of layers) { const b = l.host.getBoundingClientRect(); l.x = b.left; l.y = b.top + scrollY; l.w = b.width; l.h = b.height; l.c.width = b.width * dpr; l.c.height = b.height * dpr }
+  top2.width = innerWidth * dpr; top2.height = innerHeight * dpr
+  const a = atan2(-h * 0.62, w * 1.1), len = hypot(w * 1.2, h * 0.75); axis = { x: -w * 0.08, y: h * 0.84, cx: cos(a), cy: sin(a), len }
+  const g = () => (Math.random() + Math.random() + Math.random() - 1.5) / 1.5
+  dust = Array.from({ length: Math.round(min(1300, w * h / 1050)) }, (_, i) => { const band = i % 5 < 3, z = Math.random() ** 3.2; return { s: Math.random() * len, d: band ? g() * h * 0.24 : (Math.random() - 0.5) * h * 2, z, r: 0.42 + z * 1.25, v: 2.5 + z * 9, p: Math.random() * 6.3, f: 0.6 + Math.random() * 1.6, t: glow[i % 4], ox: 0, oy: 0 } })
+}
+/* 流星：每隔几秒从页面顶上随机的位置落下，方向大致相同，长短快慢各不一样；从纸后面经过，避开月亮。
+   一颗流星 = 前粗后细、渐渐透明的尾巴 + 发亮的头 + 一路掉下的星屑；快到头时亮一下，然后熄灭，尾巴慢慢收短。 */
+let meteors = [], ash = [], nextMeteor = 0
+function launch() {
+  const w = innerWidth, h = layers[0].h + layers[0].y * 2, wide = !small(), west = wide && Math.random() < 0.48, page = $('rig').getBoundingClientRect(), base = min(1, w / 1300), rnd = (a, b) => a + (b - a) * Math.random()
+  for (let i = 0; i < 90; i++) {
+    const a = rnd(2.12, 2.48), run = rnd(520, 900) * max(0.55, base), x = (west ? rnd(0.08, 0.72) : rnd(0.66, 1.2)) * w, y = rnd(-0.07, 0.02) * h, cx = cos(a), cy = sin(a); let seen = 0, moon = false
+    for (let k = 0; k <= 20; k++) { const px = x + cx * run * k / 20, py = y + cy * run * k / 20, hid = px > page.left && px < page.right && py > page.top && py < page.bottom; if (!hid && px > 0 && px < w && py > 0 && py < h) seen++; if (hypot(px - layers[0].x - layers[0].w * 0.875, py - layers[0].y - layers[0].h * 0.105) < layers[0].h * 0.075) moon = true }
+    if (moon || seen < (west ? 8 : wide ? 14 : 8)) continue
+    const near = Math.random(); meteors.push({ x, y, cx, cy, run, near, tail: run * rnd(0.55, 0.78), w: 1.5 + near * 1.4, age: 0, span: rnd(1.25, 2) - near * 0.25, bend: rnd(-14, 14) }); return
+  }
+}
+function shoot(t, dt) {
+  if (still) return
+  if (!nextMeteor) nextMeteor = t + 1800
+  if (t > nextMeteor) { launch(); nextMeteor = t + (Math.random() < 0.18 ? 260 : 2600 + Math.random() * 5200) } // 偶尔接连落两颗
+  meteors = meteors.filter((m) => (m.age += dt / m.span) < 1.5)
+  for (const m of meteors) {
+    const q = min(1, m.age), go = q * (1.25 - 0.25 * q), end = clamp((m.age - 1) / 0.5), at = (d) => { const u = d / m.run; return [m.x + m.cx * d - m.cy * m.bend * u * u, m.y + m.cy * d + m.cx * m.bend * u * u] }
+    const head = m.run * go, len = min(head, m.tail * smooth(q * 2)) * (1 - end), light = smooth(q * 5) * (1 - end) * (0.74 + 0.26 * m.near) * (1 + 0.5 * Math.exp(-(((q - 0.86) / 0.07) ** 2))), H = at(head), T = at(head - len)
+    const ribbon = (wide, power) => { const p = new Path2D(), back = []; for (let k = 0; k <= 16; k++) { const u = k / 16, [x, y] = at(head - len * (1 - u)), hw = wide * u ** power / 2; k ? p.lineTo(x - m.cy * hw, y + m.cx * hw) : p.moveTo(x, y); back.unshift([x + m.cy * hw, y - m.cx * hw]) } back.forEach((q) => p.lineTo(q[0], q[1])); p.closePath(); return p }
+    const core = ribbon(m.w, 0.9), halo = ribbon(m.w * 4.2, 1.5), a = min(1, light)
+    for (const { g } of layers) {
+      const f = g.createLinearGradient(T[0], T[1], H[0] + 0.01, H[1]); for (const [p, c, o] of [[0, '150,180,235', 0], [0.35, '170,198,244', 0.2], [0.7, '222,228,240', 0.55], [1, '255,247,226', 1]]) f.addColorStop(p, 'rgba(' + c + ',' + o + ')')
+      g.fillStyle = f; g.globalAlpha = a * 0.16; g.fill(halo); g.globalAlpha = a; g.fill(core)
+      const e = (6 + m.near * 6) * (0.75 + 0.4 * light) * (1 - end * 0.6); g.drawImage(glow[0], H[0] - e, H[1] - e, e * 2, e * 2)
+    }
+    if (m.age < 1 && Math.random() < dt * (34 + m.near * 46)) { const [x, y] = at(max(0, head - Math.random() * 16)); ash.push({ x, y, vx: m.cx * 46 + (Math.random() - 0.5) * 16, vy: m.cy * 46 + (Math.random() - 0.5) * 16, r: 1.6 + Math.random() * 2.6, life: 1, span: 0.5 + Math.random() * 0.9, t: glow[Math.random() < 0.3 ? 3 : 0] }) }
+  }
+  ash = ash.filter((p) => (p.life -= dt / p.span) > 0)
+  for (const p of ash) { p.vx *= 1 - 1.8 * dt; p.vy = p.vy * (1 - 1.8 * dt) + 12 * dt; p.x += p.vx * dt; p.y += p.vy * dt; const e = p.r * (0.5 + 0.7 * p.life); for (const l of layers) { l.g.globalAlpha = p.life * 0.9 * l.alpha; l.g.drawImage(p.t, p.x - e, p.y - e, e * 2, e * 2) } }
+}
+function drift(t, dt) {
+  const k = document.documentElement.dataset.tone === 'night' ? dark : 0; for (const l of layers) l.c.style.opacity = k
+  if (k > 0.01) {
+    for (const l of layers) { l.g.setTransform(dpr, 0, 0, dpr, -l.x * dpr, -l.y * dpr); l.g.clearRect(l.x, l.y, l.w, l.h) }
+    for (const l of layers) l.g.globalAlpha = 1
+    const near = [], m = mouse && [mouse[0], mouse[1] + scrollY]
+    for (const q of dust) {
+      if (!still) q.s = (q.s + q.v * dt) % axis.len
+      const px = axis.x + axis.cx * q.s - axis.cy * q.d - mx.x * (6 + q.z * 26), py = axis.y + axis.cy * q.s + axis.cx * q.d - my.x * (4 + q.z * 18) + (still ? 0 : sin(t * 0.0004 + q.p) * 4); let tx = 0, ty = 0
+      if (m) { const dx = px - m[0], dy = py - m[1], r = hypot(dx, dy); if (r < 130) { const f = (1 - r / 130) ** 2 * 34 / (r + 1); tx = (dx - dy * 0.7) * f; ty = (dy + dx * 0.7) * f; if (near.length < 40) near.push(q) } }
+      q.ox += (tx - q.ox) * min(1, dt * 5); q.oy += (ty - q.oy) * min(1, dt * 5); q.x = px + q.ox; q.y = py + q.oy
+      const l = q.x < layers[0].x + layers[0].w && (innerWidth > 860 || q.y < layers[0].y + layers[0].h) ? layers[0] : layers[1]; q.l = l
+      const e = q.r * 7; l.g.globalAlpha = (0.42 + 0.58 * q.z) * (0.62 + 0.38 * sin(t * 0.001 * q.f + q.p)) * l.alpha; l.g.drawImage(q.t, q.x - e, q.y - e, e * 2, e * 2)
+    }
+    for (const l of layers) l.g.globalAlpha = l.alpha
+    for (let i = 0; i < near.length; i++) for (let j = i + 1; j < near.length; j++) { const a = near[i], b = near[j], r = hypot(a.x - b.x, a.y - b.y); if (r > 62 || a.l !== b.l) continue; a.l.g.strokeStyle = 'rgba(255,233,179,' + (0.4 * (1 - r / 62)).toFixed(3) + ')'; a.l.g.lineWidth = 0.8; a.l.g.beginPath(); a.l.g.moveTo(a.x, a.y); a.l.g.lineTo(b.x, b.y); a.l.g.stroke() }
+  }
+  if (k > 0.6) shoot(t, dt); else { meteors = []; ash = []; nextMeteor = 0 }
+  if (!sparks.length && !inked) return
+  tg.setTransform(dpr, 0, 0, dpr, 0, 0); tg.clearRect(0, 0, innerWidth, innerHeight); inked = sparks.length > 0
+  sparks = sparks.filter((p) => (p.life -= dt / p.span) > 0)
+  for (const p of sparks) { p.vx *= 1 - 1.6 * dt; p.vy = p.vy * (1 - 1.6 * dt) + 26 * dt; p.x += p.vx * dt; p.y += p.vy * dt; tg.fillStyle = 'rgba(' + p.t + ',' + (p.life ** 1.4).toFixed(3) + ')'; tg.beginPath(); tg.arc(p.x, p.y, p.r * (0.4 + 0.6 * p.life), 0, 6.3); tg.fill() }
+}
+const SPARK = ['255,214,140', '255,236,190', '244,120,84']
+const burst = (x, y, n, speed, spread = 0) => { if (still || dark < 0.5 || document.documentElement.dataset.tone !== 'night') return; for (let i = 0; i < n; i++) { const a = Math.random() * 2 * PI, v = speed * (0.25 + Math.random()); sparks.push({ x: x + (Math.random() - 0.5) * spread, y: y + (Math.random() - 0.5) * spread, vx: cos(a) * v, vy: sin(a) * v, r: 0.6 + Math.random() * 1.3, life: 1, span: 0.5 + Math.random() * 0.9, t: SPARK[i % 3 === 0 ? 2 : Math.random() < 0.5 ? 0 : 1] }) } }
+
+/* ---------- 朱线 ----------
+   形状：像套绳一样绕住数字，从右下角出来，拐一个松松的弯，水平地接进输入框。整条线重新均匀取点再抹平，没有折角。
+   笔迹：不是等粗的线，而是按走向有粗细、两头收尖的一笔。
+   动作：弯处慢、直处快；换目标时旧线从尾巴开始被抽进输入框，新线同时画出来，不倒退。
+   质感：接上以后这段线是一根绷着的弦，落点、打字、鼠标划过都会让它荡一下。 */
+const N = 56, wave = { u: new Float32Array(N + 1), v: new Float32Array(N + 1) }
+const pluck = (at, force, width = 0.07) => { if (!still) for (let i = 1; i < N; i++) wave.v[i] += force * Math.exp(-(((i / N - at) / width) ** 2)) }
+function vibrate(dt) { const n = 4, h = dt / n, c2 = (N * 1.5) ** 2; for (let k = 0; k < n; k++) { for (let i = 1; i < N; i++) wave.v[i] += (c2 * (wave.u[i - 1] - 2 * wave.u[i] + wave.u[i + 1]) - 4.2 * wave.v[i]) * h; for (let i = 1; i < N; i++) wave.u[i] = max(-26, min(26, wave.u[i] + wave.v[i] * h)) } }
+
+let state = 'idle', outcome = 'ok', focus = 'user', hover = null, pin = null, timer = 0, lock = null, begin = 0
+const slack = spring(0, 55, 6), loose = spring(1, 30, 11), end = { x: spring(0, 105, 15), y: spring(0, 105, 15) }, pop = spring(0, 420, 17)
+const goalBox = () => state === 'busy' || state === 'in' ? $('go') : $(focus === 'pass' ? 'bp' : 'bu')
+const goalAt = () => { const b = goalBox().getBoundingClientRect(); return [b.left, b.top + b.height / 2] }
+function route(box, tx, ty, slackness, loopiness, air) {
+  const g = $('rig').getBoundingClientRect(), k = g.width / W, cu = g.left + (box.x + box.width / 2) * k, cv = g.top + (box.y + box.height * 0.5) * k, ru = (box.width / 2 + 12 + box.height * 0.18) * k, rv = (box.height * 0.36 + 7) * k
+  const raw = [], full = (n) => Math.sign(n) * abs(n) ** 0.72
+  for (let i = 0; i <= 120; i++) { const q = i / 120, a = 0.55 - q * (2 * PI - 0.32), z = 1 + 0.13 * (1 - clamp(q / 0.16)) ** 2; raw.push([cu + full(cos(a)) * ru * z, cv + full(sin(a)) * rv * z - full(cos(a)) * 2.2]) }
+  const e = raw[120], b = raw[114], m = hypot(e[0] - b[0], e[1] - b[1]) || 1, span = max(50, hypot(tx - e[0], ty - e[1])), drop = slackness * min(170, span * 0.36)
+  if (!small()) {
+    const ux = (e[0] - b[0]) / m, uy = (e[1] - b[1]) / m, dy = ty - e[1], bez = (p, q) => { const n = 1 - q; return [0, 1].map((j) => n ** 3 * p[0][j] + 3 * n * n * q * p[1][j] + 3 * n * q * q * p[2][j] + q ** 3 * p[3][j]) }
+    const down = clamp(dy / 120), dx = tx - e[0] // 往下连时先平着走出纸面再落，不压到下面的数字
+    const plain = [e, [mix(e[0] + ux * span * 0.36, e[0] + dx * 0.78, down), e[1] + uy * span * 0.2 * (1 - down * 0.6) + air + drop * 0.35], [mix(tx - span * 0.4, tx - dx * 0.3, down), ty + air * 0.6 + drop], [tx, ty]]
+    /* 带小弯的走法分三段：先平着出纸面，绕一个圆环，再落向输入框；三段在接头处方向一致 */
+    const lam = loopiness * smooth((span - 300) / 40) * smooth((dy + 60) / 80), Rr = min(27, span * 0.062), px = e[0] + (tx - e[0]) * 0.69, py = e[1] + min(34, max(-10, dy * 0.28)) + air, turn = 2 * PI - 0.95 * clamp(dy / 210), drift = Rr * 1.15
+    const ring = (c) => { const R = Rr * (1.2 - 0.3 * c / turn), y = (1 - cos(c)) * R; return [px + sin(c) * R * 1.15 + drift * c / turn + y * 0.16, py - y] }, o = ring(turn), g3 = 2 * PI - turn, w3 = hypot(tx - o[0], ty - o[1])
+    const one = [e, [e[0] + ux * (px - e[0]) * 0.4, e[1] + uy * (px - e[0]) * 0.3], [px - (px - e[0]) * 0.45, py], [px, py]], three = [o, [o[0] + cos(g3) * w3 * 0.46, o[1] + sin(g3) * w3 * 0.46], [tx - w3 * 0.45, ty + air * 0.2], [tx, ty]]
+    for (let i = 1; i <= 240; i++) { const q = i / 240, A = bez(plain, q), B = q < 0.35 ? bez(one, q / 0.35) : q < 0.68 ? ring((q - 0.35) / 0.33 * turn) : bez(three, (q - 0.68) / 0.32); raw.push([mix(A[0], B[0], lam), mix(A[1], B[1], lam)]) }
+  }
+  // 均匀取点
+  let len = 0, joint = 0; const acc = raw.map((p, i) => { if (i) len += hypot(p[0] - raw[i - 1][0], p[1] - raw[i - 1][1]); if (i === 120) joint = len; return len }), M = max(60, Math.round(len / 3)); let pts = [], j = 0
+  for (let i = 0; i <= M; i++) { const s = len * i / M; while (j < raw.length - 2 && acc[j + 1] < s) j++; const q = clamp((s - acc[j]) / (acc[j + 1] - acc[j] || 1)); pts.push([mix(raw[j][0], raw[j + 1][0], q), mix(raw[j][1], raw[j + 1][1], q)]) }
+  for (let k2 = 0; k2 < 10; k2++) pts = pts.map((p, i) => { const r = min(3, i, M - i); if (!r) return p; let x = 0, y = 0; for (let n = -r; n <= r; n++) { x += pts[i + n][0]; y += pts[i + n][1] } return [x / (2 * r + 1), y / (2 * r + 1)] })
+  return { pts, joint: Math.round(joint / len * M), M }
+}
+const shake = (o) => { for (let i = o.joint; i <= o.M; i++) { const s = (i - o.joint) / max(1, o.M - o.joint) * N, a = floor(s), q = s - a; o.pts[i][1] += mix(wave.u[a], wave.u[min(N, a + 1)], q) } return o }
+/* 手画线的节奏：按弯曲程度给每一小段分时间，弯处慢、直处快 */
+function pace(o) { let sum = 0; const { pts, M, joint } = o, tab = [0]; for (let i = 1; i <= M; i++) { const a = pts[max(0, i - 3)], b = pts[i], c = pts[min(M, i + 3)]; let bend = abs(atan2(c[1] - b[1], c[0] - b[0]) - atan2(b[1] - a[1], b[0] - a[0])); if (bend > PI) bend = 2 * PI - bend; sum += (0.62 + min(1.6, bend * 2.6)) * (i < joint ? 0.72 : 1); tab.push(sum) } return tab.map((x) => x / sum) }
+const along = (tab, q) => { let a = 0, b = tab.length - 1; if (q <= 0) return 0; if (q >= 1) return 1; while (b - a > 1) { const m = (a + b) >> 1; tab[m] < q ? a = m : b = m } return (a + (q - tab[a]) / (tab[b] - tab[a] || 1)) / (tab.length - 1) }
+/* 把中心线上 [a, b] 这一段变成有粗细的笔迹轮廓 */
+function brush({ pts, M }, a, b, w, open) {
+  const i0 = a * M, i1 = b * M; if (i1 - i0 < 1) return ''; const at = (s) => { const i = min(M - 1, floor(s)), q = s - i; return [mix(pts[i][0], pts[i + 1][0], q), mix(pts[i][1], pts[i + 1][1], q)] }, n = Math.ceil(i1 - i0), l = [], r = []; let ww = 0
+  for (let k = 0; k <= n; k++) { const s = i0 + (i1 - i0) * k / n, p = at(s), c = at(max(0, s - 1)), d = at(min(M, s + 1)), g = atan2(d[1] - c[1], d[0] - c[0]), want = w * (0.72 + 0.62 * abs(sin(g - 0.35))); ww = k ? mix(ww, want, 0.12) : want
+    const tip = min(1, 0.22 + 0.78 * (k / 16)) * (open ? min(1, 0.2 + 0.8 * ((n - k) / 12)) : 1), x = -sin(g) * ww * tip / 2, y = cos(g) * ww * tip / 2; l.push((p[0] + x).toFixed(2) + ' ' + (p[1] + y).toFixed(2)); r.push((p[0] - x).toFixed(2) + ' ' + (p[1] - y).toFixed(2)) }
+  return 'M' + l.join('L') + 'L' + r.reverse().join('L') + 'Z'
+}
+let mouse = null
+let threads = [], landed = false, boxNow = null
+class Thread {
+  constructor(id, t) { this.id = id; this.box = document.querySelector('[data-cell="' + id + '"] text').getBBox(); this.at = t; this.el = document.createElementNS('http://www.w3.org/2000/svg', 'path'); this.el.setAttribute('fill', 'var(--red)'); $('ink').append(this.el) }
+  draw(t) {
+    const gone = this.leave !== undefined, [x, y] = gone ? this.end : [end.x.x, end.y.x], o = shake(route(this.box, x, y, slack.x, loose.x, still ? 0 : sin(t * 0.0011) * 3 + sin(t * 0.0017) * 1.5)); if (!this.tab) { this.tab = pace(o); this.ms = still ? 1 : small() ? 700 : 760 + o.M * 1.15 }
+    if (!gone) { const q = clamp((t - this.at) / this.ms); this.head = along(this.tab, mix(q, smooth(q), 0.75)) }
+    const q = gone ? clamp((t - this.leave) / (still ? 1 : 520)) : 0, tail = gone ? q * q * (1.6 - 0.6 * q) : 0, head = gone ? min(1, this.head + q * 1.4) : this.head
+    this.el.setAttribute('d', brush(o, min(tail, head), head, small() ? 1.9 : 2.7, head < 1)); this.o = o
+    if (!gone && this.head > 0.004 && this.head < 1) { const p = o.pts[Math.round(this.head * o.M)]; burst(p[0], p[1], 2, 26, 3) }
+    if (gone && tail < 0.97) { const p = o.pts[Math.round(tail * o.M)]; burst(p[0], p[1], 2, 34, 4) }
+    return q < 1
+  }
+}
+const wish = () => pin ?? hover ?? 'abc'[view] + 'main'
+const mark = (id) => { document.querySelectorAll('.cell').forEach((c) => c.classList.toggle('on', c.dataset.cell === id)); document.querySelectorAll('.slice').forEach((s) => { const [x, y] = s.dataset.to.split(','); s.style.transform = s.dataset.for === id ? 'translate(' + x + 'px,' + y + 'px)' : 'none' }) }
+function pen(t, dt) {
+  const [gx, gy] = goalAt(), box = goalBox(); end.x.to = gx; end.y.to = gy
+  if (box !== boxNow) { boxNow?.classList.remove('tied'); boxNow = box; landed = false }
+  slack.to = state === 'wrong' || state === 'locked' ? 1 : 0; loose.to = state === 'idle' ? 1 : 0
+  let cur = threads.find((h) => h.leave === undefined)
+  if (cur && (cur.id !== wish() || (hop && cur.id[0] !== 'abc'[mod3(goal)]))) { cur.leave = t; cur.end = [end.x.x, end.y.x]; landed = false; mark(null); cur = null }
+  if (!cur && t > begin && abs(goal - pos) < 0.2) { cur = new Thread(wish(), t); threads.push(cur); mark(cur.id); end.x.x = gx; end.y.x = gy; end.x.v = end.y.v = 0 }
+  for (const s of [slack, loose, end.x, end.y, pop]) s.step(dt)
+  if (state === 'busy') wave.v[2] += sin(t * 0.021) * 900 * dt * (still ? 0 : 1) // 登录中：一串小波从数字往按钮走
+  vibrate(dt); threads = threads.filter((h) => h.draw(t) || (h.el.remove(), false))
+  // 接上的那一下：圆点弹出来、一圈细环散开、边框从接触点画过去、线荡一下
+  if (cur && !landed && cur.head === 1 && hypot(end.x.x - gx, end.y.x - gy) < 3) { landed = t; box.classList.add('tied'); pop.v = 9; if (cur.head === 1) pluck(0.86, -150); if (!small()) burst(gx, gy, 30, 95) }
+  pop.to = landed ? 1 : 0; const on = small() ? 0 : 1
+  $('dot').setAttribute('cx', end.x.x); $('dot').setAttribute('cy', end.y.x); $('dot').setAttribute('r', max(0, pop.x) * 4.4 * on)
+  const q = landed && !still ? clamp((t - landed) / 650) : 1; $('ring').setAttribute('cx', end.x.x); $('ring').setAttribute('cy', end.y.x); $('ring').setAttribute('r', 4 + out(q) * 17); $('ring').setAttribute('opacity', (1 - q) * on)
+  $('pen').style.opacity = document.body.classList.contains('done') ? 0 : 1
+}
+/* 点数字看出处：[哪一节, 表格里的行名, [列名, 原文]…]，第几列是被点的那个数 */
+const Y = (a, b, c) => [['2025 年', a], ['2024 年', b], [c[0], c[1]]], S1 = '营业收入构成', S2 = '六、主要会计数据和财务指标', S3 = '八、分季度主要财务指标', S4 = '5、现金流', D = '同比增减', E = '本年比上年增减'
+const PROFIT = [['2025 年', '32,619,022,000.00'], ['2024 年', '40,254,346,000.00'], ['2023 年', '30,040,811,000.00']], CASH = Y('59,135,544,000.00', '133,453,873,000.00', [D, '-55.69%'])
+const quarter = (name, list) => list.map((v, i) => [S3, name, list.map((x, k) => [quarters[k], x]).slice(i > 1 ? 1 : 0, i > 1 ? 4 : 3), i > 1 ? i - 1 : i])
+const SRC = {
+  amain: [S1, '营业收入合计', Y('803,964,958,000.00', '777,102,455,000.00', [D, '3.46%'])], ahome: [S1, '中国（包括港澳台地区）', Y('493,223,970,000.00', '555,217,682,000.00', [D, '-11.17%'])], aabroad: [S1, '境外', Y('310,740,988,000.00', '221,884,773,000.00', [D, '40.05%'])],
+  arow0: [S1, '汽车、汽车相关产品及其他产品', Y('648,645,636,000.00', '617,381,935,000.00', [D, '5.06%'])], arow1: [S1, '手机部件、组装及其他产品', Y('155,236,528,000.00', '159,608,576,000.00', [D, '-2.74%'])], arow2: [S1, '其他', Y('82,794,000.00', '111,944,000.00', [D, '-26.04%'])],
+  bmain: [S2, '归属于上市公司股东的净利润(元)', PROFIT], brow1: [S2, '归属于上市公司股东的净利润(元)', PROFIT, 1], brow2: [S2, '归属于上市公司股东的净利润(元)', PROFIT, 2], brow0: [S2, '…扣除非经常性损益的净利润(元)', Y('29,445,703,000.00', '36,982,887,000.00', [E, '-20.38%'])],
+  cmain: [S4, '经营活动产生的现金流量净额', CASH], crow2: [S4, '经营活动产生的现金流量净额', CASH, 1], crow0: [S4, '经营活动现金流入小计', Y('861,740,107,000.00', '814,817,630,000.00', [D, '5.76%'])], crow1: [S4, '经营活动现金流出小计', Y('802,604,563,000.00', '681,363,757,000.00', [D, '17.79%'])],
+}
+quarter('归属于上市公司股东的净利润', ['9,154,985,000.00', '6,355,548,000.00', '7,822,640,000.00', '9,285,849,000.00']).forEach((q, i) => { SRC['bq' + i] = q })
+quarter('经营活动产生的现金流量净额', ['8,580,961,000.00', '23,252,510,000.00', '9,012,027,000.00', '18,290,046,000.00']).forEach((q, i) => { SRC['cq' + i] = q })
+function note(id) {
+  pin = id; $('slip').classList.toggle('show', !!id); if (!id) return
+  const [sec, row, cols, hit = 0] = SRC[id], b = document.querySelector('[data-cell="' + id + '"] text').getBBox(), w = 282, x = min(W + 58 - w, max(-30, b.x + b.width - 60)), y = b.y + b.height + 20
+  $('slip').innerHTML = '<g><rect x="' + x + '" y="' + y + '" width="' + w + '" height="142" rx="3" fill="' + (id[0] === 'a' || document.documentElement.dataset.tone === 'night' ? 'var(--slip)' : 'var(--paper)') + '" stroke="var(--ink)" stroke-width="1.25"/>' + text(x + 18, y + 27, '年报原文 · ' + sec, 12.5, 'fill="var(--soft)"') + text(x + 18, y + 51, row, 14, 'font-weight="500" fill="var(--ink)"') + '<path d="M' + (x + 18) + ' ' + (y + 62) + 'h' + (w - 36) + '" stroke="var(--ink)" stroke-width="1"/>' + cols.map(([n, v], i) => { const c = 'fill="' + (i === hit ? 'var(--warn)' : 'var(--ink)') + '"'; return text(x + 18, y + 83 + i * 22, n, 13, c) + text(x + w - 18, y + 83 + i * 22, v, 14.5, NUM + ' ' + END + ' ' + c) }).join('') + '</g>'
+}
+document.addEventListener('pointerdown', (e) => { if (!e.target.closest?.('.cell')) note(null) }); document.addEventListener('keydown', (e) => { if (e.key === 'Escape') note(null) })
+document.querySelectorAll('.cell').forEach((c) => c.addEventListener('click', () => { const id = c.dataset.cell; if (small() || state === 'busy' || state === 'in' || hop) return; note(pin === id ? null : id) }))
+
+/* 鼠标划过线：像手指拨弦 */
+addEventListener('pointermove', (e) => {
+  if (e.pointerType !== 'mouse') return; mx.to = e.clientX / innerWidth - 0.5; my.to = e.clientY / innerHeight - 0.5
+  const cur = threads.find((h) => h.leave === undefined), o = cur?.o, y0 = mouse; mouse = [e.clientX, e.clientY]; if (!landed || !o || !y0) return
+  for (let i = o.joint + 8; i < o.M - 8; i += 2) { const [x, y] = o.pts[i]; if (abs(x - e.clientX) < 4 && (y0[1] - y) * (e.clientY - y) < 0) { pluck((i - o.joint) / (o.M - o.joint), max(-420, min(420, (e.clientY - y0[1]) * 16)), 0.09); break } }
+})
+document.querySelectorAll('.cell').forEach((c) => { let wait; c.onpointerenter = () => { if (state !== 'busy' && state !== 'in' && !hop) wait = setTimeout(() => { hover = c.dataset.cell }, 110) }; c.onpointerleave = () => { clearTimeout(wait); hover = null } })
+
+let last = performance.now()
+requestAnimationFrame(function tick(t) { const dt = min(0.033, max(0.001, (t - last) / 1000)); last = t; sky(dt); pages(t, dt); pen(t, dt); drift(t, dt); requestAnimationFrame(tick) })
+function opening() {
+  born = performance.now() - (still ? 9999 : 0); begin = born + 1850; pos = goal; hop = null; fan.x = fan.v = 0; landed = false; boxNow?.classList.remove('tied'); threads.forEach((h) => h.el.remove()); threads = []; mark(null)
+  sheets.forEach((s) => { s.el.classList.remove('show', 'solid'); clearTimeout(s.t) })
+}
+function ties() { // 输入框的边框：从左边中点出发，上下各半圈
+  for (const id of ['bu', 'bp']) { const b = $(id), w = b.offsetWidth - 1, h = b.offsetHeight - 1, r = 11.5, m = h / 2; b.querySelector('.tie')?.remove()
+    const up = 'M1 ' + m + 'V' + (r + 1) + 'A' + r + ' ' + r + ' 0 0 1 ' + (r + 1) + ' 1H' + (w - r) + 'A' + r + ' ' + r + ' 0 0 1 ' + w + ' ' + (r + 1) + 'V' + (m + 2), down = 'M1 ' + m + 'V' + (h - r) + 'A' + r + ' ' + r + ' 0 0 0 ' + (r + 1) + ' ' + h + 'H' + (w - r) + 'A' + r + ' ' + r + ' 0 0 0 ' + w + ' ' + (h - r) + 'V' + (m - 2)
+    b.insertAdjacentHTML('beforeend', '<svg class="tie" aria-hidden="true"><path pathLength="1" d="' + up + '"/><path pathLength="1" d="' + down + '"/></svg>') }
+}
+addEventListener('resize', () => { ties(); backdrop(); seedDust() }); ties(); backdrop(); seedDust()
+
+/* ---------- 表单 ---------- */
+/* 登录过程中的定时器都从这里走：中途换一种结果重来时一起取消，上一次的结果不会晚到 */
+let waits = []; const later = (fn, ms) => waits.push(setTimeout(fn, ms))
+const say = (box, el, text, bad = true) => { $(box).classList.toggle('bad', !!text && bad); if (text) $(el).textContent = text; $(el).classList.toggle('show', !!text) }
+const go = (s) => { state = s; $('go').disabled = s === 'busy' || s === 'locked'; $('go').textContent = s === 'busy' ? '登录中…' : '登录'; document.body.classList.toggle('in-ok', s === 'in'); if (s !== 'in') document.body.classList.remove('done') }
+for (const id of ['user', 'pass']) {
+  $(id).addEventListener('focus', () => { if (focus === id) return; focus = id; look(id === 'user' ? 0 : 1); cover() }) // 填用户名看收入页，填密码翻到利润页
+  $(id).addEventListener('input', () => { pluck(0.9, (Math.random() < 0.5 ? -1 : 1) * 95, 0.05); note(null); cover(); if (state === 'locked') { if ($('user').value.trim() === lock.user) return; clearInterval(timer); go('idle') } if (state === 'wrong') go('idle'); say('fu', 'mu', ''); say('fp', 'mp', '') })
+}
+$('eye').onclick = () => { const s = $('pass').type === 'password'; $('pass').type = s ? 'text' : 'password'; $('eye').setAttribute('aria-pressed', s); $('eye').setAttribute('aria-label', s ? '隐藏明文' : '显示明文'); cover(); $('pass').focus() }
+/* 大写锁定：密码框上沿冒出一枚标签 */
+for (const k of ['keydown', 'keyup', 'pointerdown']) addEventListener(k, (e) => { if (e.getModifierState) { const on = e.getModifierState('CapsLock'); $('caps').classList.toggle('up', on); $('caps').textContent = on ? '大写已开' : '' } })
+$('form').onsubmit = (e) => {
+  e.preventDefault(); if (state !== 'idle' && state !== 'wrong') return
+  const u = $('user').value.trim(), p = $('pass').value
+  say('fu', 'mu', u ? '' : '请输入用户名'); say('fp', 'mp', u && !p ? '请输入密码' : ''); if (!u || !p) { $(u ? 'pass' : 'user').focus(); return }
+  if (lock?.user === u && lock.until > Date.now()) { showLock(); return } // 锁的是用户名：换个账号能登，换回来还是锁着
+  hover = null; note(null); go('busy'); later(() => finish(u), 1400)
+}
+/* 还要等多久按到期时刻算，不是每秒减一：标签页切到后台时定时器会变慢 */
+function showLock() {
+  const tick = () => { const s = Math.ceil((lock.until - Date.now()) / 1000); if (s > 0) { say('fp', 'mp', '尝试次数太多，请 ' + Math.ceil(s / 60) + ' 分钟后再试', false); return } clearInterval(timer); say('fp', 'mp', ''); go('idle') }
+  go('locked'); clearInterval(timer); timer = setInterval(tick, 1000); tick()
+}
+function finish(u) {
+  if (outcome === 'ok' || outcome === 'expired') { go('in'); later(() => { press.v = 26; pluck(0.1, 160); const b = $('seal').getBoundingClientRect(); burst(b.left + b.width / 2, b.top + b.height / 2, 60, 170, b.width) }, 200); $('hi').querySelector('b').textContent = u + '，欢迎回来'; later(() => { document.body.classList.add('done'); $('back').focus({ preventScroll: true }) }, still ? 0 : 1000); return }
+  if (outcome === 'down') { say('fp', 'mp', '连不上服务器，请稍后重试', false); go('wrong'); $('pass').focus(); return } // 不是密码的错：密码留着，框不标红
+  $('pass').value = ''; cover()
+  if (outcome === 'wrong') { say('fp', 'mp', '用户名或密码不对'); go('wrong'); $('pass').focus(); return }
+  lock = { user: u, until: Date.now() + 600000 }; showLock(); $('pass').focus() // 真实接口：10 分钟内最多 10 次
+}
+const reset = () => { clearInterval(timer); waits.forEach(clearTimeout); waits = []; lock = null; $('expired').textContent = outcome === 'expired' ? '登录已过期，请重新登录' : ''; $('pass').value = ''; cover(); note(null); say('fu', 'mu', ''); say('fp', 'mp', ''); go('idle') }
+$('back').onclick = () => { reset(); $('user').focus() }
+$('again').onclick = () => { reset(); focus = 'user'; $('user').focus(); view = 0; goal = 0; opening() }
+const TONES = { song: '松青', mi: '米白', night: '夜间' }, now = () => { const d = new Date(); return d.getHours() + d.getMinutes() / 60 }
+const paint = (k) => { document.documentElement.dataset.tone = k; $('tone').textContent = '配色：' + TONES[k] }
+$('tone').onclick = () => { const k = Object.keys(TONES), n = k[(k.indexOf(document.documentElement.dataset.tone) + 1) % k.length]; paint(n); hour.to = n === 'night' ? 21 : dusk(now()) === 'night' ? 12 : now() } // 换到夜间就天黑，换回来就天亮
+/* 时间：白天松青，18 点到 6 点夜间；试用按钮可以拨到别的时刻 */
+const TIMES = [['现在', now], ['早上', () => 7], ['中午', () => 12], ['傍晚', () => 17.2], ['夜里', () => 21]]; let clock = 0
+const query = new URLSearchParams(location.search), dusk = (h) => h >= 18 || h < 6 ? 'night' : 'song'
+$('time').onclick = () => { clock = (clock + 1) % TIMES.length; hour.to = TIMES[clock][1](); $('time').textContent = '时间：' + TIMES[clock][0]; paint(dusk(hour.to)) }
+paint(query.get('tone') in TONES ? query.get('tone') : dusk(now())); hour.to = document.documentElement.dataset.tone === dusk(now()) ? now() : document.documentElement.dataset.tone === 'night' ? 21 : 12; hour.x = max(5, hour.to - 4)
+/* 试用按钮：替你填好、点登录，直接看结果；中途自己动手就停下 */
+let demo = 0; const stopDemo = () => clearTimeout(demo)
+function play() {
+  stopDemo(); reset(); $('user').value ||= 'flora'; $('pass').focus({ preventScroll: true }); let n = 0
+  const type = () => { if (n++ < 8) { $('pass').value += 'x'; $('pass').dispatchEvent(new Event('input')); demo = setTimeout(type, 75) } else demo = setTimeout(() => $('form').requestSubmit(), 350) }
+  demo = setTimeout(type, still ? 0 : 1500)
+}
+$('form').addEventListener('pointerdown', stopDemo); $('form').addEventListener('keydown', stopDemo); $('again').addEventListener('click', stopDemo)
+document.querySelectorAll('[data-try]').forEach((b) => b.onclick = () => { outcome = b.dataset.try; document.querySelectorAll('[data-try]').forEach((x) => x.setAttribute('aria-pressed', x === b)); play() })
+$('user').focus({ preventScroll: true }); opening()
+</script>
+</body>
+</html>
