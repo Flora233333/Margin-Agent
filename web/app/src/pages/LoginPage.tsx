@@ -18,6 +18,7 @@
 import { type FormEvent, useEffect, useRef, useState } from 'react'
 import { ApiError, login, type Me } from '../api'
 import { lockedMessage } from '../auth'
+import { Logo } from '../components/Logo'
 import { type Mood, still, type Tone } from '../login/math'
 import { hourNow, mountScene, type Scene, toneAt } from '../login/scene'
 
@@ -28,8 +29,6 @@ const TONE_KEY = 'margin-login-tone' // 手动选的配色记在浏览器里，�
 const TONE_LABEL = { auto: '自动', song: '松青', mi: '米白', night: '夜间' }
 type ToneChoice = keyof typeof TONE_LABEL
 const TONE_CHOICES = Object.keys(TONE_LABEL) as ToneChoice[]
-
-const LOGO = 'M11 36V13L24 26L37 13V36'
 
 function savedTone(): ToneChoice {
   const saved = localStorage.getItem(TONE_KEY) as ToneChoice
@@ -191,10 +190,7 @@ export function LoginPage({ onLoggedIn }: { onLoggedIn: (me: Me) => void }) {
       <section className="login-art" aria-hidden="true">
         <div className="login-art-canvas" />
         <div className="login-brand">
-          <svg viewBox="0 0 48 48" fill="none" stroke="currentColor">
-            <rect x="1.5" y="1.5" width="45" height="45" rx="9" strokeWidth="3" />
-            <path d={LOGO} strokeWidth="4" strokeLinejoin="round" strokeLinecap="round" />
-          </svg>
+          <Logo className="login-logo" />
           Margin
         </div>
         <p className="login-motto">朱丝系卷 · 落墨有据</p>

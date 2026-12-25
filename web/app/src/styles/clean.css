@@ -92,8 +92,8 @@
 :root[data-style="clean"] .history { min-height: 0; overflow-y: auto; scrollbar-width: thin; }
 :root[data-style="clean"] .sidebar:not(:hover):not(:focus-within) .history { pointer-events: none; overflow: hidden; }
 
-:root[data-style="clean"] .brand { font-weight: 600; padding: 0 9px; font-family: var(--font-body); }
-:root[data-style="clean"] .brand-mark { color: var(--accent); }
+:root[data-style="clean"] .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; padding: 0 5px; font-family: var(--font-body); }
+:root[data-style="clean"] .brand-mark { flex: none; width: 26px; }
 :root[data-style="clean"] .btn-new { padding: 7px 9px; border-radius: 10px; }
 
 /* 收起时代替历史列表的时钟图标，与展开后的列表同位置 */

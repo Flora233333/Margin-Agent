@@ -1,0 +1,39 @@
+<!doctype html>
+<!-- 软件图标方案对比，双击直接打开。图标由 gen.mjs 生成。 -->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Margin 图标方案</title>
+<style>
+*{box-sizing:border-box}body{margin:0;padding:44px;background:#faf9f5;color:#1d2824;font:14px/1.6 "Noto Sans SC","PingFang SC","Microsoft YaHei",sans-serif}
+h1{margin:0 0 30px;font:600 30px/1.3 "Noto Serif SC","Songti SC",SimSun,serif}
+.all{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:34px;max-width:1320px}
+h2{margin:20px 0 2px;font-size:17px}p{margin:0 0 18px;color:#5b655f;min-height:90px}
+.big{width:100%;display:block}
+.tab{display:flex;align-items:center;gap:9px;height:36px;padding:0 13px;border-radius:9px 9px 0 0;font-size:12.5px;width:190px}.tab img{width:16px;height:16px}
+.bar{padding:8px 8px 0;margin-bottom:12px;border-radius:8px}.light{background:#dee1e6}.light .tab{background:#fff}.dark{background:#1b1c1f;color:#e8eaed}.dark .tab{background:#35363a}
+.desk{display:flex;gap:18px;align-items:end;padding:20px;border-radius:8px;background:#b9cfd6}.desk img:nth-child(1){width:64px}.desk img:nth-child(2){width:48px}.desk img:nth-child(3){width:32px}.desk img:nth-child(4){width:24px}
+.before{display:flex;align-items:center;gap:10px;margin-top:14px;color:#5b655f;font-size:13px}.before img{width:44px}
+@media(max-width:900px){body{padding:20px}.all{grid-template-columns:repeat(2,minmax(0,1fr));gap:22px}.tab{width:auto}}
+</style>
+</head>
+<body>
+<h1>Margin 图标方案</h1>
+<div class="all" id="all"></div>
+<script>
+const LIST = [
+  ['1-margin', '1 页边线', 'M 换成衬线体，有粗有细；左竖就是红色页边线，旁边加一道细线，底上是很淡的稿纸横线。', 'v1/a1-margin'],
+  ['2-fold', '2 页边线 + 折角', '在 1 的基础上，折角改成带弧度的纸角，有折痕，露出下面一页。', 'v1/a2-margin-fold'],
+  ['3-thread', '3 朱线', '和登录页同一种笔触，起笔细、有粗细变化；交叉处断开一点，看得出线从上面绕过去。', 'v1/b-thread'],
+  ['3-thread-pine', '3 朱线，松青底', '线换成纸白，只留末尾一个红点。浅色标签页上也看得清。', 'v1/b-thread'],
+]
+document.getElementById('all').innerHTML = LIST.map(([file, name, note, before]) => {
+  const img = (f) => `<img src="${f}.svg" alt="">`
+  return `<section><img class="big" src="${file}.svg" alt="${name}"><h2>${name}</h2><p>${note}</p>
+    <div class="bar light"><div class="tab">${img(file + '-small')}Margin</div></div><div class="bar dark"><div class="tab">${img(file + '-small')}Margin</div></div>
+    <div class="desk">${img(file).repeat(2)}${img(file + '-small').repeat(2)}</div><div class="before">${img(before)}上一版</div></section>`
+}).join('')
+</script>
+</body>
+</html>

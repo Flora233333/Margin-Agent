@@ -4,6 +4,10 @@
 </picture>
 
 <p align="center">
+  <img src="docs/assets/readme/logo.svg" width="96" alt="Margin 图标：红色页边线是 M 的左边一竖，右下角折起一页">
+</p>
+
+<p align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/pills-dark.webp">
   <img src="docs/assets/readme/pills-light.webp" width="88%" alt="技术栈：Python、FastAPI、PostgreSQL、RabbitMQ、Celery、Redis、React、Grafana">

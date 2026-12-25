@@ -148,7 +148,7 @@
   font-weight: 600;
   font-size: 21px;
 }
-.login-brand svg { width: 27px; height: 27px; }
+.login-logo { width: 34px; }
 .login-motto {
   position: absolute;
   left: 36px;
@@ -429,7 +429,7 @@
   }
   .login-art { border-radius: 18px; }
   .login-brand { left: 20px; top: 15px; font-size: 19px; }
-  .login-brand svg { width: 23px; height: 23px; }
+  .login-logo { width: 30px; }
   .login-motto { display: none; }
   .login-art-canvas .rig { top: 66px; height: 400px; translate: -50% 0; }
   .login-main { place-items: start center; padding: 28px 14px 60px; }

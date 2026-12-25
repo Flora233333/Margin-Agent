@@ -7,19 +7,18 @@
  * 纯装饰：对读屏软件隐藏，画面出不来也不影响登录。
  */
 
+import { MARK_PATH } from '../mark'
 import { type Mood, type Stage, spring, still, type Tone } from './math'
 import { createPaper } from './paper'
 import { createSky } from './sky'
 import { createThread, type Targets } from './thread'
 
-const MARK = 'M11 36V13L24 26L37 13V36' // 印章里的 M
-
 const ART_HTML =
   '<svg class="sun-layer" preserveAspectRatio="none"></svg><canvas class="sky-left"></canvas>' +
   '<svg class="star-layer"></svg><svg class="hill-layer" preserveAspectRatio="none"></svg>' +
   '<div class="rig"><div class="corner"></div><svg class="slip" viewBox="0 0 560 680"></svg>' +
-  '<svg class="seal" viewBox="0 0 48 48"><rect width="48" height="48" rx="7" fill="var(--red)"/>' +
-  `<path d="${MARK}" fill="none" stroke="#fffefa" stroke-width="4.6" stroke-linejoin="round" stroke-linecap="round"/></svg></div>`
+  '<svg class="seal" viewBox="0 0 512 512"><rect width="512" height="512" rx="74" fill="var(--red)"/>' +
+  `<path d="${MARK_PATH}" fill="none" stroke="#fffefa" stroke-width="38" stroke-linejoin="round" stroke-linecap="round"/></svg></div>`
 
 const FRONT_HTML =
   '<svg class="pen"><g transform="scale(2)"><g class="ink"></g>' +

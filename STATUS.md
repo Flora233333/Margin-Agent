@@ -4,7 +4,9 @@
 
 2026-12-25 前端分支 `frontend/login`：登录接口和登录页检查后修复，包括同一 IP 的登录总次数上限、特殊字符导致的 500、字体站连不上时页面白屏、跳转地址检查漏掉 `/\`、换账号仍被锁、已登录打开登录页不跳走、过时的错误提示不消失，取舍见 DECISIONS 末尾。设计稿是 [login-flat2.html](web/design/login-flat2.html)。
 
-2026-12-25 新登录页已接入正式前端（分支 `frontend/login`，未推送，待作者 review）：表单在 `web/app/src/pages/LoginPage.tsx`，画面在 `web/app/src/login/`，字体改为随前端打包，取舍见 DECISIONS 末尾。用打包后的页面连真实 API、PostgreSQL、Redis（临时库，已删）走过登录、密码错、锁定、过期、退出、提交一道题、API 停机；没有起 worker，也没有用 Docker 镜像和 Nginx 验证。前端单测 37 项、端到端 50 项通过。Windows 上从小写盘符（`d:`）的路径启动 vitest 会整体失败，用 `D:` 就正常，和代码无关。
+2026-12-25 换掉脚手架自带的紫色闪电图标：软件图标（标签页、手机桌面）用带页边线和折角的 M，页面里的标志（侧栏、登录页左上角、登录成功的章）用朱线 M。图标源文件和对比页在 [web/design/icon/](web/design/icon/index.html)，改图标先跑 `gen.mjs` 再跑 `export.mjs`；README 里的图标是 `2-fold.svg` 的副本 `docs/assets/readme/logo.svg`。
+
+2026-12-25 新登录页已接入正式前端（分支 `frontend/login`，作者已看过效果）：表单在 `web/app/src/pages/LoginPage.tsx`，画面在 `web/app/src/login/`，字体改为随前端打包，取舍见 DECISIONS 末尾。用打包后的页面连真实 API、PostgreSQL、Redis（临时库，已删）走过登录、密码错、锁定、过期、退出、提交一道题、API 停机；没有起 worker，也没有用 Docker 镜像和 Nginx 验证。前端单测 37 项、端到端 50 项通过。Windows 上从小写盘符（`d:`）的路径启动 vitest 会整体失败，用 `D:` 就正常，和代码无关。
 
 2026-12-12 steps 表调研（建议，未定案）：核对 M4 写入、接管和页面回放路径。按 12 份前端回放样本的 91 个 step 事件估算，详情与 SSE 共有的步骤字段合计约 547 KiB（未压缩 JSON）。建议先让页面按需省略详情中的步骤，M5 再按调用统计模型用量。未改代码及数据库，无新增阻塞。（注：已在 M5-1 / M5-3 / M5-5 通过 `llm_calls` 表与 `?include_steps=false` 完整兑现，D1 实测 26 步长题详情载荷从 `131,336 B` 降至 `8,865 B`，削减 `93.25%`。）
 

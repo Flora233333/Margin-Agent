@@ -9,6 +9,7 @@ import { useRef } from 'react'
 import type { RunStatus, RunSummary } from '../api'
 import { navigate } from '../router'
 import { Icon } from './Icons'
+import { Logo } from './Logo'
 
 // 状态点的样式（base.css 的 .dot）：排队和执行中都显示成“正在跑”的呼吸点
 const DOT: Record<RunStatus, string> = {
@@ -87,8 +88,8 @@ export function Sidebar({ runs, activeId, username, quota, onLogout }: Props) {
   return (
     <nav className="sidebar" aria-label="历史提问">
       <div className="brand">
-        <span className="brand-mark">M</span>
-        <span className="brand-rest">argin</span>
+        <Logo className="brand-mark" />
+        <span className="brand-rest">Margin</span>
       </div>
       <button className="btn-new" type="button" onClick={() => navigate('/')}>
         <Icon name="plus" />
