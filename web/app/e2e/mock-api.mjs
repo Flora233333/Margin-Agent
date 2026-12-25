@@ -12,7 +12,7 @@
  *
  * 登录（M3a）：接口、状态码、cookie 和真 API 一样，账号写死在 USERS 里（密码都是 PASSWORD）。
  *   没登录访问 /auth/me、/runs… 都是 401；别人的题 404；已结束的题都属于 dev，实时的题属于提交它的人。
- *   登录限流：同一个用户名最多试 10 次、锁 600 秒；test_lock 这个账号只能试 3 次、锁 2 秒，测试不用等 10 分钟。
+ *   登录限流：同一个用户名最多错 10 次、锁 600 秒；test_lock 这个账号只能错 3 次、锁 5 秒，测试不用等 10 分钟。
  *
  * 给测试用的控制接口（真 API 没有）：
  *   GET  /__ids          固定数据名 -> 已结束的题的 id
@@ -337,12 +337,12 @@ const USERS = new Set(['dev', 'test_b', 'test_c', 'test_lock', 'test_quota', 'te
 const COOKIE = 'margin_session'
 const QUOTA_MS = 3_600_000
 const sessions = new Map() // 令牌 -> 用户名
-const attempts = new Map() // 用户名 -> 最近的登录尝试时刻（毫秒）
+const attempts = new Map() // 用户名 -> { count: 连续输错几次, lockedUntil: 锁到什么时刻（毫秒），0 = 还没锁 }
 const submissions = new Map() // 用户名 -> 近 1 小时新建 attempt 的时刻（毫秒）
 const idempotency = new Map() // "用户名:幂等键" -> { question, runId }
 
 function limitOf(username) {
-  return username === 'test_lock' ? { max: 3, ms: 3000 } : { max: 10, ms: 600_000 }
+  return username === 'test_lock' ? { max: 3, lockMs: 5000 } : { max: 10, lockMs: 600_000 }
 }
 
 function quotaOf(username) {
@@ -413,16 +413,25 @@ function currentUser(request) {
   return sessions.get(tokenOf(request))
 }
 
-/** 和真 API 一样：先计数（滑动窗口）再验密码，超了 429 + Retry-After；成功清零、下发 HttpOnly cookie */
+/**
+ * 状态码和响应头同真 API：先看次数再验密码，超了 429 + Retry-After；成功清零、下发 HttpOnly cookie。
+ * 真 API 用滑动窗口（10 分钟内最多 10 次），这里改成错满后从第一次被拦下开始计时：
+ * 窗口缩到几秒时，慢机器上还没错满，最早那次就过期了，锁不住，测试时好时坏。
+ */
 function login(response, { username, password }) {
   const limit = limitOf(username)
   const now = Date.now()
-  const recent = (attempts.get(username) ?? []).filter((t) => t > now - limit.ms)
-  if (recent.length >= limit.max) {
-    response.setHeader('Retry-After', String(Math.ceil((recent[0] + limit.ms - now) / 1000)))
+  let tried = attempts.get(username) ?? { count: 0, lockedUntil: 0 }
+  if (tried.lockedUntil && now >= tried.lockedUntil) {
+    tried = { count: 0, lockedUntil: 0 } // 锁到期，重新计数
+  }
+  if (tried.count >= limit.max) {
+    const lockedUntil = tried.lockedUntil || now + limit.lockMs
+    attempts.set(username, { ...tried, lockedUntil })
+    response.setHeader('Retry-After', String(Math.ceil((lockedUntil - now) / 1000)))
     return sendJson(response, 429, { detail: '尝试次数太多' })
   }
-  attempts.set(username, [...recent, now])
+  attempts.set(username, { ...tried, count: tried.count + 1 })
   if (!USERS.has(username) || password !== PASSWORD) {
     return sendJson(response, 401, { detail: '用户名或密码不对' })
   }
