@@ -19,8 +19,8 @@
 
 /* ======================= 公共：字体、字号、间距、状态色 ======================= */
 :root {
-  --font-display: "Noto Serif SC", "Songti SC", "SimSun", serif;
-  --font-body: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  --font-display: "Noto Serif SC Variable", "Songti SC", "SimSun", serif;
+  --font-body: "Noto Sans SC Variable", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
   --font-mono: "IBM Plex Mono", "JetBrains Mono", Consolas, monospace;
 
   --text-xs: 0.75rem;
@@ -45,7 +45,7 @@
 
   /* 正文阅读字体：默认与界面字体相同；衬线版只改这一个变量 */
   --font-reading: var(--font-body);
-  --font-serif: "Source Serif 4", "Noto Serif SC", "Songti SC", "SimSun", serif;
+  --font-serif: "Source Serif 4 Variable", "Noto Serif SC Variable", "Songti SC", "SimSun", serif;
 
   --ok: #2f7a4f;
   --warn: #93650f;

@@ -145,6 +145,9 @@ export function describeError(status: number, detail: unknown): string {
   if (typeof detail === 'string') {
     return detail
   }
+  if (status === 502 || status === 504) {
+    return '连不上服务器，请稍后重试' // 网关（Nginx / Vite）还在，后面的 API 没起来或没回应
+  }
   return `请求失败（HTTP ${status}）`
 }
 

@@ -104,10 +104,32 @@ test('已经登录着打开登录页：直接去 next 指的页面，不再显�
   await expect(page.locator('.account-name')).toContainText('dev')
 })
 
-test('字体网站连不上：登录框照常马上出现，不等字体', async ({ page }) => {
-  await page.route('https://fonts.googleapis.com/**', () => {}) // 一直不回应
-  await page.goto('/login', { waitUntil: 'commit' }) // 默认会等所有资源下载完，这里永远等不到
-  await expect(page.getByLabel('用户名')).toBeVisible({ timeout: 4000 })
+test('登录页不向外部网站要任何东西：连不上外网时也能打开、字体正常', async ({ page }) => {
+  // 以前字体从 Google 加载，连不上时整页会白好几秒
+  const outside: string[] = []
+  page.on('request', (request) => {
+    if (new URL(request.url()).hostname !== 'localhost') {
+      outside.push(request.url())
+    }
+  })
+  await page.goto('/login')
+  await expect(page.getByLabel('用户名')).toBeVisible()
+
+  const loaded = await page.evaluate(async () => (await document.fonts.load('600 40px "Noto Serif SC Variable"', '登录')).length)
+  expect(loaded).toBeGreaterThan(0)
+  expect(outside).toEqual([])
+})
+
+test('连不上服务器：提示原因、密码留着，恢复后直接再点一次就能登录', async ({ page }) => {
+  await page.goto('/login')
+  await page.route('**/api/auth/login', (route) => route.abort())
+  await fillLogin(page, 'dev', PASSWORD)
+  await expect(page.getByRole('alert')).toHaveText('连不上服务器，请稍后重试')
+  await expect(page.getByLabel('密码')).toHaveValue(PASSWORD)
+
+  await page.unroute('**/api/auth/login')
+  await page.getByRole('button', { name: '登录' }).click()
+  await expect(page).toHaveURL('/')
 })
 
 test('执行中登录过期：事件流重连拿到 401 → 跳登录页并提示“登录已过期”；重新登录后回到这道题，执行接着显示完', async ({ page }) => {

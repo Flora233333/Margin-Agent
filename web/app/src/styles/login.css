@@ -1,823 +1,443 @@
 /*
- * 登录页（LoginPage.tsx）：方案 B 精修定稿版（1:1.618 黄金比例跨页 + 三层压印棉纸雕 + 灵动朱丝 + 装裱双层细框卡片）。
- * 底层连续光照由 LoginPage 里的 32-bit 浮点 WebGL 着色器绘制（量化前蓝噪抖动消除暗色条纹），不支持 WebGL 时退回 CSS 渐变。
- * 末尾保留主界面左侧栏底部账号区（.account）的布局样式。
+ * 登录页。颜色变量都定义在 .login-page 上（不放 :root），只在登录页里生效，不影响应用的其他页面。
+ * 三套配色由 data-tone 切换：song 松青（白天）、night 墨蓝（夜里）、mi 米白（手动选）。
+ *
+ * 顺序：配色 → 整体布局 → 左边的画 → 三张纸 → 朱线 → 右边的表单 → 窄屏。
+ * 左边画面里的元素由 src/login/ 生成，类名短，所以都写在 .login-art 里面，免得和应用其他样式撞名。
  */
 
+/* ================================ 配色 ================================ */
 .login-page {
-  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
-  --login-paper: #f6f6f3;
-  --login-sidebar: #ecebe6;
-  --login-surface: #ffffff;
-  --login-surface-subtle: #f9f9f6;
-  --login-ink: #1c1d1b;
-  --login-ink-soft: #5a5b56;
-  --login-ink-faint: #8d8e88;
-  --login-rule: #ddddd6;
-  --login-accent: #3a4f63;
-  --login-accent-wash: #e5ebf1;
-  --login-cite: #b5381f;
-  --login-cite-soft: #d46950;
-  --login-cite-wash: #f8e2da;
+  --ink: #1d2824;
+  --soft: #5b655f;
+  --ground: #faf9f5;
+  --text: var(--ink);
+  --mute: var(--soft);
+  --field: #fff;
+  --edge: #cfcfc4;
+  --edge-hover: #a5a79c;
+  --edge-focus: #59645e;
+  --button: var(--ink);
+  --button-text: #fff;
+  --button-hover: #33433c;
+  --button-off: #66716b;
+  --warn: #b5341d;
+  --error: var(--warn);
 
+  /* 纸：第一张 sheet、第二张 blush、第三张 dark */
+  --sheet: #fffefa;
+  --blush: #fce8d6;
+  --dark: #1f4a3d;
+  --deep: var(--dark);
+  --line: var(--ink);
+  --slip: var(--blush);
+  --red: #d23f22;
+  --peach: #f4b98f;
+  --green: #5f9c83;
+  --home: #d6e5da;
+  --hatch: #efb991;
+  --hatch2: #7f9f8e;
+
+  /* 背景 */
+  --panel: #d6e5da;
+  --shape: #e8f1e7;
+  --glow: #ffeed6;
+  --hill1: #bdd6c6;
+  --hill2: #8dbaa3;
+  --contour: var(--ink);
+  --moon: #fff3d6;
+
+  --font-login-sans: "Noto Sans SC Variable", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  --font-login-serif: "Noto Serif SC Variable", "Songti SC", "SimSun", serif;
+}
+.login-page .sheet { --fg: var(--ink); --sub: var(--soft); --rule: #cdd0c5; --hot: var(--red); }
+.login-page .s0 { --bg: var(--sheet); --backside: #f1ebdb; }
+.login-page .s1 { --bg: var(--blush); --backside: #fff6ec; --sub: #7d6148; --rule: #ebcfb6; --hot: var(--warn); }
+.login-page .s2 { --bg: var(--dark); --backside: #3b6b5b; --fg: #f4f0e3; --sub: #accabc; --rule: #41695c; --hot: #ff9a7d; }
+
+.login-page[data-tone="mi"] {
+  --glow: #f9d9c3;
+  --panel: #f1eadc;
+  --shape: #f9f5eb;
+  --hill1: #d3dfd0;
+  --hill2: #a3c0ae;
+  --dark: #24493d;
+  --blush: #d9e6db;
+  --peach: #efb48f;
+  --red: #cf3f23;
+  --green: #6d9f88;
+  --home: #d9e6db;
+  --hatch: #9dbfac;
+}
+.login-page[data-tone="mi"] .s1 { --backside: #eef4ee; --sub: #566b60; --rule: #b9cdbf; }
+.login-page[data-tone="mi"] .s2 { --backside: #416a5b; --sub: #b3cabd; --rule: #456a5d; }
+
+/* 夜间：三张纸也是深色（石板蓝、暮紫、海蓝），字和线用浅色，只有月亮、杏色和朱线是亮的 */
+.login-page[data-tone="night"] {
+  color-scheme: dark;
+  --ground: #0f141c;
+  --text: #e6e2d6;
+  --mute: #98a3b3;
+  --field: #171f2b;
+  --edge: #334052;
+  --edge-hover: #56647a;
+  --edge-focus: #8b98aa;
+  --button: #d8d2c2;
+  --button-text: #141a24;
+  --button-hover: #e8e2d2;
+  --button-off: #6d7683;
+  --error: #ff9277;
+  --sheet: #2a3850;
+  --blush: #4b3c57;
+  --dark: #23455f;
+  --deep: #e9a982;
+  --line: #7f93b1;
+  --slip: #e6dfcd;
+  --red: #f0633f;
+  --peach: #e9a982;
+  --green: #8fabd0;
+  --home: #4d6b92;
+  --hatch: #8a7a9c;
+  --hatch2: #6f97b8;
+  --panel: #182231;
+  --shape: #223046;
+  --glow: #46506a;
+  --hill1: #141d2b;
+  --hill2: #0f1622;
+  --contour: #8ea3c0;
+  --moon: #ffe9b3;
+}
+.login-page[data-tone="night"] .sheet { --fg: #e9e5d8; --sub: #a5b2c5; --rule: #43536e; --hot: #ff9270; }
+.login-page[data-tone="night"] .s0 { --backside: #3b4d6b; }
+.login-page[data-tone="night"] .s1 { --backside: #665276; --sub: #c2b4cc; --rule: #675574; }
+.login-page[data-tone="night"] .s2 { --backside: #376484; --sub: #a9c4d8; --rule: #3b627f; }
+
+/* ================================ 整体布局 ================================ */
+.login-page {
   position: relative;
-  min-height: 100vh;
-  background-color: var(--login-paper);
-  color: var(--login-ink);
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(400px, 1fr);
+  height: 100dvh;
+  padding: 16px;
   overflow: hidden;
+  color: var(--text);
+  background: var(--ground);
+  font: 15px/1.6 var(--font-login-sans);
+  transition: background 0.5s;
 }
+.login-page :is(button, input) { font: inherit; color: inherit; }
+.login-page button { padding: 0; border: 0; background: none; cursor: pointer; }
+.login-page button:focus-visible { outline: 2px solid var(--text); outline-offset: 3px; }
 
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .login-page {
-    --login-paper: #131416;
-    --login-sidebar: #191817;
-    --login-surface: #1e1f22;
-    --login-surface-subtle: #18191c;
-    --login-ink: #ecebe6;
-    --login-ink-soft: #a3a29c;
-    --login-ink-faint: #6f6e69;
-    --login-rule: #2c2d31;
-    --login-accent: #a2b6ca;
-    --login-accent-wash: #232f3b;
-    --login-cite: #f08d6e;
-    --login-cite-soft: #d47153;
-    --login-cite-wash: #3d241f;
-  }
-}
-
-:root[data-theme="dark"] .login-page {
-  --login-paper: #131416;
-  --login-sidebar: #191817;
-  --login-surface: #1e1f22;
-  --login-surface-subtle: #18191c;
-  --login-ink: #ecebe6;
-  --login-ink-soft: #a3a29c;
-  --login-ink-faint: #6f6e69;
-  --login-rule: #2c2d31;
-  --login-accent: #a2b6ca;
-  --login-accent-wash: #232f3b;
-  --login-cite: #f08d6e;
-  --login-cite-soft: #d47153;
-  --login-cite-wash: #3d241f;
-}
-
-/* ================= 全画幅背景光照、意境几何线与微星尘底层 ================= */
-.login-bg {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  z-index: 0;
-  overflow: hidden;
-}
-
-.login-wash-fallback {
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(
-    90deg,
-    var(--login-sidebar) 0%,
-    var(--login-sidebar) 46%,
-    var(--login-paper) 68%,
-    var(--login-paper) 100%
-  );
-}
-
-.login-gl-canvas {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-  z-index: 1;
-}
-
-.login-sketch-svg {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-  z-index: 2;
-}
-
-.login-folio-frame {
-  position: absolute;
-  inset: 20px 24px;
-  pointer-events: none;
-  z-index: 2;
-}
-
-.login-rule-top,
-.login-rule-bot {
-  position: absolute;
-  left: 18px;
-  right: 18px;
-  height: 1px;
-  background: linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--login-ink-faint) 24%, transparent) 0%,
-    color-mix(in srgb, var(--login-rule) 55%, transparent) 28%,
-    transparent 52%,
-    color-mix(in srgb, var(--login-rule) 55%, transparent) 76%,
-    color-mix(in srgb, var(--login-ink-faint) 24%, transparent) 100%
-  );
-}
-.login-rule-top { top: 0; }
-.login-rule-bot { bottom: 0; }
-
-.login-corner {
-  position: absolute;
-  width: 12px;
-  height: 12px;
-  border-color: color-mix(in srgb, var(--login-ink-faint) 34%, transparent);
-}
-.login-corner.is-tl { top: 0; left: 0; border-top: 1px solid; border-left: 1px solid; }
-.login-corner.is-tr { top: 0; right: 0; border-top: 1px solid; border-right: 1px solid; }
-.login-corner.is-bl { bottom: 0; left: 0; border-bottom: 1px solid; border-left: 1px solid; }
-.login-corner.is-br { bottom: 0; right: 0; border-bottom: 1px solid; border-right: 1px solid; }
-
-.login-corner.is-tl::after,
-.login-corner.is-br::after {
-  content: "";
-  position: absolute;
-  width: 2.5px;
-  height: 2.5px;
-  border-radius: 50%;
-  background: var(--login-cite);
-  opacity: 0.58;
-}
-.login-corner.is-tl::after { top: 3.5px; left: 3.5px; }
-.login-corner.is-br::after { bottom: 3.5px; right: 3.5px; }
-
-.login-dust-canvas {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-  z-index: 3;
-}
-
-.login-silk-svg {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-  z-index: 5;
-  overflow: visible;
-}
-
-/* ================= 1:1.618 黄金矩形居中跨页舞台 =================
- * 宽屏大显示器按 1.618 × 100vh 居中聚拢，避免左右两栏在 2K/4K 下被拉成两个孤岛。
- */
-.login-spread {
+/* ================================ 左边的画 ================================ */
+.login-art {
   position: relative;
-  z-index: 4;
-  width: 100%;
-  max-width: min(94vw, calc(100vh * 1.618));
-  min-height: 100vh;
-  margin: 0 auto;
-  display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
-}
-
-.login-seam {
-  position: absolute;
-  top: 22px;
-  bottom: 22px;
-  left: 57.45%;
-  width: 1px;
-  pointer-events: none;
-  z-index: 1;
-  background: linear-gradient(
-    to bottom,
-    transparent 4%,
-    color-mix(in srgb, var(--login-rule) 82%, transparent) 20%,
-    color-mix(in srgb, var(--login-cite) 22%, var(--login-rule)) 50%,
-    color-mix(in srgb, var(--login-rule) 82%, transparent) 80%,
-    transparent 96%
-  );
-}
-.login-seam::before {
-  content: "";
-  position: absolute;
-  top: 14%;
-  bottom: 14%;
-  left: -3px;
-  width: 7px;
-  background-image: repeating-linear-gradient(
-    to bottom,
-    color-mix(in srgb, var(--login-ink-faint) 28%, transparent) 0,
-    color-mix(in srgb, var(--login-ink-faint) 28%, transparent) 1px,
-    transparent 1px,
-    transparent 76px
-  );
-}
-
-/* ================= 左栏：无缝透明三层压印棉纸雕 ================= */
-.login-visual {
-  display: grid;
-  grid-template-rows: auto 1fr auto;
-  padding: clamp(28px, 3.8vh, 48px) clamp(24px, 3.2vw, 52px);
+  overflow: hidden;
+  border-radius: 22px;
+  background: var(--panel);
+  transition: background 0.4s;
   user-select: none;
 }
-
 .login-brand {
-  display: inline-flex;
-  align-items: baseline;
-  font-family: var(--font-body);
-  font-weight: 600;
-  font-size: clamp(1.2rem, 2vh, 1.42rem);
-  letter-spacing: 0.01em;
-  color: var(--login-ink);
-}
-.login-brand-mark { color: var(--login-accent); }
-
-.login-folio-stage {
-  position: relative;
-  display: grid;
-  place-items: center;
-  padding: 4px 0;
-}
-
-.login-folio-rig {
-  position: relative;
-  width: clamp(480px, min(90%, 68vh), 860px);
-  aspect-ratio: 1 / 1;
-  animation: login-folio-float 8s ease-in-out infinite;
-}
-@keyframes login-folio-float {
-  0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-5px); }
-}
-
-.login-folio-halo,
-.login-folio-photos,
-.login-folio-overlay {
   position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  will-change: transform;
-  transition: transform 0.5s cubic-bezier(0.2, 0.75, 0.3, 1);
-  overflow: visible;
-}
-
-.login-folio-img {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  transition: opacity 0.4s var(--ease);
-}
-.login-folio-img.is-light { opacity: 1; }
-.login-folio-img.is-dark { opacity: 0; }
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .login-folio-img.is-light { opacity: 0; }
-  :root:not([data-theme="light"]) .login-folio-img.is-dark { opacity: 1; }
-}
-:root[data-theme="dark"] .login-folio-img.is-light { opacity: 0; }
-:root[data-theme="dark"] .login-folio-img.is-dark { opacity: 1; }
-
-.login-groove {
-  stroke: url(#login-groove-grad);
-  stroke-width: 2.6;
-  stroke-linecap: round;
-  opacity: 0;
-  transition: opacity 0.55s var(--ease);
-}
-.login-groove.is-active { opacity: 0.86; }
-
-.login-seal-frame {
-  fill: none;
-  stroke: var(--login-cite);
-  stroke-width: 1.25;
-  opacity: 0.24;
-  transition: opacity 0.45s var(--ease), transform 0.45s var(--ease);
-  transform-origin: 828.5px 444.8px;
-}
-.login-seal-frame.is-active {
-  opacity: 0.84;
-  transform: scale(1.08);
-}
-
-.login-motto {
-  margin: 0;
-  display: inline-flex;
+  left: 36px;
+  top: 28px;
+  display: flex;
   align-items: center;
   gap: 11px;
-  font-family: var(--font-reading);
-  font-size: clamp(0.84rem, 1.35vh, 0.95rem);
-  letter-spacing: 0.1em;
-  color: var(--login-ink-soft);
-}
-.login-motto::before {
-  content: "";
-  width: 18px;
-  height: 1px;
-  background: color-mix(in srgb, var(--login-cite) 62%, var(--login-rule));
-}
-
-/* ================= 右栏：装裱双层细框 · 黄金占比登录卡 ================= */
-.login-auth {
-  display: grid;
-  place-items: center;
-  padding: clamp(28px, 3.8vh, 48px) clamp(20px, 2.8vw, 44px);
-}
-
-.login-auth-wrap {
-  width: clamp(408px, min(90%, 46vh), 532px);
-  max-width: 100%;
-  display: grid;
-  gap: 14px;
-}
-.login-mobile-brand { display: none; }
-
-.login-card-mat {
-  position: relative;
-  padding: 6px;
-  border-radius: 20px;
-  background: color-mix(in srgb, var(--login-surface) 52%, var(--login-sidebar));
-  border: 1px solid color-mix(in srgb, var(--login-rule) 92%, transparent);
-  box-shadow:
-    0 1px 0 inset color-mix(in srgb, #ffffff 65%, transparent),
-    0 5px 0 -1px color-mix(in srgb, var(--login-surface-subtle) 90%, var(--login-sidebar)),
-    0 5px 0 0 color-mix(in srgb, var(--login-rule) 88%, transparent),
-    0 10px 0 -3px color-mix(in srgb, var(--login-surface-subtle) 75%, var(--login-paper)),
-    0 10px 0 -2px color-mix(in srgb, var(--login-rule) 72%, transparent),
-    0 22px 48px -14px color-mix(in srgb, var(--login-ink) 9%, transparent);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .login-card-mat {
-    background: color-mix(in srgb, var(--login-surface) 64%, var(--login-paper));
-    border-color: color-mix(in srgb, #f2b482 11%, var(--login-rule));
-    box-shadow:
-      1px 0 0 inset rgba(255, 194, 136, 0.11),
-      0 1px 0 inset rgba(255, 255, 255, 0.05),
-      0 5px 0 -1px var(--login-surface-subtle),
-      0 5px 0 0 var(--login-rule),
-      0 10px 0 -3px var(--login-paper),
-      0 10px 0 -2px color-mix(in srgb, var(--login-rule) 70%, transparent),
-      0 26px 56px -14px rgba(0, 0, 0, 0.6);
-  }
-}
-:root[data-theme="dark"] .login-card-mat {
-  background: color-mix(in srgb, var(--login-surface) 64%, var(--login-paper));
-  border-color: color-mix(in srgb, #f2b482 11%, var(--login-rule));
-  box-shadow:
-    1px 0 0 inset rgba(255, 194, 136, 0.11),
-    0 1px 0 inset rgba(255, 255, 255, 0.05),
-    0 5px 0 -1px var(--login-surface-subtle),
-    0 5px 0 0 var(--login-rule),
-    0 10px 0 -3px var(--login-paper),
-    0 10px 0 -2px color-mix(in srgb, var(--login-rule) 70%, transparent),
-    0 26px 56px -14px rgba(0, 0, 0, 0.6);
-}
-
-.login-card-sheet {
-  position: relative;
-  background: var(--login-surface);
-  border: 1px solid color-mix(in srgb, var(--login-rule) 78%, transparent);
-  border-radius: 14px;
-  padding: clamp(30px, 3.6vh, 42px) clamp(28px, 3.2vh, 38px) clamp(24px, 2.8vh, 32px);
-  box-shadow: 0 1px 0 inset color-mix(in srgb, #ffffff 90%, transparent);
-}
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .login-card-sheet {
-    box-shadow:
-      1px 0 0 inset rgba(255, 194, 136, 0.06),
-      0 1px 0 inset rgba(255, 255, 255, 0.055);
-  }
-}
-:root[data-theme="dark"] .login-card-sheet {
-  box-shadow:
-    1px 0 0 inset rgba(255, 194, 136, 0.06),
-    0 1px 0 inset rgba(255, 255, 255, 0.055);
-}
-
-.login-filigree-tr,
-.login-filigree-br {
-  position: absolute;
-  right: 12px;
-  width: 9px;
-  height: 9px;
-  border-color: color-mix(in srgb, var(--login-ink-faint) 24%, transparent);
-  pointer-events: none;
-}
-.login-filigree-tr { top: 12px; border-top: 1px solid; border-right: 1px solid; }
-.login-filigree-br { bottom: 12px; border-bottom: 1px solid; border-right: 1px solid; }
-
-.login-bookmark {
-  position: absolute;
-  left: -1px;
-  top: 0;
-  width: 3px;
-  height: 24px;
-  border-radius: 0 3px 3px 0;
-  background: var(--login-cite);
-  box-shadow: 0 0 10px color-mix(in srgb, var(--login-cite) 38%, transparent);
-  transform: translateY(38px);
-  transition: transform 0.46s var(--ease-out), height 0.35s var(--ease-out);
-  pointer-events: none;
-}
-
-.login-form {
-  display: grid;
-  gap: clamp(17px, 2.1vh, 23px);
-}
-
-.login-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding-bottom: clamp(14px, 1.7vh, 19px);
-  border-bottom: 1px solid color-mix(in srgb, var(--login-rule) 62%, transparent);
-}
-
-.login-title-group {
-  display: grid;
-  gap: 8px;
-}
-
-.login-title {
-  margin: 0;
-  font-family: var(--font-reading);
-  font-size: clamp(1.66rem, 2.45vh, 1.98rem);
-  line-height: 1.22;
   font-weight: 600;
-  letter-spacing: -0.01em;
-  color: var(--login-ink);
+  font-size: 21px;
 }
-
-.login-title-rule {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-.login-title-rule::before {
-  content: "";
-  width: 9px;
-  height: 2px;
-  border-radius: 2px;
-  background: var(--login-cite);
-}
-.login-title-rule::after {
-  content: "";
-  width: 28px;
-  height: 2px;
-  border-radius: 2px;
-  background: var(--login-accent);
-}
-
-.login-emblem {
-  width: clamp(34px, 3.8vh, 40px);
-  height: clamp(34px, 3.8vh, 40px);
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--login-paper) 75%, var(--login-surface));
-  border: 1px solid color-mix(in srgb, var(--login-rule) 80%, transparent);
-  display: grid;
-  place-items: center;
-  color: var(--login-ink-soft);
-  flex: none;
-}
-.login-emblem svg { width: 58%; height: 58%; }
-
-.login-field {
-  position: relative;
-  display: grid;
-  gap: clamp(6.5px, 0.85vh, 9px);
-}
-
-.login-label {
-  font-size: clamp(0.8125rem, 1.28vh, 0.91rem);
-  font-weight: 500;
-  color: var(--login-ink-soft);
-  transition: color 0.2s var(--ease);
-}
-.login-field:focus-within .login-label { color: var(--login-ink); }
-
-.login-input-box {
-  position: relative;
-  display: flex;
-  align-items: center;
-  background: color-mix(in srgb, var(--login-paper) 68%, var(--login-surface));
-  border: 1px solid var(--login-rule);
-  border-radius: 10px;
-  box-shadow: inset 0 1px 2px color-mix(in srgb, var(--login-ink) 3%, transparent);
-  transition: background-color 0.22s var(--ease), border-color 0.22s var(--ease), box-shadow 0.28s var(--ease);
-}
-.login-input-box:hover {
-  border-color: color-mix(in srgb, var(--login-ink-faint) 42%, var(--login-rule));
-  background: color-mix(in srgb, var(--login-paper) 38%, var(--login-surface));
-}
-.login-input-box:focus-within {
-  background: var(--login-surface);
-  border-color: color-mix(in srgb, var(--login-accent) 72%, var(--login-rule));
-  box-shadow: 0 0 0 3.5px var(--login-accent-wash);
-}
-
-.login-ink-glide {
+.login-brand svg { width: 27px; height: 27px; }
+.login-motto {
   position: absolute;
-  left: 8px;
-  right: 8px;
-  bottom: -1px;
-  height: 1.5px;
-  border-radius: 2px;
-  background: linear-gradient(90deg, var(--login-cite) 0%, var(--login-cite) 18%, var(--login-accent) 18%, var(--login-accent) 100%);
-  transform: scaleX(0);
-  transform-origin: left;
-  transition: transform 0.36s var(--ease-out);
-  pointer-events: none;
+  left: 36px;
+  bottom: 26px;
+  margin: 0;
+  font: 500 15px/1.6 var(--font-login-serif);
+  letter-spacing: 0.06em;
 }
-.login-input-box:focus-within .login-ink-glide { transform: scaleX(1); }
 
-.login-icon-cell {
-  position: absolute;
+.login-art-canvas svg { position: absolute; overflow: visible; }
+/* 太阳和山按两倍尺寸画再缩小（sky.ts 里 scale(.5)），曲线边缘才平滑 */
+.login-art-canvas :is(.sun-layer, .hill-layer) {
   left: 0;
   top: 0;
-  bottom: 0;
-  width: clamp(38px, 4.2vh, 44px);
-  display: grid;
-  place-items: center;
-  pointer-events: none;
+  width: 200%;
+  height: 200%;
+  transform-origin: 0 0;
+  will-change: transform;
 }
-.login-icon-cell::after {
-  content: "";
+.login-art-canvas .star-layer { inset: 0; width: 100%; height: 100%; fill: var(--moon); }
+.login-page :is(.sky-left, .sky-right) {
   position: absolute;
-  right: 0;
-  top: 12px;
-  bottom: 12px;
-  width: 1px;
-  background: color-mix(in srgb, var(--login-rule) 82%, transparent);
-  transition: background-color 0.22s var(--ease);
-}
-.login-input-box:focus-within .login-icon-cell::after {
-  background: color-mix(in srgb, var(--login-accent) 28%, var(--login-rule));
-}
-
-.login-field.is-invalid .login-input-box {
-  border-color: var(--danger);
-  background: color-mix(in srgb, var(--danger) 3%, var(--login-surface));
-}
-.login-field.is-invalid .login-input-box:focus-within {
-  box-shadow: 0 0 0 3.5px color-mix(in srgb, var(--danger) 14%, transparent);
-}
-.login-field.is-invalid .login-ink-glide { background: var(--danger); }
-
-.login-silk-pin {
-  position: absolute;
-  left: -1px;
-  top: 50%;
-  width: 7px;
-  height: 7px;
-  margin-left: -3.5px;
-  margin-top: -3.5px;
-  border-radius: 50%;
-  background: var(--login-surface);
-  border: 1.5px solid var(--login-cite);
-  box-shadow: 0 0 0 3px var(--login-cite-wash);
-  opacity: 0;
-  transform: scale(0.5);
-  transition: opacity 0.28s var(--ease), transform 0.32s var(--ease-out);
-  pointer-events: none;
-  z-index: 2;
-}
-.is-threaded .login-silk-pin {
-  opacity: 1;
-  transform: scale(1);
-}
-
-.login-field-icon {
-  width: 15px;
-  height: 15px;
-  color: var(--login-ink-faint);
-  transition: color 0.22s var(--ease);
-}
-.login-input-box:focus-within .login-field-icon { color: var(--login-accent); }
-.login-field.is-invalid .login-field-icon { color: var(--danger); }
-
-.login-input {
+  inset: 0;
   width: 100%;
-  height: clamp(43px, 4.7vh, 51px);
-  padding: 0 40px 0 clamp(48px, 5.2vh, 54px);
-  font: inherit;
-  font-size: clamp(0.9375rem, 1.45vh, 1.03rem);
-  color: var(--login-ink);
-  background: transparent;
+  height: 100%;
+  pointer-events: none;
+  opacity: 0;
+}
+.login-art-canvas .twinkle {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: login-twinkle var(--t) ease-in-out var(--l) infinite;
+}
+.login-page:not([data-tone="night"]) .twinkle { animation-play-state: paused; }
+@keyframes login-twinkle {
+  0%, 100% { opacity: 1; transform: none; }
+  50% { opacity: 0.2; transform: scale(0.6); }
+}
+
+/* ================================ 三张纸 ================================ */
+.login-art-canvas .rig {
+  position: absolute;
+  left: 46%;
+  top: 49%;
+  height: min(73%, 760px);
+  aspect-ratio: 560 / 680;
+  translate: -50% -50%;
+}
+.login-art-canvas {
+  .sheet { position: absolute; inset: 0; transform-origin: 0 100%; }
+  .sheet svg { inset: 0; width: 100%; height: 100%; font-family: var(--font-login-sans); }
+  .printed { position: absolute; inset: 0; }
+  .sheet .figure { width: 200%; height: 200%; transform: scale(0.5); transform-origin: 0 0; }
+  .sheet :is(.face, .figure, .flap) { pointer-events: none; }
+  .sheet .tab { pointer-events: auto; cursor: pointer; }
+  .words { fill: var(--fg); }
+
+  /* 可以点的数字；圈住或指着时变红 */
+  .cell { cursor: pointer; }
+  .cell text { transition: fill 0.3s; }
+  .cell:is(.is-on, :hover) text { fill: var(--hot); }
+
+  /* 大数字的每一位背后藏一个圆点，输密码时换过来 */
+  .ghost { opacity: 0; }
+  .digit text {
+    transform-box: fill-box;
+    transform-origin: center;
+    transition: opacity 0.18s var(--w, 0s), transform 0.3s var(--ease) var(--w, 0s), fill 0.3s;
+  }
+  .digit circle {
+    fill: var(--fg);
+    transform-box: fill-box;
+    transform-origin: center;
+    transform: scale(0);
+    transition: transform 0.34s cubic-bezier(0.3, 1.7, 0.5, 1) var(--w, 0s), fill 0.3s;
+  }
+  .cell:is(.is-on, :hover) .digit circle { fill: var(--hot); }
+  .digit.is-dot text { opacity: 0; transform: translateY(-35%) scale(0.6); }
+  .digit.is-dot circle { transform: none; }
+
+  /* 一页翻到前面时：线画出来、柱子长起来、字浮现。--d 是每样东西各自的延迟 */
+  .draw { stroke-dasharray: 1; stroke-dashoffset: 1; }
+  .late { opacity: 0; }
+  .grow { transform: scaleY(0); transform-box: fill-box; transform-origin: 50% 100%; }
+  .is-shown .draw { stroke-dashoffset: 0; transition: stroke-dashoffset 0.95s cubic-bezier(0.5, 0, 0.2, 1) var(--d, 0.2s); }
+  .is-shown .late { opacity: 1; transition: opacity 0.55s var(--d, 0.4s); }
+  .is-shown .grow { transform: none; transition: transform 0.8s cubic-bezier(0.2, 0.9, 0.25, 1) var(--d, 0.3s); }
+  .is-solid .draw { stroke-dasharray: none; }
+  .slice { transition: transform 0.45s cubic-bezier(0.3, 1.5, 0.5, 1); }
+
+  .corner {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    z-index: 8;
+    width: 15%;
+    aspect-ratio: 1;
+    cursor: pointer;
+    clip-path: polygon(100% 0, 100% 100%, 0 100%);
+  }
+
+  /* 点数字滑出的出处小签 */
+  .slip { inset: 0; z-index: 10; width: 100%; height: 100%; pointer-events: none; font-family: var(--font-login-sans); }
+  .slip g {
+    opacity: 0;
+    transform: translateX(26px) rotate(1.5deg);
+    transform-box: fill-box;
+    transform-origin: 100% 0;
+    transition: opacity 0.16s, transform 0.22s ease-in;
+  }
+  .slip.is-shown g {
+    opacity: 1;
+    transform: rotate(-1.2deg);
+    transition: opacity 0.16s, transform 0.45s cubic-bezier(0.2, 1.3, 0.4, 1);
+  }
+
+  /* 登录成功落下的朱印 */
+  .seal {
+    left: 82.9%;
+    top: 87.4%;
+    z-index: 9;
+    width: 9.6%;
+    aspect-ratio: 1;
+    pointer-events: none;
+    opacity: 0;
+    transform: scale(1.5) rotate(-8deg);
+  }
+}
+.login-page.is-in .seal {
+  opacity: 1;
+  transform: rotate(-3deg);
+  transition: transform 0.24s cubic-bezier(0.5, 0, 0.9, 0.6), opacity 0.1s;
+}
+
+/* ================================ 朱线（盖在左右两边之上） ================================ */
+.login-front { position: absolute; } /* 不占网格的位置，否则会多出一行，把画面挤矮 */
+.login-front .pen {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 3;
+  width: 200vw;
+  height: 200vh;
+  overflow: visible;
+  pointer-events: none;
+  transform: scale(0.5);
+  transform-origin: 0 0;
+}
+.login-front .sparks { position: fixed; inset: 0; z-index: 4; width: 100vw; height: 100vh; pointer-events: none; }
+
+/* ================================ 右边的表单 ================================ */
+.login-main { position: relative; display: grid; place-items: center; padding: 28px; }
+.login-form { position: relative; width: 100%; max-width: 372px; }
+.login-form h1 { margin: 0 0 38px; font: 600 40px/1.2 var(--font-login-serif); letter-spacing: 0.01em; }
+.login-expired { margin: -28px 0 10px; font-size: 14px; line-height: 18px; color: var(--mute); }
+
+.login-field { position: relative; isolation: isolate; }
+.login-field label { display: block; margin-bottom: 9px; font-size: 14px; font-weight: 500; }
+.login-box {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 54px;
+  border-radius: 12px;
+  background: var(--field);
+  box-shadow: inset 0 0 0 1px var(--edge);
+  transition: box-shadow 0.25s;
+}
+.login-box:hover { box-shadow: inset 0 0 0 1px var(--edge-hover); }
+.login-box:focus-within { box-shadow: inset 0 0 0 1.25px var(--edge-focus); }
+.is-invalid .login-box { box-shadow: inset 0 0 0 1.5px var(--error); }
+.login-box input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0 18px;
   border: 0;
   outline: 0;
+  background: none;
+  font-size: 16px;
 }
-.login-input:focus-visible { outline: 0; }
-.login-input:read-only { color: var(--login-ink-soft); }
+/* 浏览器自动填充会把底色改成淡蓝或淡黄，而且不许覆盖；用一个极慢的过渡让它看起来一直没变 */
+.login-box input:-webkit-autofill { -webkit-text-fill-color: var(--text); transition: background-color 99999s; }
 
-.login-eye-btn {
+/* 朱线碰到输入框时，边框从接触点往上下两边画过去，在右边合拢 */
+.login-border { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.login-border path {
+  fill: none;
+  stroke: var(--text);
+  stroke-width: 2;
+  stroke-dasharray: 1 1.1;
+  stroke-dashoffset: 1.02;
+  transition: stroke-dashoffset 0.3s ease-in;
+}
+.is-tied .login-border path { stroke-dashoffset: 0; transition: stroke-dashoffset 0.7s cubic-bezier(0.3, 0.1, 0.2, 1); }
+.is-invalid .login-border path { stroke: var(--error); }
+
+/* 大写锁定打开时，从密码框后面冒出一枚标签 */
+.login-caps {
   position: absolute;
-  right: 8px;
-  width: 30px;
-  height: 30px;
+  right: 18px;
+  top: 7px;
+  z-index: -1;
+  height: 32px;
+  padding: 2px 11px;
+  border: 1.25px solid var(--ink);
+  border-radius: 4px 4px 0 0;
+  background: var(--slip);
+  color: var(--ink);
+  font-size: 12.5px;
+  line-height: 20px;
+  visibility: hidden;
+  transform: translateY(28px);
+}
+.login-caps.is-on { visibility: visible; transform: none; transition: transform 0.3s cubic-bezier(0.3, 1.5, 0.5, 1); }
+
+.login-page .login-eye {
   display: grid;
   place-items: center;
-  color: var(--login-ink-faint);
-  background: transparent;
-  border: 0;
-  border-radius: 7px;
-  cursor: pointer;
-  transition: color 0.18s var(--ease), background-color 0.18s var(--ease);
-}
-.login-eye-btn:hover {
-  color: var(--login-ink);
-  background: color-mix(in srgb, var(--login-ink) 6%, transparent);
-}
-.login-eye-btn .icon { width: 15px; height: 15px; }
-
-/* 提示：登录过期是主色浅底通知，密码不对 / 尝试太多是错误警报 */
-.login-msg-box { position: relative; }
-
-.login-notice,
-.login-error {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  margin: 0;
-  font-size: clamp(0.8125rem, 1.28vh, 0.9rem);
-  line-height: 1.58;
-  animation: login-msg-in 0.25s var(--ease) both;
-}
-.login-notice {
-  padding: 10px 12px;
+  width: 42px;
+  height: 42px;
+  margin-right: 6px;
   border-radius: 9px;
-  background: var(--login-accent-wash);
-  color: var(--login-ink);
+  color: var(--mute);
 }
-.login-error {
-  padding: 8px 11px;
-  border-radius: 9px;
-  background: color-mix(in srgb, var(--danger) 8%, transparent);
-  color: var(--danger);
+.login-page .login-eye:hover { color: var(--text); }
+.login-eye svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
-.login-notice .icon,
-.login-error .icon {
-  flex: none;
-  width: 15px;
-  height: 15px;
-  margin-top: 3px;
-}
-@keyframes login-msg-in { from { opacity: 0; transform: translateY(-3px); } }
+.login-eye-slash { stroke-dasharray: 1; transition: stroke-dashoffset 0.28s var(--ease); }
+.login-eye.is-open .login-eye-slash { stroke-dashoffset: 1; }
 
-.login-submit-wrap {
-  position: relative;
-  margin-top: 2px;
-}
+.login-message { height: 34px; padding-top: 7px; font-size: 13px; line-height: 18px; color: var(--error); }
+.login-message p { margin: 0; animation: login-appear 0.2s; }
+@keyframes login-appear { from { opacity: 0; } }
 
-.login-submit {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 9px;
+.login-page .login-submit {
   width: 100%;
-  height: clamp(44px, 4.9vh, 52px);
-  font: inherit;
-  font-size: clamp(0.9375rem, 1.48vh, 1.04rem);
+  height: 54px;
+  margin-top: 4px;
+  border-radius: 12px;
+  background: var(--button);
+  color: var(--button-text);
+  font-size: 16px;
   font-weight: 500;
-  letter-spacing: 0.03em;
-  color: var(--login-paper);
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--login-accent) 90%, #ffffff) 0%,
-    var(--login-accent) 100%
-  );
-  border: 1px solid color-mix(in srgb, var(--login-accent) 85%, #000000);
-  border-radius: 10px;
-  box-shadow:
-    0 1px 0 inset rgba(255, 255, 255, 0.22),
-    0 5px 14px -3px color-mix(in srgb, var(--login-accent) 38%, transparent);
-  cursor: pointer;
-  transition: opacity 0.2s var(--ease), transform 0.12s var(--ease), box-shadow 0.2s var(--ease);
+  transition: background 0.2s;
 }
+.login-page .login-submit:hover:not(:disabled) { background: var(--button-hover); }
+.login-page .login-submit:disabled { background: var(--button-off); cursor: default; }
+.login-foot { margin: 22px 0 0; font-size: 13.5px; color: var(--mute); }
 
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .login-submit {
-    border-color: color-mix(in srgb, var(--login-accent) 85%, #ffffff);
-    box-shadow:
-      0 1px 0 inset rgba(255, 255, 255, 0.28),
-      0 6px 16px -3px rgba(0, 0, 0, 0.45);
+.login-page .login-tone {
+  position: absolute;
+  right: 10px;
+  bottom: 4px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  color: var(--mute);
+  font-size: 13px;
+}
+.login-page .login-tone:hover { color: var(--text); }
+
+/* ================================ 窄屏：上下排，画缩成顶上一条 ================================ */
+/* 断点要和 src/login/math.ts 的 isSmall 一致 */
+@media (max-width: 860px) {
+  .login-page {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 264px auto;
+    height: auto;
+    min-height: 100dvh;
+    padding: 10px;
   }
-}
-:root[data-theme="dark"] .login-submit {
-  border-color: color-mix(in srgb, var(--login-accent) 85%, #ffffff);
-  box-shadow:
-    0 1px 0 inset rgba(255, 255, 255, 0.28),
-    0 6px 16px -3px rgba(0, 0, 0, 0.45);
-}
-
-.login-submit:hover:not(:disabled) { opacity: 0.95; }
-.login-submit:active:not(:disabled) { transform: translateY(1px); }
-.login-submit:disabled { opacity: 0.45; cursor: default; box-shadow: none; }
-.login-submit[aria-busy="true"] { opacity: 0.86; }
-
-.login-arrow-badge {
-  display: inline-grid;
-  place-items: center;
-  width: 21px;
-  height: 21px;
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--login-paper) 16%, transparent);
-  font-family: var(--font-mono);
-  font-size: 0.78rem;
-  line-height: 1;
-  transition: transform 0.24s var(--ease-out), background-color 0.2s var(--ease);
-}
-.login-submit:hover:not(:disabled) .login-arrow-badge {
-  transform: translateX(3px);
-  background: color-mix(in srgb, var(--login-paper) 24%, transparent);
+  .login-art { border-radius: 18px; }
+  .login-brand { left: 20px; top: 15px; font-size: 19px; }
+  .login-brand svg { width: 23px; height: 23px; }
+  .login-motto { display: none; }
+  .login-art-canvas .rig { top: 66px; height: 400px; translate: -50% 0; }
+  .login-main { place-items: start center; padding: 28px 14px 60px; }
+  .login-form h1 { margin-bottom: 24px; font-size: 32px; }
+  .login-expired { margin: -16px 0 16px; }
 }
 
-.login-spinner {
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  border: 2px solid color-mix(in srgb, var(--login-paper) 35%, transparent);
-  border-top-color: var(--login-paper);
-  animation: login-spin 0.8s linear infinite;
+/* 系统设了“减少动画”：直接显示最终样子。tokens.css 的全局规则只缩短了时长，这里的延迟也要去掉 */
+@media (prefers-reduced-motion: reduce) {
+  .login-page, .login-page * { transition: none !important; animation: none !important; }
 }
-@keyframes login-spin { to { transform: rotate(360deg); } }
-
-.login-colophon {
-  margin-top: clamp(18px, 2.2vh, 24px);
-  display: grid;
-  gap: 11px;
-}
-
-.login-divider {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.login-divider::before,
-.login-divider::after {
-  content: "";
-  flex: 1;
-  height: 1px;
-}
-.login-divider::before {
-  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--login-rule) 90%, transparent));
-}
-.login-divider::after {
-  background: linear-gradient(90deg, color-mix(in srgb, var(--login-rule) 90%, transparent), transparent);
-}
-
-.login-diamond {
-  width: 5px;
-  height: 5px;
-  transform: rotate(45deg);
-  border: 1px solid color-mix(in srgb, var(--login-cite) 48%, var(--login-rule));
-  background: var(--login-surface);
-}
-
-.login-foot {
-  margin: 0;
-  text-align: center;
-  font-size: clamp(0.75rem, 1.18vh, 0.83rem);
-  letter-spacing: 0.02em;
-  color: var(--login-ink-faint);
-}
-
-@media (max-width: 780px) {
-  .login-spread { grid-template-columns: minmax(0, 1fr); }
-  .login-visual,
-  .login-seam,
-  .login-sketch-svg,
-  .login-folio-frame,
-  .login-silk-svg {
-    display: none;
-  }
-  .login-auth { align-items: start; padding: 28px 16px 24px; }
-  .login-auth-wrap { width: min(100%, 420px); }
-  .login-mobile-brand { display: inline-flex; }
-  .login-card-mat { padding: 4px; border-radius: 17px; }
-  .login-card-sheet { padding: 24px 20px 20px; border-radius: 13px; }
-  .login-silk-pin { display: none; }
-}
-
-/* 侧栏底部的账号：头像（用户名首字母）+ 用户名 + 退出 + 本小时提交配额条。收成图标栏时只露出头像 */
-.account { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
-.account-name .label { overflow: hidden; text-overflow: ellipsis; }
-.account-logout { font-size: var(--text-xs); }
-.account-quota,
-.account .quota { grid-column: 1 / -1; }
-.account-quota {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: var(--space-2);
-  color: var(--ink-faint);
-  font-variant-numeric: tabular-nums;
-}
-.account .quota > i { transition: width 0.3s var(--ease), background-color 0.2s var(--ease); }
-.account .quota.is-full > i { background: var(--cite); }

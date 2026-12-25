@@ -21,7 +21,8 @@ describe('describeError', () => {
   })
 
   test('转发失败时响应不是 JSON，也要给出说明而不是 undefined', () => {
-    expect(describeError(502, undefined)).toBe('请求失败（HTTP 502）')
+    expect(describeError(502, undefined)).toBe('连不上服务器，请稍后重试')
+    expect(describeError(500, undefined)).toBe('请求失败（HTTP 500）')
   })
 })
 
