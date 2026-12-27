@@ -29,7 +29,7 @@ x-app: &app
     MARGIN_PUBLIC_FILES_DIR: /files/public
     MARGIN_UPLOAD_DIR: /files/uploads
     # worker 的子进程数：worker 的 --concurrency 和 dispatcher 算空位用同一个值，要改只改 .env 这一处
-    MARGIN_WORKER_CONCURRENCY: ${MARGIN_WORKER_CONCURRENCY:-4}
+    MARGIN_WORKER_CONCURRENCY: ${MARGIN_WORKER_CONCURRENCY:-8}
   # 容器里的 localhost 是容器自己；host.docker.internal 才是宿主机（Linux 上要这样声明）
   extra_hosts:
     - "host.docker.internal:host-gateway"
@@ -38,6 +38,8 @@ services:
   postgres:
     # 官方 PostgreSQL 18 镜像 + 预装 pgvector 扩展（向量列类型和余弦距离运算符）
     image: pgvector/pgvector:pg18
+    # 默认 100 条连接不够：8 个 worker 子进程最多就要 112 条（src/margin/db.py）
+    command: postgres -c max_connections=200
     restart: unless-stopped  # WSL 重启后 Docker 会自动把它拉起来
     environment:
       POSTGRES_DB: margin
@@ -180,9 +182,9 @@ services:
 
   worker:
     <<: *app
-    # 4 个子进程（默认）= 最多同时执行 4 道题；扩容就多开几个 worker 容器。
-    # 子进程数和上面 x-app 里传给 dispatcher 的是同一个变量（compose 启动时从 .env 读，没有就是 4）
-    command: celery -A margin.worker worker --concurrency ${MARGIN_WORKER_CONCURRENCY:-4} --loglevel INFO
+    # 8 个子进程（默认）= 最多同时执行 8 个任务；扩容就多开几个 worker 容器。
+    # 子进程数和上面 x-app 里传给 dispatcher 的是同一个变量（compose 启动时从 .env 读，没有就是 8）
+    command: celery -A margin.worker worker --concurrency ${MARGIN_WORKER_CONCURRENCY:-8} --loglevel INFO
     volumes:
       # 别名表只读挂载（段落原文在数据库里）；BM25 缓存和 Windows 上共用一份，不用在容器里重建
       - ../finetune/data:/data:ro

@@ -20,6 +20,11 @@ const DOT: Record<RunStatus, string> = {
   cancelled: 'cancelled',
 }
 
+/** 12345678 → “1,234.6 万”；不到 1 万的照样按万显示，单位不变才好和上限比 */
+function inWan(tokens: number): string {
+  return `${(tokens / 10_000).toLocaleString('en-US', { maximumFractionDigits: 1 })} 万`
+}
+
 function isToday(iso: string): boolean {
   return new Date(iso).toDateString() === new Date().toDateString()
 }
@@ -54,6 +59,8 @@ function RunLink({ run, active, onHover }: LinkProps) {
 export interface Quota {
   used: number
   limit: number
+  tokens: number // 今天已用的 token
+  tokenLimit: number
 }
 
 interface Props {
@@ -137,6 +144,10 @@ export function Sidebar({ runs, activeId, username, quota, onLogout }: Props) {
                     width: `${quota.limit > 0 ? Math.min(100, (quota.used / quota.limit) * 100) : 100}%`,
                   }}
                 />
+              </div>
+              <div className="account-tokens label" title="深度调研开始时会先留出整份预算，做完退回没用掉的">
+                <span>今天已用 token</span>
+                <span>{inWan(quota.tokens)} / {inWan(quota.tokenLimit)}</span>
               </div>
             </>
           )}

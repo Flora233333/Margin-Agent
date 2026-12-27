@@ -107,8 +107,8 @@ export function formatCallStage(
     badges.push(`重试 #${call.http_retry}`)
   }
   if (call.lease_epoch > 1) {
-    // 不说“接管”：用户确认清单后重新领取，编号也会加 1
-    badges.push(`第 ${call.lease_epoch} 次领取`)
+    // 不说“接管”：用户确认清单后也会重新领取。不写第几次：Worker 主动交出执行权时编号会多加 1
+    badges.push('重新领取后')
   }
   return { label, badges }
 }

@@ -202,8 +202,11 @@ function RunView({
     if (lateRefreshTimer.current !== undefined) {
       window.clearTimeout(lateRefreshTimer.current)
     }
-    lateRefreshTimer.current = window.setTimeout(refreshMeta, 650)
-  }, [refreshMeta])
+    lateRefreshTimer.current = window.setTimeout(() => {
+      refreshMeta()
+      onQuotaChanged() // 今天用了多少 token：最后一笔账单也可能晚到
+    }, 650)
+  }, [refreshMeta, onQuotaChanged])
   useEffect(() => {
     return () => {
       if (lateRefreshTimer.current !== undefined) {
@@ -217,6 +220,7 @@ function RunView({
     if (watching.current) {
       watching.current = false
       onRunsChanged()
+      onQuotaChanged()
       refreshMetaWithLateFollowUp()
     }
   })

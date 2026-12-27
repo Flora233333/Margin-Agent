@@ -28,6 +28,7 @@ from margin.dispatcher import (
     make_publisher,
     wait_for_notify,
 )
+from margin.harness.turn import Step
 from margin.live import make_redis
 from margin.llm import LLMTimeout, OpenAICompatibleClient
 from margin.models import Attempt, Document, LLMCall, Outbox, Run
@@ -850,10 +851,10 @@ def test_hung_main_thread_stops_lease_renewal_fires_stuck_kill_and_allows_takeov
     db, load, live_redis, monkeypatch
 ):
     """故障注入 #3：worker A 完成第 0 步后，主线程卡死在无响应调用里、心跳线程仍然正常 ->
-    1. 监督者检测到阶段超时，真正停掉数据库续租（主线程仍卡着时租约自然过期，不用手动拨回时间），
+    1. 监督者检测到阶段超时，在数据库里交出执行权（主线程仍卡着，租约就已经到期、epoch 已经作废），
        且 stopped_renewing 同步封死在途 running 租约上的 verify_lease 旁路续租；
     2. 卡死满宽限期后触发 on_stuck_kill 自杀钩子（若在宽限期内恢复退出则绝不误杀）；
-    3. 租约自然过期后，worker B 从第 0 步断点接管完成第 1 步。"""
+    3. worker B 从第 0 步断点接管，完成第 1 步。"""
     monkeypatch.setattr(lease, "LEASE", timedelta(seconds=0.35))
     monkeypatch.setattr(lease, "SUPERVISOR_EVERY_SECONDS", 0.03)
     monkeypatch.setattr(lease, "RENEW_EVERY_SECONDS", 0.05)
@@ -886,27 +887,27 @@ def test_hung_main_thread_stops_lease_renewal_fires_stuck_kill_and_allows_takeov
     t_a.start()
     assert entered_hang.wait(timeout=2.0)
 
-    # 在主线程仍阻塞、on_stuck_kill 尚未触发期间，观察数据库里的租约真的因停止续租而自然过期
+    # 主线程仍阻塞、on_stuck_kill 还没触发时，数据库里的租约就应该已经到期
     expire_deadline = time.monotonic() + 1.5
-    naturally_expired = False
+    expired = False
     while time.monotonic() < expire_deadline:
         with Session(db) as session:
             expired_now = session.scalar(
                 select(Attempt.lease_until < func.clock_timestamp()).where(Attempt.id == 1)
             )
         if expired_now:
-            naturally_expired = True
+            expired = True
             break
         time.sleep(0.03)
-    assert naturally_expired is True
-    assert t_a.is_alive()  # 此时主线程仍卡在 hang_forever 里，证明确实是心跳线程主动停了续租
+    assert expired is True
+    assert t_a.is_alive()  # 主线程还卡在 hang_forever 里，说明是监督者交出的执行权
 
     # 等宽限期满触发 on_stuck_kill
     assert kill_called.wait(timeout=2.0)
     t_a.join(timeout=2.0)
     assert not t_a.is_alive()
 
-    # 不用任何人工修改 lease_until：直接巡检自然过期的租约并交由 worker B 从断点接管完成
+    # 不用人工改 lease_until：巡检发现到期，交给 worker B 从断点接着做
     assert runs.get_run(db, OWNER, run_id)["status"] == "running"
     assert lease.requeue_expired_leases(db) == ([1], [])
 
@@ -2145,3 +2146,34 @@ def test_late_llm_calls_still_append_after_cancel_takeover_and_parallel_understa
         assert live_redis.zcard(f"{prefix}DeepSeek") == 0
     finally:
         live_redis.delete(f"{prefix}DeepSeek")
+
+
+def test_one_stuck_thread_stops_all_threads_and_nobody_can_renew_again(db, monkeypatch):
+    """深度调研有几个线程：一个卡住，整次执行都要停下交给别人。
+    这时另一个线程刚好提交一步，不能把已经交出去的租约又续上，否则别人要多等 90 秒。"""
+    monkeypatch.setattr(lease, "SUPERVISOR_EVERY_SECONDS", 0.02)
+    submit(db)
+    held = lease.claim(db, 1, "worker-a")
+    keeper = lease.LeaseKeeper(db, held)
+    release = threading.Event()
+
+    def stuck() -> None:
+        with keeper.phase("llm", 0.05):
+            release.wait(timeout=5)
+
+    with keeper:
+        thread = threading.Thread(target=stuck)
+        thread.start()
+        with keeper.phase("tool", 60):  # 主线程一切正常
+            assert keeper.lost.wait(timeout=2)
+        with pytest.raises(lease.LeaseLost):
+            keeper.check_stop()
+        release.set()
+        thread.join()
+    with pytest.raises(lease.LeaseLost):
+        lease.commit_step(db, held, Step(0, 0, None, "compute", "{}", {"ok": True}, 0.0, {}))
+
+    assert lease.requeue_expired_leases(db) == ([1], [])  # 不用等 90 秒，马上就能换人
+    taken = lease.claim(db, 1, "worker-b")
+    with Session(db) as session:
+        assert (taken.epoch, session.get(Attempt, 1).takeovers) == (held.epoch + 2, 1)

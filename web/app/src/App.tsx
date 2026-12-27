@@ -54,6 +54,10 @@ function NewRunPage({
 // （空串 = 打开页面时 API 连不上、不知道是谁：照常显示页面，各个请求自己报“连不上服务器”）
 type Who = undefined | null | string
 
+function quotaOf(me: Me): Quota {
+  return { used: me.quota_used, limit: me.quota_limit, tokens: me.tokens_today, tokenLimit: me.daily_token_limit }
+}
+
 /** 登录后该去的页面：地址栏里的 next，没有就是首页 */
 function nextPage(): string {
   return safeNext(new URLSearchParams(window.location.search).get('next'))
@@ -100,12 +104,12 @@ export function App() {
         }
         // 另一个同源标签页若刚切换过登录账号，cookie 已变成新用户：同步切过去并重取历史，不把别人的配额挂在旧名字下
         if (me.username !== whoRef.current) {
-          changeWho(me.username, { used: me.quota_used, limit: me.quota_limit })
+          changeWho(me.username, quotaOf(me))
           setRuns([])
           reloadRuns()
           return
         }
-        setQuota({ used: me.quota_used, limit: me.quota_limit })
+        setQuota(quotaOf(me))
       },
       (e) => console.warn('配额刷新失败', e),
     )
@@ -127,7 +131,7 @@ export function App() {
         if (getSessionVersion() !== version) {
           return
         }
-        changeWho(me.username, { used: me.quota_used, limit: me.quota_limit })
+        changeWho(me.username, quotaOf(me))
         reloadRuns()
         // 已经登录着又打开登录页（收藏的地址、别人发的链接）：不用再登一次，直接去该去的页面
         if (window.location.pathname === LOGIN_PATH) {
@@ -140,7 +144,7 @@ export function App() {
 
   const onLoggedIn = useCallback(
     (me: Me) => {
-      changeWho(me.username, { used: me.quota_used, limit: me.quota_limit })
+      changeWho(me.username, quotaOf(me))
       setRuns([])
       reloadRuns()
       navigate(nextPage(), { replace: true })

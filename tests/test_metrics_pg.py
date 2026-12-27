@@ -324,7 +324,7 @@ def test_api_metrics_aggregates_five_defenses_merges_l3_chains_and_ignores_expir
 
         assert val(m, "margin_pg_up") == 1.0
         assert val(m, "margin_redis_up") == 1.0
-        assert val(m, "margin_db_pool_capacity") == 15.0
+        assert val(m, "margin_db_pool_capacity") == 10.0
         assert val(m, "margin_model_slots_in_use", model=test_model) == 1.0
         assert val(m, "margin_model_slots_limit", model=test_model) == float(
             get_settings().model_max_concurrency
@@ -393,7 +393,7 @@ def test_api_metrics_still_exports_db_pool_saturation_when_pg_is_down(client):
         assert resp.status_code == 200
         m = parse_metrics(resp.text)
         assert val(m, "margin_pg_up") == 0.0
-        assert val(m, "margin_db_pool_capacity") == 15.0
+        assert val(m, "margin_db_pool_capacity") == 10.0
         assert val(m, "margin_db_pool_checked_out") == 0.0
         assert not any(name == "margin_outbox_pending_rows" for (name, _) in m)
     finally:

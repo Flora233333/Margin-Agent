@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
 import redis
@@ -20,6 +20,12 @@ from . import live
 from .documents import searchable, visible_to
 from .models import Attempt, Document, Event, LLMCall, Outbox, Run, Step
 
+# 一份深度调研的 token 预算（怎么扣见 budget.py）
+SEARCH_TOKENS_PER_ITEM = 400_000  # 每一项的查找额度，所有子 Agent 共用
+WRITE_TOKENS = 300_000  # 整理证据、写初稿、审核和修改的额度，查找不能动用
+PLAN_TOKENS = 20_000  # 列清单在用户确认之前，单独限制
+DEFAULT_DAILY_TOKENS = 10_000_000  # 每人每天最多用多少 token
+BEIJING = timezone(timedelta(hours=8))  # 每天的额度从北京时间 0 点重新算
 OUTBOX_CHANNEL = "outbox"  # LISTEN / NOTIFY 的频道名：有新的 outbox 待投递
 RUN_EVENTS_CHANNEL = "run_events"  # 频道名：某个 run 有新事件（附带 run_id），见 event_hub.py
 QUOTA_WINDOW = timedelta(hours=1)
@@ -57,12 +63,20 @@ class ConversationBusy(Exception):
 UNFINISHED = ("pending", "running", "waiting")  # attempt 还没结束的几种状态
 
 
+class BudgetTooLarge(Exception):
+    """今天剩下的 token 不够做这份深度调研。str(exc) 给用户看。"""
+
+
 class QuotaExceeded(Exception):
     """这个用户最近 1 小时的新建执行次数已达上限；retry_after 是腾出 1 个名额还要等几秒。"""
 
     def __init__(self, retry_after: int) -> None:
         super().__init__(f"quota exceeded, retry after {retry_after}s")
         self.retry_after = retry_after
+
+
+class DailyQuotaExceeded(QuotaExceeded):
+    """今天的 token 用完了；retry_after 是到明天 0 点还有几秒。"""
 
 
 def add_event(session: Session, run_id: int, type_: str, payload: dict[str, Any]) -> int:
@@ -104,6 +118,7 @@ def _enqueue_attempt(
     model: str,
     *,
     created_at: datetime | None = None,
+    budget: dict[str, int] | None = None,
 ) -> None:
     """新建一次执行，并在同一个事务里写一条 outbox 记录（“要把它投递给 worker”）。
 
@@ -116,6 +131,8 @@ def _enqueue_attempt(
     }
     if created_at is not None:
         values["created_at"] = created_at
+    if budget is not None:  # 只有深度调研有（budget.py）
+        values |= budget
     attempt = Attempt(**values)
     session.add(attempt)
     session.flush()  # 先把 INSERT 发给数据库，拿到自增的 attempt.id（事务还没提交）
@@ -145,8 +162,11 @@ def _lock_user(session: Session, owner_id: int) -> None:
     ).scalar_one()
 
 
-def _check_quota(session: Session, owner_id: int, hourly_limit: int) -> datetime:
-    """检查该用户近 1 小时主动提交/重生成的 attempt 数是否已满，未满返回数据库当前墙钟时刻。
+def _check_quota(
+    session: Session, owner_id: int, hourly_limit: int, daily_limit: int
+) -> datetime:
+    """检查该用户近 1 小时主动提交/重生成的 attempt 数、今天的 token 是否已满，
+    都没满返回数据库当前墙钟时刻。
 
     系统因上游网关临时故障自动发起的第 2 层重试（trigger='retry'）免扣用户配额（取舍 57）；
     用户首次提交（submit）和手动重新生成（regenerate）无论后续成败或取消均计入 1 次配额。
@@ -175,7 +195,56 @@ def _check_quota(session: Session, owner_id: int, hourly_limit: int) -> datetime
         unlock_at = recent[len(recent) - hourly_limit].astimezone(UTC) + QUOTA_WINDOW
         wait = max(1, math.ceil((unlock_at - now).total_seconds()))
         raise QuotaExceeded(wait)
+    if _tokens_today(session, owner_id, now) >= daily_limit:
+        # 正在执行的题让它跑完，所以最多会超出几道题的用量
+        raise DailyQuotaExceeded(math.ceil((_midnight(now) + timedelta(days=1) - now)
+                                           .total_seconds()))
     return now
+
+
+def _midnight(now: datetime) -> datetime:
+    """今天 0 点（北京时间）。"""
+    return now.astimezone(BEIJING).replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def _tokens_today(session: Session, owner_id: int, now: datetime) -> int:
+    """今天已经用了多少 token：调用记录的合计，加上没做完的深度调研还留着的预算。
+
+    留着的也要算：不然用户可以在一份还没花完时，把同一笔额度又许给下一份。
+    两个合计写在同一条 SELECT 里：分两次查，中间正好有一次预扣，那笔就两边都没算到。
+    """
+    spent = (
+        select(func.sum(func.coalesce(
+            LLMCall.reserved_tokens,  # 深度调研：预扣的数，结算后就是实际花掉的数
+            func.coalesce(LLMCall.prompt_tokens, 0) + func.coalesce(LLMCall.completion_tokens, 0),
+        )))
+        .join(Attempt, Attempt.id == LLMCall.attempt_id).join(Run, Run.id == Attempt.run_id)
+        .where(Run.owner_id == owner_id, LLMCall.created_at >= _midnight(now)).scalar_subquery())
+    held = (
+        select(func.sum(func.coalesce(Attempt.search_tokens_left, 0)
+                        + func.coalesce(Attempt.write_tokens_left, 0)))
+        .join(Run, Run.id == Attempt.run_id)
+        .where(Run.owner_id == owner_id, Attempt.status.in_(UNFINISHED)).scalar_subquery())
+    return session.scalar(select(func.coalesce(spent, 0) + func.coalesce(held, 0)))
+
+
+def tokens_today(engine: Engine, owner_id: int) -> int:
+    """给 /auth/me 和侧栏用。"""
+    with Session(engine) as session:
+        return _tokens_today(session, owner_id, datetime.now(UTC))
+
+
+def _full_budget(
+    session: Session, owner_id: int, items: list[dict[str, Any]], daily_limit: int
+) -> dict[str, int]:
+    """这份清单的预算。今天剩下的不够整份就拒绝，免得做到一半没额度了。"""
+    search = SEARCH_TOKENS_PER_ITEM * len(items)
+    needed = search + WRITE_TOKENS
+    left = daily_limit - _tokens_today(session, owner_id, datetime.now(UTC))
+    if needed > left:
+        raise BudgetTooLarge(f"今天还剩 {max(0, left) // 10_000} 万 token，这份调研最多要用"
+                             f" {needed // 10_000} 万，请少选几项，或者明天再做")
+    return {"search_tokens_left": search, "write_tokens_left": WRITE_TOKENS}
 
 
 def _check_one_research(session: Session, owner_id: int) -> None:
@@ -230,6 +299,7 @@ def create_run(
     document_ids: list[int] | None = None,
     require_citation: bool = True,
     hourly_limit: int = DEFAULT_HOURLY_LIMIT,
+    daily_limit: int = DEFAULT_DAILY_TOKENS,
 ) -> tuple[int, bool]:
     """提交一道题，返回 (run_id, 是否新建)。answer_format 为 None 时由 worker 理解题目后判断。
 
@@ -260,7 +330,7 @@ def create_run(
                 raise IdempotencyConflict
             return existing.id, False
 
-        now = _check_quota(session, owner_id, hourly_limit)
+        now = _check_quota(session, owner_id, hourly_limit, daily_limit)
         if kind == "research":
             _check_one_research(session, owner_id)
         if document_ids is not None:
@@ -280,7 +350,8 @@ def create_run(
         session.add(run)
         session.flush()
         _enqueue_attempt(
-            session, run.id, attempt_no=1, trigger="submit", model=model, created_at=now
+            session, run.id, attempt_no=1, trigger="submit", model=model, created_at=now,
+            budget={"write_tokens_left": PLAN_TOKENS} if kind == "research" else None,
         )
         return run.id, True
 
@@ -293,6 +364,7 @@ def follow_up(
     question: str,
     *,
     hourly_limit: int = DEFAULT_HOURLY_LIMIT,
+    daily_limit: int = DEFAULT_DAILY_TOKENS,
 ) -> tuple[int, bool]:
     """在一个对话里追问，返回 (run_id, 是否新建)。conversation_id 是第一轮的 run_id。
 
@@ -323,7 +395,7 @@ def follow_up(
         if not has_context:
             raise ConversationBusy("上一轮没有跑完，或者用的是自训模型，不能追问")
 
-        now = _check_quota(session, owner_id, hourly_limit)
+        now = _check_quota(session, owner_id, hourly_limit, daily_limit)
         run = Run(
             owner_id=owner_id,
             idempotency_key=idempotency_key,
@@ -355,6 +427,7 @@ def regenerate(
     run_id: int,
     *,
     hourly_limit: int = DEFAULT_HOURLY_LIMIT,
+    daily_limit: int = DEFAULT_DAILY_TOKENS,
 ) -> int:
     """用户点“重新生成”：新建一次执行，从头再跑（同样计入每小时配额）。返回新的 attempt_no。
 
@@ -380,13 +453,19 @@ def regenerate(
                    Run.turn_no > run.turn_no))
         if later:
             raise ConversationBusy("后面已经有追问，只能重新生成最后一轮")
-        now = _check_quota(session, owner_id, hourly_limit)
+        now = _check_quota(session, owner_id, hourly_limit, daily_limit)
+        tokens = None
         if run.kind == "research":
             _check_one_research(session, owner_id)
+            confirmed = (run.checklist or {}).get("confirmed")
+            # 确认过的清单直接沿用，不再问一次，所以现在就给足整份预算
+            tokens = (_full_budget(session, owner_id, confirmed, daily_limit) if confirmed
+                      else {"write_tokens_left": PLAN_TOKENS})
         attempt_no = session.scalar(
             select(func.max(Attempt.attempt_no)).where(Attempt.run_id == run_id)) + 1
         _enqueue_attempt(
-            session, run_id, attempt_no, trigger="regenerate", model=run.model, created_at=now
+            session, run_id, attempt_no, trigger="regenerate", model=run.model, created_at=now,
+            budget=tokens,
         )
         return attempt_no
 
@@ -398,6 +477,8 @@ def confirm_checklist(
     attempt_no: int,
     items: list[dict[str, Any]],
     document_ids: list[int],
+    *,
+    daily_limit: int = DEFAULT_DAILY_TOKENS,
 ) -> None:
     """用户确认了调研清单和文档范围：写进 runs，把这次执行改回 pending 重新排队。
 
@@ -429,6 +510,8 @@ def confirm_checklist(
         run.checklist = {**run.checklist, "confirmed": items}
         run.document_ids = document_ids
         run.status = "queued"
+        for column, tokens in _full_budget(session, owner_id, items, daily_limit).items():
+            setattr(attempt, column, tokens)
         attempt.status = "pending"
         attempt.deadline_at = None  # 领取时重新写
         session.flush()

@@ -20,6 +20,7 @@ from .client import (
     is_retryable_before_output,
     is_retryable_for_attempt,
     llm_call_scope,
+    not_billed,
     observe_llm_call,
 )
 
@@ -43,5 +44,6 @@ __all__ = [
     "is_retryable_before_output",
     "is_retryable_for_attempt",
     "llm_call_scope",
+    "not_billed",
     "observe_llm_call",
 ]

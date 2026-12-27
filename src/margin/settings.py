@@ -56,7 +56,7 @@ class Settings(BaseSettings):
     redis_url: str = "redis://127.0.0.1:6379/0"
     # 每个 worker 容器的子进程数（= 最多同时执行几道题）。compose 里 worker 的 --concurrency
     # 和 dispatcher 读的都是这一个变量：dispatcher 按“消费者数 × 它”算有几个空位（M1.6，有空位才发）
-    worker_concurrency: int = 4
+    worker_concurrency: int = 8
     embedding_base_url: str = ""  # 留空 = 不开向量检索，只用 BM25 + 别名两路
     embedding_model: str = "rc6-local-qwen3emb06b-q8_0-v2"
 
@@ -77,12 +77,14 @@ class Settings(BaseSettings):
     login_window_seconds: int = 600
 
     # ---- 资源治理（M3b）----
-    # 同一个模型在所有 worker 合计最多同时发起几个调用（模型网关到 4 个就 429，默认 3）。
+    # 同一个模型在所有 worker 合计最多同时发起几个调用。
     # 某个模型要单独设上限时写 JSON，例如 MARGIN_MODEL_CONCURRENCY_OVERRIDES={"C2": 6}
-    model_max_concurrency: PositiveInt = 3
+    model_max_concurrency: PositiveInt = 20
     model_concurrency_overrides: dict[str, PositiveInt] = {}
     # 每个用户任意滑动 1 小时内最多新建几次执行（提交新题和点“重新生成”都算，幂等重放不算）
     hourly_submission_limit: PositiveInt = 20
+    # 每个用户每天最多用多少 token（北京时间 0 点重新算），所有问答和深度调研合计
+    daily_token_limit: PositiveInt = 10_000_000
     # 每个用户最多同时有几道题在执行或已派发在途（超出部分留在 outbox 排队，不拒绝提交）
     user_max_active_runs: PositiveInt = 3
 

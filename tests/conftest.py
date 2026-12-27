@@ -139,6 +139,8 @@ def db(engine):
     return engine
 
 
+# 今天还没用过 token 时，/auth/me 里和 token 有关的两项
+NO_TOKENS = {"tokens_today": 0, "daily_token_limit": 10_000_000}
 PASSWORD = "test password"  # 接口测试里所有账号用同一个密码
 ORIGIN = "http://localhost:5173"  # 网页的地址，默认配置的允许列表里只有它
 

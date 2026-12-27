@@ -102,6 +102,8 @@ export interface Me {
   username: string
   quota_used: number
   quota_limit: number
+  tokens_today: number // 今天用了多少 token，含没做完的深度调研还留着的预算
+  daily_token_limit: number
 }
 
 export class ApiError extends Error {

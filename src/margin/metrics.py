@@ -392,7 +392,8 @@ def _collect_pg_snapshot(engine: Engine, settings: Settings) -> PgSnapshot:
                 "  count(first_token_ms), "
                 "  COALESCE(percentile_cont(0.95) WITHIN GROUP (ORDER BY wait_ms), 0) "
                 "FROM llm_calls "
-                "WHERE created_at >= now() - interval '5 minutes'"
+                # reserved：深度调研预扣了额度、还没返回的调用，不算成功也不算失败
+                "WHERE created_at >= now() - interval '5 minutes' AND status <> 'reserved'"
             )
         ).one()
 
@@ -410,7 +411,7 @@ def _collect_pg_snapshot(engine: Engine, settings: Settings) -> PgSnapshot:
                     "  END AS outcome, "
                     "  count(*) "
                     "FROM llm_calls "
-                    "WHERE created_at >= now() - interval '5 minutes' "
+                    "WHERE created_at >= now() - interval '5 minutes' AND status <> 'reserved' "
                     "GROUP BY 1, 2, 3"
                 )
             ).all()

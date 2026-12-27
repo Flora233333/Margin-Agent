@@ -1,8 +1,8 @@
 """后台 worker：从 RabbitMQ 队列收到 attempt_id，领取执行权，运行 LangGraph 图，每一步写进数据库。
 
 启动（Linux / 容器里；Celery 的多进程模式不支持 Windows）：
-    celery -A margin.worker worker --concurrency 4 --loglevel INFO
---concurrency 4 = 4 个子进程，每个同一时间只执行一个任务。
+    celery -A margin.worker worker --concurrency 8 --loglevel INFO
+--concurrency 8 = 8 个子进程，每个同一时间只执行一个任务。
 
 Celery 是什么：Python 的后台任务框架。dispatcher 往 RabbitMQ 的队列里放一条消息
 “执行 attempt 12”，worker 进程从队列取消息、调用下面的 execute_attempt(12)。
@@ -72,7 +72,7 @@ celery_app.conf.update(
     # 从 4.3 起只有 quorum 队列检查，我们的 celery 是经典队列，所以不配它
     task_acks_late=True,
     # 每个子进程只预取 1 条：手上只有正在执行的那一条，不会把别的任务压在自己这里排队。
-    # 在管理界面里看：4 个子进程，这个 worker 的通道上预取数是 4
+    # 在管理界面里看：8 个子进程，这个 worker 的通道上预取数是 8
     worker_prefetch_multiplier=1,
     # 和 RabbitMQ 断线重连时，不要临时调低预取数（M1.6 实验 V8 发现）。
     # Celery 5.6.3 默认会按“还在执行的任务数”把预取数调低（4 → 3），说好执行完再调回来，

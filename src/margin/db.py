@@ -18,10 +18,12 @@ from .settings import get_settings
 
 # 任何一条 SQL 超过 30 秒由 PG 主动取消（报错），不会无限占着连接和锁
 STATEMENT_TIMEOUT_MS = 30_000
-# 显式声明连接池常驻大小与峰值溢出上限（总容量 5 + 10 = 15）：
+# 显式声明连接池常驻大小与峰值溢出上限（总容量 5 + 5 = 10）：
 # 监控采集直接复用这两个公开常量算连接池饱和度，不读 SQLAlchemy 内部私有属性。
+# 每个 worker 子进程另有最多 4 条存断点的连接（graph/saver.py）：8 个子进程合计 112 条，
+# 所以 compose 里把 PostgreSQL 的 max_connections 调到了 200
 POOL_SIZE = 5
-MAX_OVERFLOW = 10
+MAX_OVERFLOW = 5
 
 
 def pool_capacity(pool_size: int = POOL_SIZE) -> int:

@@ -8,6 +8,7 @@ from __future__ import annotations
 import threading
 
 import pytest
+from conftest import NO_TOKENS
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
@@ -42,7 +43,7 @@ def test_quota_counts_submit_and_regenerate_and_preserves_idempotency_and_status
     bob = make_client("test_b")
 
     assert alice.get("/auth/me").json() == {
-        "username": "test_a", "quota_used": 0, "quota_limit": 3,
+        "username": "test_a", "quota_used": 0, "quota_limit": 3, **NO_TOKENS,
     }
 
     r1 = alice.post("/runs", json={"question": QUESTION}, headers={"Idempotency-Key": "k1"})
@@ -57,7 +58,7 @@ def test_quota_counts_submit_and_regenerate_and_preserves_idempotency_and_status
     r2 = alice.post("/runs", json={"question": QUESTION}, headers={"Idempotency-Key": "k2"})
     assert r2.status_code == 202
     assert alice.get("/auth/me").json() == {
-        "username": "test_a", "quota_used": 3, "quota_limit": 3,
+        "username": "test_a", "quota_used": 3, "quota_limit": 3, **NO_TOKENS,
     }
 
     # 已满 3/3：新提交 429

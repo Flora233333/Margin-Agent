@@ -63,7 +63,7 @@ BACKLOG_WARN_SECONDS = 120  # RabbitMQ 里就绪数连续 2 分钟不为 0：记
 TASK_QUEUE = "celery"  # Celery 默认的任务队列名；worker 和 dispatcher 都没改过它
 DEFAULT_USER_MAX_ACTIVE = 3  # 每个用户最多同时有几道题在途（配置项 user_max_active_runs）
 RESEARCH_MAX_ACTIVE = 2  # 深度调研全站同时最多几个：一个要占 Worker 半小时左右
-DEFAULT_WORKER_CONCURRENCY = 4  # 单个 worker 容器默认子进程数（配置项 worker_concurrency）
+DEFAULT_WORKER_CONCURRENCY = 8  # 单个 worker 容器默认子进程数（配置项 worker_concurrency）
 
 
 def _awaiting_claim_condition() -> Any:

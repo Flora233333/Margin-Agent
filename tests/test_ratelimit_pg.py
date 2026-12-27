@@ -7,7 +7,7 @@ import threading
 import time
 
 import pytest
-from conftest import ORIGIN, PASSWORD
+from conftest import NO_TOKENS, ORIGIN, PASSWORD
 from fastapi.testclient import TestClient
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
@@ -150,7 +150,9 @@ def test_login_is_refused_when_redis_is_down(db, make_client):
     response = client.post("/auth/login", json=RIGHT)
 
     assert (response.status_code, response.json()) == (503, {"detail": "暂时无法登录，请稍后再试"})
-    assert client.get("/auth/me").json() == {"username": "dev", "quota_used": 0, "quota_limit": 20}
+    assert client.get("/auth/me").json() == {
+        "username": "dev", "quota_used": 0, "quota_limit": 20, **NO_TOKENS,
+    }
 
 
 def test_trusted_proxy_forwards_real_client_ip_while_untrusted_peer_cannot_spoof_it(

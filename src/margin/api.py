@@ -43,8 +43,10 @@ from .db import get_engine
 from .event_hub import NEW_EVENTS, EventHub
 from .ratelimit import SlidingWindowLimiter
 from .runs import (
+    BudgetTooLarge,
     ChecklistConflict,
     ConversationBusy,
+    DailyQuotaExceeded,
     DocumentsUnavailable,
     IdempotencyConflict,
     QuotaExceeded,
@@ -241,6 +243,8 @@ class Me(BaseModel):
     username: str
     quota_used: int
     quota_limit: int
+    tokens_today: int  # 今天用了多少 token，含没做完的深度调研还留着的预算
+    daily_token_limit: int
 
 
 class RunAccepted(BaseModel):
@@ -400,6 +404,20 @@ def documents_unavailable(request: Request, exc: DocumentsUnavailable) -> JSONRe
     return JSONResponse({"detail": "选的文档里有不能用的，请重新选择"}, status_code=422)
 
 
+@app.exception_handler(BudgetTooLarge)
+def budget_too_large(request: Request, exc: BudgetTooLarge) -> JSONResponse:
+    return JSONResponse({"detail": str(exc)}, status_code=409)
+
+
+@app.exception_handler(DailyQuotaExceeded)
+def daily_quota_exceeded(request: Request, exc: DailyQuotaExceeded) -> JSONResponse:
+    return JSONResponse(
+        {"detail": "今天的 token 额度用完了，明天 0 点恢复"},
+        status_code=429,
+        headers={"Retry-After": str(exc.retry_after)},
+    )
+
+
 @app.exception_handler(QuotaExceeded)
 def quota_exceeded(request: Request, exc: QuotaExceeded) -> JSONResponse:
     minutes = math.ceil(exc.retry_after / 60)
@@ -415,6 +433,8 @@ def _build_me(db: Engine, user_id: int, username: str) -> Me:
         username=username,
         quota_used=runs.count_recent_attempts(db, user_id),
         quota_limit=get_settings().hourly_submission_limit,
+        tokens_today=runs.tokens_today(db, user_id),
+        daily_token_limit=get_settings().daily_token_limit,
     )
 # 普通 def 路由：FastAPI 放到线程池里执行，里面可以直接调用同步的数据库代码。
 
@@ -494,7 +514,8 @@ def create_run(
     settings = get_settings()
     if body.conversation_id is not None:
         run_id, _ = runs.follow_up(db, user.id, idempotency_key, body.conversation_id,
-                                   body.question, hourly_limit=settings.hourly_submission_limit)
+                                   body.question, hourly_limit=settings.hourly_submission_limit,
+                                   daily_limit=settings.daily_token_limit)
         return RunAccepted(run_id=run_id)
     chosen_model = settings.llm_model.strip() if body.model is None else body.model
     if chosen_model not in settings.allowed_models():
@@ -513,6 +534,7 @@ def create_run(
         document_ids=body.document_ids,
         require_citation=body.require_citation,
         hourly_limit=settings.hourly_submission_limit,
+        daily_limit=settings.daily_token_limit,
     )
     return RunAccepted(run_id=run_id)
 
@@ -538,13 +560,15 @@ def get_run(
 def confirm_checklist(run_id: int, body: ChecklistBody, db: DB, user: User) -> None:
     """确认深度调研的清单和文档范围，任务重新排队。重复确认同样的内容也返回 204。"""
     items = [item.model_dump(exclude_none=True) for item in body.items]
-    runs.confirm_checklist(db, user.id, run_id, body.attempt_no, items, body.document_ids)
+    runs.confirm_checklist(db, user.id, run_id, body.attempt_no, items, body.document_ids,
+                           daily_limit=get_settings().daily_token_limit)
 
 
 @app.post("/runs/{run_id}/regenerate", status_code=202)
 def regenerate(run_id: int, db: DB, user: User) -> RegenerateAccepted:
     attempt_no = runs.regenerate(
-        db, user.id, run_id, hourly_limit=get_settings().hourly_submission_limit
+        db, user.id, run_id, hourly_limit=get_settings().hourly_submission_limit,
+        daily_limit=get_settings().daily_token_limit,
     )
     return RegenerateAccepted(attempt_no=attempt_no)
 

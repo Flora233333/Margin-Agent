@@ -1,9 +1,9 @@
 """模型并发信号量：Redis 有序集合 + Lua 脚本限制“同一时刻最多几个调用在访问某个模型”（PLAN §5.10）。
 
 为什么不能只在单个 worker 进程里用 threading.Semaphore：
-    1. worker 是 Celery 多进程（默认 4 个子进程），扩容时还会有多个 worker 容器，进程之间内存不通；
+    1. worker 是 Celery 多进程（默认 8 个子进程），扩容时还会有多个 worker 容器，进程之间内存不通；
     2. 一道题里除了 Harness 主循环，后台线程还会同时调模型“理解题目”（understand.py），
-       4 个子进程峰值可能同时发出 8 个模型请求，而模型网关到 4 个就返回 429。
+       8 个子进程峰值可能同时发出 16 个以上模型请求，而模型接口对同时进行的调用数有上限。
     所以所有进程必须共用 Redis 里的同一本账，并按模型名分开记（model_slots:DeepSeek 等）。
 
 为什么用“有序集合（ZSET）+ 随机令牌”而不是简单的整数 INCR / DECR：
@@ -31,11 +31,12 @@ import time
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
-from typing import Any
+from typing import Any, NoReturn
 
 import httpx
 import redis
 
+from .budget import Budget, estimate_tokens
 from .lease import LeaseLost
 from .llm.client import (
     TOTAL_TIMEOUT,
@@ -47,6 +48,7 @@ from .llm.client import (
     call_deadline,
     describe_error,
     is_retryable_before_output,
+    not_billed,
     observe_llm_call,
 )
 
@@ -205,6 +207,7 @@ class GovernedChatModel:
         verify_lease: Callable[[], bool] | None = None,
         on_waiting: Callable[[bool], None] | None = None,
         on_call: Callable[[LLMCallRecord], None] | None = None,
+        budget: Budget | None = None,
     ) -> None:
         self.inner = inner
         self.model = model
@@ -214,7 +217,8 @@ class GovernedChatModel:
         self.check_stop = check_stop
         self.verify_lease = verify_lease
         self.on_waiting = on_waiting
-        self.on_call = on_call
+        self.on_call = on_call  # 普通问答：调用结束后记一行账，记不上也不影响回答
+        self.budget = budget  # 深度调研：发请求之前先记账、扣额度，扣不了就不发
         self._wait_lock = threading.Lock()
         # 主线程和理解线程可能同时在排队：只有最后一个排队超 2 秒的线程离开时才清掉前端提示
         self._notified_waiters = 0
@@ -232,6 +236,7 @@ class GovernedChatModel:
             lambda tracked: self.inner.chat(
                 messages, tools, max_tokens, tool_choice, on_delta=tracked
             ),
+            most_tokens=lambda: estimate_tokens([messages, tools]) + max_tokens,
         )
 
     def complete(
@@ -243,6 +248,7 @@ class GovernedChatModel:
         return self._call_with_retry(
             on_delta,
             lambda tracked: self.inner.complete(messages, max_tokens, on_delta=tracked),
+            most_tokens=lambda: estimate_tokens(messages) + max_tokens,
         )
 
     def _check_stopped(self) -> None:
@@ -298,16 +304,32 @@ class GovernedChatModel:
                 if should_clear and not self.lease_lost.is_set() and self.on_waiting is not None:
                     self.on_waiting(False)
 
-    def _emit_call(self, record: LLMCallRecord) -> None:
-        """尽力写调用账本：数据库短暂报错只记告警，绝不覆盖模型返回结果或原始异常。"""
-        assert self.on_call is not None
+    def _emit_call(self, record: LLMCallRecord, call_id: int | None, billed: bool) -> None:
+        """尽力写调用账本：数据库短暂报错只记告警，绝不覆盖模型返回结果或原始异常。
+
+        深度调研的结算也一样：没结算上，就按预扣的数算作花掉。
+        """
         try:
-            self.on_call(record)
+            if self.budget is not None:
+                self.budget.settle(call_id, record, billed=billed)
+            elif self.on_call is not None:
+                self.on_call(record)
         except Exception:
             log.warning("写入模型 %s 调用账本失败，跳过本次记账", self.model, exc_info=True)
 
-    def _call_once(self, fn: Callable[[], LLMResponse], *, http_retry: int = 0) -> LLMResponse:
-        """单次尝试：抢名额 -> 核对租约 -> 发 HTTP 请求 -> 先归还 Redis 名额 -> 后尽力写调用账本。
+    def _stop_all(self) -> NoReturn:
+        """执行权已经没了：让共用这个停止标志的其他线程也停下，然后退出。"""
+        self.lease_lost.set()
+        self.stop_event.set()
+        if self.check_stop is not None:
+            self.check_stop()
+        raise LeaseLost
+
+    def _call_once(
+        self, fn: Callable[[], LLMResponse], most_tokens: Callable[[], int], http_retry: int
+    ) -> LLMResponse:
+        """单次尝试：抢名额 -> 核对租约（深度调研再预扣额度）-> 发 HTTP 请求
+        -> 先归还 Redis 名额 -> 后尽力写调用账本。
 
         为什么必须先 release 再写 llm_calls：
             并发名额是跨进程稀缺资源；若在归还前写 PostgreSQL，数据库抖动会白白拖长名额占用。
@@ -318,25 +340,29 @@ class GovernedChatModel:
         wait_ms = max(0, int((acquired_at - wait_started) * 1000))
         attempted_release = False
         record: LLMCallRecord | None = None
+        call_id: int | None = None
+        billed = True
         try:
             self._check_stopped()
             if self.verify_lease is not None and not self.verify_lease():
-                self.lease_lost.set()
-                self.stop_event.set()
-                if self.check_stop is not None:
-                    self.check_stop()
-                raise LeaseLost
+                self._stop_all()
             # 复核租约（网络查 PG）期间如果主线程恰好报错退出了，这里再看一眼，避免多发一次模型请求
             self._check_stopped()
-            budget = float(getattr(self.inner, "total_timeout", TOTAL_TIMEOUT))
+            if self.budget is not None:
+                try:
+                    call_id = self.budget.reserve(self.model, most_tokens(), wait_ms, http_retry)
+                except LeaseLost:  # 刚核对完租约就被取消或接管了
+                    self._stop_all()
+            total = float(getattr(self.inner, "total_timeout", TOTAL_TIMEOUT))
             started_at = datetime.now(UTC)
             http_started = time.monotonic()
-            with call_deadline(acquired_at + budget, budget), observe_llm_call() as obs:
+            with call_deadline(acquired_at + total, total), observe_llm_call() as obs:
                 try:
                     resp = fn()
                 except Exception as exc:
                     duration_ms = max(0, int((time.monotonic() - http_started) * 1000))
-                    if self.on_call is not None and obs.dispatched is not False:
+                    billed = obs.dispatched is not False and not not_billed(exc)
+                    if call_id is not None or obs.dispatched is not False:
                         record = build_llm_call_record(
                             model=self.model,
                             started_at=started_at,
@@ -348,16 +374,15 @@ class GovernedChatModel:
                         )
                     raise
                 duration_ms = max(0, int((time.monotonic() - http_started) * 1000))
-                if self.on_call is not None:
-                    record = build_llm_call_record(
-                        model=self.model,
-                        started_at=started_at,
-                        wait_ms=wait_ms,
-                        duration_ms=duration_ms,
-                        obs=obs,
-                        http_retry=http_retry,
-                        response=resp,
-                    )
+                record = build_llm_call_record(
+                    model=self.model,
+                    started_at=started_at,
+                    wait_ms=wait_ms,
+                    duration_ms=duration_ms,
+                    obs=obs,
+                    http_retry=http_retry,
+                    response=resp,
+                )
                 return resp
         except Exception as exc:
             attempted_release = True
@@ -369,13 +394,14 @@ class GovernedChatModel:
         finally:
             if not attempted_release:
                 self.semaphore.release(self.model, token)
-            if record is not None and self.on_call is not None:
-                self._emit_call(record)
+            if record is not None:
+                self._emit_call(record, call_id, billed)
 
     def _call_with_retry(
         self,
         on_delta: OnDelta | None,
         invoke: Callable[[OnDelta | None], LLMResponse],
+        most_tokens: Callable[[], int],
     ) -> LLMResponse:
         for retry_no in range(MAX_RETRIES + 1):
             saw_delta = False
@@ -388,7 +414,7 @@ class GovernedChatModel:
 
             callback = tracked if on_delta is not None else None
             try:
-                return self._call_once(lambda cb=callback: invoke(cb), http_retry=retry_no)
+                return self._call_once(lambda cb=callback: invoke(cb), most_tokens, retry_no)
             except Exception as exc:
                 if (
                     retry_no >= MAX_RETRIES

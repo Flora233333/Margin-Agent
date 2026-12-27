@@ -11,13 +11,13 @@
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass, field
 from typing import Any
 
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
+from .budget import estimate_tokens
 from .models import Attempt, Run
 
 Message = dict[str, Any]
@@ -48,11 +48,6 @@ class History:
             return question
         earlier = "\n".join(f"- {messages[0]['content']}" for messages in self.rounds)
         return f"{question}\n\n这是追问。同一个对话里前面问过：\n{earlier}"
-
-
-def estimate_tokens(value: Any) -> int:
-    """粗算有多少 token，宁多勿少：实测 786 次请求，每个字符最多 0.495 个 token。"""
-    return len(json.dumps(value, ensure_ascii=False)) // 2 + 1
 
 
 def trim(rounds: list[list[Message]], limit: int = MAX_HISTORY_TOKENS) -> list[list[Message]]:

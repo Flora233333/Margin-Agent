@@ -137,6 +137,12 @@ def is_retryable_before_output(exc: Exception) -> bool:
     )
 
 
+def not_billed(exc: Exception) -> bool:
+    """接口还没开始处理就失败了（拒绝了请求，或者根本没连上），不收费。"""
+    return isinstance(
+        exc, (httpx.HTTPStatusError, httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
+
+
 @contextmanager
 def call_deadline(deadline: float, total_timeout: float) -> Iterator[None]:
     """由外层治理层（如信号量借牌时刻）先行锚定本次调用的最晚截止时间。"""
@@ -205,7 +211,9 @@ def observe_llm_call() -> Iterator[LLMCallObservation]:
 class LLMCallScope:
     """当前线程发起模型调用时的业务归属（通过 ContextVar 透传，不改动 ChatModel 接口签名）。"""
 
-    purpose: str = "direct"  # understand / harness / compose（单测直接调用时默认 direct）
+    # understand / harness / compose / plan / evidence / draft / review（单测直接调用时默认 direct）
+    purpose: str = "direct"
+    item_no: int = 0  # 深度调研的第几项；0 = 主流程
     step_no: int | None = None
     turn_retry: int = 0
 
@@ -235,10 +243,15 @@ def current_llm_call_scope() -> LLMCallScope:
 
 @contextmanager
 def llm_call_scope(
-    purpose: str, *, step_no: int | None = None, turn_retry: int = 0
+    purpose: str, *, item_no: int | None = None, step_no: int | None = None, turn_retry: int = 0
 ) -> Iterator[None]:
-    """在当前执行线程内标记接下来发起的模型调用归属（退出时自动恢复原值）。"""
-    token = _call_scope.set(LLMCallScope(purpose=purpose, step_no=step_no, turn_retry=turn_retry))
+    """在当前执行线程内标记接下来发起的模型调用归属（退出时自动恢复原值）。
+
+    item_no 不传就沿用外层的：子 Agent 在外面标一次第几项，里面每一轮只管标自己是第几轮。
+    """
+    if item_no is None:
+        item_no = current_llm_call_scope().item_no
+    token = _call_scope.set(LLMCallScope(purpose, item_no, step_no, turn_retry))
     try:
         yield
     finally:

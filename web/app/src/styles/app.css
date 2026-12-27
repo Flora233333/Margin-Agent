@@ -341,3 +341,6 @@
 /* 涂在白纸上，所以颜色不跟着深色主题变；multiply 让字透过来 */
 .pdf-mark { position: absolute; background: #ffd95a; mix-blend-mode: multiply; border-radius: 2px; }
 .pdf-mark.is-rough { background: none; mix-blend-mode: normal; border: 2px solid #c9552f; border-radius: 4px; }
+
+/* 侧栏底部的两行额度：左边说明、右边数字 */
+.account-quota, .account-tokens { display: flex; justify-content: space-between; gap: var(--space-3); }

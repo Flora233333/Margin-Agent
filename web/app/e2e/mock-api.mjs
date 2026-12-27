@@ -399,7 +399,10 @@ function recentSubmissions(username, now = Date.now()) {
 
 function meOf(username) {
   const { limit } = quotaOf(username)
-  return { username, quota_used: recentSubmissions(username).length, quota_limit: limit }
+  return {
+    username, quota_used: recentSubmissions(username).length, quota_limit: limit,
+    tokens_today: 123_456, daily_token_limit: 10_000_000,
+  }
 }
 
 function checkQuota(response, username) {

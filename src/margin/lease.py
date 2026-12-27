@@ -463,7 +463,9 @@ def wait_for_user(engine: Engine, lease: Lease) -> None:
     （写断点要求状态是 running，见 graph/saver.py）。
     """
     with Session(engine) as session, session.begin():
+        # 列清单没用完的额度不再占着，确认时会另给一份正式预算
         _fence(session, lease, status="waiting", lease_owner=None, lease_until=None,
+               write_tokens_left=None,
                deadline_at=func.now() + CONFIRM_DEADLINE)
         session.execute(update(Run).where(Run.id == lease.run_id).values(status="waiting"))
         add_event(session, lease.run_id, "attempt_waiting", {"attempt_id": lease.attempt_id})
@@ -508,6 +510,21 @@ def renew(engine: Engine, lease: Lease) -> bool:
             return False
         _absorb_requeued_outbox(session, lease.attempt_id, "claimed")
         return True
+
+
+def give_up(engine: Engine, lease: Lease) -> None:
+    """主动交出执行权，让别的 Worker 从断点接着做：epoch 加 1，自己手上的立刻作废，租约当场到期。
+
+    只停止续租不够：深度调研有几个线程，线程 A 卡住决定停下时，线程 B 可能正好提交一步，
+    而提交步骤会把租约再续 90 秒。之后由巡检重新排队、别人领取，算一次接管。
+    """
+    with Session(engine) as session, session.begin():
+        session.execute(
+            update(Attempt)
+            .where(Attempt.id == lease.attempt_id, Attempt.lease_epoch == lease.epoch,
+                   Attempt.status == "running")
+            .values(lease_epoch=Attempt.lease_epoch + 1, lease_until=func.clock_timestamp())
+        )
 
 
 def requeue_expired_leases(engine: Engine) -> tuple[list[int], list[int]]:
@@ -591,17 +608,25 @@ def requeue_expired_leases(engine: Engine) -> tuple[list[int], list[int]]:
         return requeued, failed
 
 
+@dataclass(eq=False)
+class _Phase:
+    """一个线程正在做的事，和它最晚该在什么时候做完。"""
+
+    name: str
+    deadline: float
+
+
 class LeaseKeeper:
     """心跳兼监督者线程（PLAN §5.2，review/03 §3）：每 5 秒检查一次，每 15 秒续一次 90 秒租约。
 
     承担三件事：
         1. 续租与失权检测：每 15 秒调 renew()；一旦返回 False（被别的 worker 接管或用户点停止），
            立即举起停止标志唤醒排队线程和 0.5 秒流读取；
-        2. 阶段预算与整次执行的截止时间：主线程进入 load / llm / 工具 / finish 时登记截止时刻；
-           单阶段超预算则停租让其他 worker 从断点接管，到了截止时间则通知主线程判超时失败；
-        3. 60 秒卡死自杀：举旗后若主线程卡在同一阻塞阶段满 60 秒仍未退出，调 on_stuck_kill
+        2. 阶段预算与整次执行的截止时间：每个线程进入 load / llm / 工具 / finish 时登记截止时刻，
+           各记各的（理解题目、深度调研的子 Agent 都不在主线程）。任何一个超时，整次执行都停下，
+           交出执行权让其他 worker 从断点接管；到了截止时间则通知主线程判超时失败；
+        3. 60 秒卡死自杀：举旗后若 60 秒内没有任何线程有动静、也没退出，调 on_stuck_kill
            （默认 os._exit(1)）直接结束当前子进程，由 Celery 自动补起新进程。
-    只跟踪主线程登记的 phase，后台理解线程不覆盖主线程阶段，且停租后堵住 verify_lease 旁路续租。
     """
 
     def __init__(
@@ -619,7 +644,6 @@ class LeaseKeeper:
         self.engine = engine
         self.lease = lease
         self._live_redis = live_redis
-        self.main_thread = threading.current_thread()
         self.lost = threading.Event()  # 供信号量等牌与收尾识别“本次执行已进入中止态”
         self.stopped_renewing = threading.Event()  # 一旦置位，后台 verify_lease 也立即返回 False
         self.stop_reason: str | None = None  # "lease_lost" | "phase_timeout" | "deadline_exceeded"
@@ -634,10 +658,8 @@ class LeaseKeeper:
         )
         self._attempt_deadline = time.monotonic() + max(0.0, lease.remaining_seconds)
         self._lock = threading.Lock()
-        self._phase_name: str | None = None
-        self._phase_deadline: float | None = None
-        self._phase_seq = 0
-        # 触发停止后，主线程最后一次阶段切换（或触发当时）的时刻：满 stuck_grace 未退出即强退
+        self._phases: dict[int, _Phase] = {}  # 线程编号 -> 它现在的阶段
+        # 触发停止后，最后一次有线程切换阶段（或触发当时）的时刻：满 stuck_grace 未退出即强退
         self._flagged_at: float | None = None
         self._stop = threading.Event()
         self._wake = threading.Event()  # 被退出信号或 Redis 取消广播立即拍醒
@@ -653,55 +675,45 @@ class LeaseKeeper:
     def phase(
         self, name: str, budget_seconds: float, *, allow_after_stop: bool = False
     ) -> Iterator[None]:
-        """登记主线程当前执行阶段与预算秒数；非主线程（如后台理解题目）调用时不做任何覆盖。"""
-        if threading.current_thread() is not self.main_thread:
-            yield
-            return
+        """登记当前线程正在做什么、最多做几秒。"""
         if not allow_after_stop:
             self.check_stop()
-        with self._lock:
-            self._phase_seq += 1
-            seq = self._phase_seq
-            self._phase_name = name
-            self._phase_deadline = time.monotonic() + budget_seconds
-            if self.stop_reason is not None:
-                self._flagged_at = time.monotonic()
-        try:
+        with self._switch_to(_Phase(name, time.monotonic() + budget_seconds)):
             yield
-        finally:
-            with self._lock:
-                if self._phase_seq == seq:
-                    self._phase_name = None
-                    self._phase_deadline = None
-                if self.stop_reason is not None:
-                    # 主线程已响应停止离开原阶段去收尾：重置强退计时，兼顾正常收尾与收尾卡死兜底
-                    self._flagged_at = time.monotonic()
 
     @contextmanager
     def suspend_phase(self) -> Iterator[None]:
-        """主线程在 finalize 等待后台理解（可能正在排队等并发名额）时，暂停当前工具的 60s 计时。"""
-        if threading.current_thread() is not self.main_thread:
-            yield
-            return
+        """finalize 等后台理解题目（可能正在排队等并发名额）时，暂停这个线程当前工具的 60s 计时。"""
+        started = time.monotonic()
+        paused = self._phases.get(threading.get_ident())
+        with self._switch_to(None):
+            try:
+                yield
+            finally:
+                if paused is not None:  # 等了多久，截止时刻就往后推多久
+                    paused.deadline += time.monotonic() - started
+
+    @contextmanager
+    def _switch_to(self, phase: _Phase | None) -> Iterator[None]:
+        """把当前线程换到这个阶段（None = 不计时），结束后换回原来的。"""
+        thread = threading.get_ident()
         with self._lock:
-            saved_name = self._phase_name
-            saved_remaining = (
-                max(0.0, self._phase_deadline - time.monotonic())
-                if self._phase_deadline is not None
-                else None
-            )
-            self._phase_name = None
-            self._phase_deadline = None
+            before = self._phases.get(thread)
+            self._set_phase(thread, phase)
         try:
             yield
         finally:
             with self._lock:
-                if saved_name is not None and saved_remaining is not None:
-                    self._phase_seq += 1
-                    self._phase_name = saved_name
-                    self._phase_deadline = time.monotonic() + saved_remaining
-                if self.stop_reason is not None:
-                    self._flagged_at = time.monotonic()
+                self._set_phase(thread, before)
+
+    def _set_phase(self, thread: int, phase: _Phase | None) -> None:
+        if phase is None:
+            self._phases.pop(thread, None)
+        else:
+            self._phases[thread] = phase
+        if self.stop_reason is not None:
+            # 有线程离开原来的阶段去收尾了，说明没有卡死：重新开始数 60 秒
+            self._flagged_at = time.monotonic()
 
     def verify_lease(self) -> bool:
         """供 GovernedChatModel 借到名额后复核租约：监督者一旦停租就返回 False，禁后台旁路续命。"""
@@ -721,14 +733,21 @@ class LeaseKeeper:
             raise AttemptDeadlineExceeded
         raise LeaseLost
 
-    def _trigger_stop(self, reason: str, *, expected_seq: int | None = None) -> bool:
+    def hand_over(self, reason: str) -> None:
+        """这个进程做不下去了（某一步卡住，或模型接口暂时不通）：全部线程停下，换别人从断点接着做。"""
+        if not self._trigger_stop(reason):
+            return
+        try:
+            give_up(self.engine, self.lease)
+        except OperationalError:
+            # 数据库也连不上：反正不再续租了，最多 90 秒后租约自己到期
+            log.exception("attempt %s 交出执行权失败，等租约到期", self.lease.attempt_id)
+
+    def _trigger_stop(self, reason: str) -> bool:
+        """举起停止标志，返回这次是不是第一个举的。"""
         notify = False
         with self._lock:
             if self.stop_reason is None:
-                if expected_seq is not None and (
-                    self._phase_name is None or self._phase_seq != expected_seq
-                ):
-                    return False  # 主线程刚刚已经离开那个超时阶段，不拿旧快照误判新阶段
                 self.stop_reason = reason
                 self._flagged_at = time.monotonic()
                 self.stopped_renewing.set()
@@ -782,22 +801,12 @@ class LeaseKeeper:
                 if now >= self._attempt_deadline:
                     self._trigger_stop("deadline_exceeded")
                     continue
-                timed_out_phase: tuple[str, int] | None = None
                 with self._lock:
-                    if (
-                        self._phase_name is not None
-                        and self._phase_deadline is not None
-                        and now >= self._phase_deadline
-                    ):
-                        timed_out_phase = (self._phase_name, self._phase_seq)
-                if timed_out_phase is not None:
-                    phase_name, phase_seq = timed_out_phase
-                    if self._trigger_stop("phase_timeout", expected_seq=phase_seq):
-                        log.error(
-                            "attempt %s 主线程阶段 %s 超过操作预算，停止续租等待接管",
-                            self.lease.attempt_id,
-                            phase_name,
-                        )
+                    overdue = [p.name for p in self._phases.values() if now >= p.deadline]
+                if overdue:
+                    log.error("attempt %s 的 %s 超过时限，交给别的 Worker 接管",
+                              self.lease.attempt_id, overdue)
+                    self.hand_over("phase_timeout")
                     continue
                 if self._stop_requested.is_set() or now >= next_renew:
                     self._stop_requested.clear()
@@ -817,7 +826,7 @@ class LeaseKeeper:
                         and self._flagged_at is not None
                         and now - self._flagged_at >= self._stuck_grace
                     ):
-                        stuck_where = self._phase_name or "cleanup/suspend"
+                        stuck_where = "、".join(p.name for p in self._phases.values()) or "cleanup"
                         should_kill = True
                 if should_kill:
                     log.critical(
