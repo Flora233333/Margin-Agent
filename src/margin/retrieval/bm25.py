@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
+import uuid
 from collections import Counter
 from pathlib import Path
 
@@ -88,12 +90,24 @@ class BM25Index:
     # ---- 持久化：避免每次启动都重新分词 ----
 
     def save(self, directory: Path) -> None:
-        directory.mkdir(parents=True, exist_ok=True)
-        sparse.save_npz(directory / "tf.npz", self.tf)
+        """先写进临时目录，写完再改名。
+
+        几个 worker 子进程会同时发现没有缓存、各自构建：直接往目标目录写，
+        别的进程可能读到只写了一半的文件。改名是一瞬间的事，要么没有、要么完整。
+        """
+        temporary = directory.with_name(f"{directory.name}.{uuid.uuid4().hex}.tmp")
+        temporary.mkdir(parents=True)
+        sparse.save_npz(temporary / "tf.npz", self.tf)
         # Windows 默认编码是 GBK，必须显式指定 utf-8，否则写中文词表会报错
-        (directory / "vocab.json").write_text(
+        (temporary / "vocab.json").write_text(
             json.dumps(self.vocab, ensure_ascii=False), encoding="utf-8"
         )
+        try:
+            temporary.rename(directory)
+        except OSError:
+            if not (directory / "vocab.json").exists():
+                raise
+            shutil.rmtree(temporary)  # 别的进程先写好了，内容一样，用它的
 
     @classmethod
     def load(cls, directory: Path) -> BM25Index:

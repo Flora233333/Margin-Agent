@@ -1,0 +1,824 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>深度调研方案</title>
+<link rel="stylesheet" href="htmlplan.css">
+<script src="htmlplan.js" defer></script>
+<style data-mock-shared>
+  .ui { font: 14px/1.5 "Segoe UI", "Microsoft YaHei", sans-serif; color: #1b2422; background: #fff; border: 1px solid #e1e5e2; border-radius: 10px; overflow: hidden; }
+  .ui table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  .ui th, .ui td { padding: 6px 9px; border-bottom: 1px solid #e9edea; text-align: left; vertical-align: top; }
+  .ui th { background: #f7f8f6; font-weight: 650; color: #5b6764; }
+  .ui tr:last-child td { border-bottom: 0; }
+  .ui .n { text-align: right; white-space: nowrap; }
+  .ui .hd { padding: 9px 14px; border-bottom: 1px solid #e1e5e2; font-weight: 650; display: flex; gap: 8px; align-items: baseline; justify-content: space-between; }
+  .ui .hd small, .ui .dim { color: #8c9693; font-weight: 400; }
+  .ui .pad { padding: 10px 14px; }
+  .ui .ln { padding: 7px 14px; border-bottom: 1px solid #eff1ee; display: flex; gap: 8px; justify-content: space-between; }
+  .ui .ln:last-child { border-bottom: 0; }
+  .ui .c { color: #b4442c; background: #f8e6df; border-radius: 4px; padding: 0 5px; font-size: 12px; font-weight: 650; }
+  .ui .ok { color: #2f7a4f; font-weight: 650; } .ui .run { color: #1e5b57; font-weight: 650; } .ui .bad { color: #a3372a; font-weight: 650; } .ui .warn { color: #93650f; font-weight: 650; }
+  .ui .btn { display: inline-block; font-weight: 600; font-size: 13px; padding: 5px 12px; border-radius: 7px; border: 1px solid #d5dbd7; background: #fff; } .ui .btn.pri { background: #1e5b57; color: #fff; border-color: #1e5b57; }
+  .ui .two { display: grid; grid-template-columns: 200px 1fr; } .ui .two > div + div { border-left: 1px solid #e1e5e2; }
+  .ui .page { margin: 10px; padding: 10px; border: 1px solid #d5dbd7; background: #fdfdfc; font-size: 12px; } .ui .hl { background: #f8e6df; outline: 1px solid #b4442c; }
+  .ui .bar { height: 4px; background: #e9edea; border-radius: 2px; margin-top: 5px; } .ui .bar i { display: block; height: 4px; border-radius: 2px; background: #1e5b57; }
+  /* 主界面草图（三种放法共用），颜色和圆角照 web/app/src/styles/clean.css */
+  .mg, .mg * { box-sizing: border-box; }
+  .mg { font: 13.5px/1.65 "Noto Sans SC","Microsoft YaHei",sans-serif; color: #1d1d1c; position: relative; }
+  .mg input { position: absolute; opacity: 0; pointer-events: none; }
+  .mg label { cursor: pointer; }
+  .mg .sw { display: flex; gap: 18px; padding: 0 2px 10px; font-size: 13px; color: #91918d; }
+  .mg .sw label { padding-bottom: 3px; border-bottom: 1.5px solid transparent; }
+  .mg:has(.v-ask:checked) .t-ask, .mg:has(.v-live:checked) .t-live, .mg:has(.v-done:checked) .t-done { color: #1d1d1c; border-color: #3f5266; }
+  .mg:not(:has(.v-ask:checked)) .s-ask, .mg:not(:has(.v-live:checked)) .s-live, .mg:not(:has(.v-done:checked)) .s-done { display: none !important; }
+  .mg .app { display: grid; grid-template-columns: 46px 1fr 40px; height: 640px; background: #f8f8f7; border: 1px solid #e4e4e1; border-radius: 12px; overflow: hidden; transition: grid-template-columns .35s cubic-bezier(.22,.61,.36,1); }
+  .mg:has(.k-side:checked) .app { grid-template-columns: 46px 1fr 278px; }
+  .mg .rail { background: #f0f0ee; border-right: 1px solid #e4e4e1; display: flex; flex-direction: column; align-items: center; gap: 14px; padding-top: 14px; color: #5f5f5c; }
+  .mg .rail b { font-size: 17px; color: #3f5266; } .mg .rail span { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 8px; } .mg .rail .on { background: #fff; border: 1px solid #e4e4e1; }
+  .mg .mid { padding: 14px 40px 0 44px; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  .mg .top { display: flex; justify-content: space-between; color: #91918d; font-size: 12.5px; }
+  .mg .flow { flex: 1; min-height: 0; overflow: auto; scrollbar-width: none; padding-bottom: 14px; }
+  .mg .meta { font: 11.5px Consolas, monospace; color: #91918d; margin-top: 22px; }
+  .mg h1 { font: 600 23px/1.4 "Noto Serif SC","Source Han Serif SC","SimSun",serif; margin: 4px 0 10px; }
+  .mg .dash { width: 44px; height: 2.5px; background: #3f5266; border-radius: 2px; margin-bottom: 18px; }
+  .mg .chev { font-size: 10px; color: #91918d; transition: transform .25s; display: inline-block; }
+  .mg .fold { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .4s cubic-bezier(.22,.61,.36,1); } .mg .fold > div { overflow: hidden; min-height: 0; }
+  /* 过程框：灰底、没有边框 */
+  .mg .work { background: #f3f3f1; border-radius: 14px; }
+  .mg .bar1 { display: flex; align-items: center; gap: 10px; padding: 9px 16px; color: #5f5f5c; font-size: 13px; }
+  .mg .bar1 .r { margin-left: auto; color: #91918d; font-size: 12px; white-space: nowrap; }
+  .mg:has(.k-proc:checked) .f-proc { grid-template-rows: 1fr; } .mg:has(.k-proc:checked) .c-proc { transform: rotate(90deg); }
+  .mg .st { list-style: none; margin: 0; padding: 4px 16px 10px 19px; color: #5f5f5c; font-size: 12.5px; }
+  .mg .st li { position: relative; padding: 0 0 5px 19px; } .mg .st li::before { content: ""; position: absolute; left: 0; top: 8px; width: 5px; height: 5px; border-radius: 50%; background: #b9b9b5; } .mg .st li::after { content: ""; position: absolute; left: 2px; top: 16px; bottom: -4px; width: 1px; background: #e4e4e1; } .mg .st li:last-child::after { display: none; }
+  /* 深度调研框：白底、细边框，圆角和过程框相同 */
+  .mg .card { background: #fff; border: 1px solid #e4e4e1; border-radius: 14px; margin-top: 10px; overflow: hidden; }
+  .mg .card .bar1 b { color: #1d1d1c; font-weight: 600; }
+  .mg .line { height: 2px; background: #eeeeeb; } .mg .line i { display: block; height: 2px; background: #3f5266; border-radius: 0 2px 2px 0; }
+  .mg:has(.k-live:checked) .f-live { grid-template-rows: 1fr; } .mg:has(.k-live:checked) .c-live { transform: rotate(90deg); }
+  .mg:has(.k-done:checked) .f-done { grid-template-rows: 1fr; } .mg:has(.k-done:checked) .c-done { transform: rotate(90deg); }
+  .mg .its { padding: 5px 6px 7px; }
+  .mg .it summary { list-style: none; cursor: pointer; display: grid; grid-template-columns: 24px 84px 1fr auto 14px; align-items: center; padding: 4px 10px; border-radius: 8px; } .mg .it summary::-webkit-details-marker { display: none; } .mg .it summary:hover { background: #f8f8f7; }
+  .mg .it em { font-style: normal; color: #91918d; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .mg .it u { text-decoration: none; color: #5f5f5c; font-size: 12px; font-variant-numeric: tabular-nums; padding-right: 8px; } .mg .it .chev { justify-self: end; } .mg .it[open] .chev { transform: rotate(90deg); }
+  .mg .it .st { padding: 4px 10px 6px 37px; } .mg .it.wait span { color: #91918d; }
+  .mg .i { width: 13px; height: 13px; border-radius: 50%; border: 1.4px solid #cfcfcb; } .mg .i.ok { border-color: #2f7a4f; background: radial-gradient(#2f7a4f 38%, transparent 42%); }
+  .mg .i.run { border-color: #3f5266; border-right-color: transparent; animation: mgt 1.1s linear infinite; } @keyframes mgt { to { transform: rotate(1turn); } }
+  /* 确认清单 */
+  .mg .pick { padding: 2px 16px 14px; counter-reset: n 0 tok 30; } .mg .pick p { margin: 0 0 10px; color: #91918d; font-size: 12.5px; }
+  .mg .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .mg .ck + label { border: 1px dashed #d3d3cf; color: #91918d; border-radius: 16px; padding: 3px 12px; font-size: 13px; } .mg .ck + label::before { content: "+ "; }
+  .mg .ck:checked { counter-increment: n 1 tok 40; } .mg .ck:checked + label { border: 1px solid #c6d0da; background: #e6ebf0; color: #3f5266; } .mg .ck:checked + label::before { content: "✓ "; }
+  .mg .foot { display: flex; align-items: center; justify-content: space-between; margin-top: 14px; color: #91918d; font-size: 12px; } .mg .foot .cost::after { content: "最多用 " counter(tok) " 万 token"; }
+  .mg .go { background: #3f5266; color: #fff; border-radius: 16px; padding: 4px 16px; font-size: 13px; } .mg .go::after { content: "开始查 " counter(n) " 项"; }
+  .mg .doc { font: 15px/1.85 "Noto Serif SC","Source Han Serif SC","SimSun",serif; margin-top: 14px; } .mg .doc h2 { font-size: 15.5px; margin: 12px 0 2px; } .mg .doc p { margin: 0 0 6px; }
+  .mg sup { color: #b5381f; font: 600 10.5px sans-serif; padding: 0 1px; }
+  .mg .box { margin: 0 0 18px; border: 1px solid #e4e4e1; background: #fff; border-radius: 24px; padding: 8px 9px 8px 18px; display: flex; align-items: center; gap: 12px; color: #91918d; }
+  .mg .chip { color: #3f5266; background: #e6ebf0; border-radius: 14px; padding: 3px 11px; font-size: 12.5px; } .mg .send { margin-left: auto; width: 29px; height: 29px; border-radius: 50%; background: #3f5266; color: #fff; display: grid; place-items: center; }
+  .mg .side { padding: 14px 18px 0 14px; overflow: hidden; min-width: 0; }
+  .mg .side .h { display: flex; justify-content: space-between; white-space: nowrap; } .mg .side .h label, .mg .back { color: #5f5f5c; font-size: 12.5px; } .mg .side .h s { text-decoration: none; color: #91918d; font-weight: 400; }
+  .mg .tab { display: none; writing-mode: vertical-rl; letter-spacing: 3px; color: #5f5f5c; padding-top: 4px; }
+  .mg:not(:has(.k-side:checked)) .side > :not(.tab) { display: none; } .mg:not(:has(.k-side:checked)) .tab { display: block; } .mg:not(:has(.k-side:checked)) .side { padding-left: 8px; }
+  .mg .none { color: #91918d; font-size: 12.5px; margin-top: 18px; }
+  .mg .g { color: #91918d; font-size: 12px; margin: 20px 0 2px; } .mg .ev { display: block; border-top: 1px solid #e4e4e1; padding: 8px 0 9px; } .mg .ev:hover { background: #f3f3f1; }
+  .mg .ev div { display: flex; justify-content: space-between; gap: 8px; } .mg .ev div b { font-weight: 600; font-variant-numeric: tabular-nums; } .mg .ev small, .mg .pg { color: #91918d; font-size: 11.5px; }
+  .mg .pdf { display: none; } .mg:has(.k-pdf:checked) .pdf { display: block; } .mg:has(.k-pdf:checked) .list { display: none; }
+  .mg .sheet { margin-top: 14px; background: #fff; border: 1px solid #e4e4e1; padding: 16px 12px 40px; font: 10.5px/1.6 "SimSun",serif; } .mg .sheet table { width: 100%; border-collapse: collapse; margin-top: 8px; } .mg .sheet td { border: 1px solid #cfcfcb; padding: 3px 5px; } .mg .sheet td + td { text-align: right; } .mg .sheet .hit { background: #f8e2da; }
+  /* 放法二：贴在输入框上方 */
+  .mg.p-dock .card { margin: 0 10px -1px; border-radius: 14px 14px 0 0; border-bottom: 0; }
+  /* 放法三：右栏上半部分 */
+  .mg.p-side .card { margin: 12px 0 0; } .mg.p-side .it summary { grid-template-columns: 24px 1fr 0 auto 14px; } .mg.p-side .it em { visibility: hidden; } .mg.p-side .bar1 { padding: 8px 12px; } .mg.p-side .pick { padding: 2px 12px 12px; } .mg.p-side .side .card label { color: inherit; } .mg.p-side .side .card .go { color: #fff; } .mg.p-side .side .card .ck + label { color: #91918d; padding: 2px 9px; font-size: 12px; } .mg.p-side .side .card .ck:checked + label { color: #3f5266; } .mg.p-side .it .st { padding-left: 34px; } .mg.p-side .foot { flex-wrap: wrap; gap: 8px; } .mg.p-side .tight { display: none; }
+</style>
+<body>
+<svg class="nw" width="0" height="0" style="position:absolute" aria-hidden="true"><defs><marker id="nw-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z"/></marker><marker id="nw-arr-new" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z"/></marker><marker id="nw-arr-gone" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z"/></marker><marker id="nw-arr-bold" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z"/></marker></defs></svg>
+
+<header>
+  <h1>Margin 新增发行人深度调研</h1>
+  <doc-changes new="41" changed="26" deleted="1"></doc-changes>
+  <details class="thread"><summary>缘由 · 20 条</summary>
+    <doc-quote via="prompt" from="用户">请你收敛计划，并进行详细查证与调研，第一步先尝试那几个不同解析模型的优势特点</doc-quote>
+    <doc-quote via="prompt" from="用户">其实我完全可以做的有意思点，工程化点，就是我目前这个好像很简单？</doc-quote>
+    <doc-quote via="prompt" from="用户">LangGraph能不能全部替换</doc-quote>
+    <doc-quote via="prompt" from="用户">审核这里如果检测出现了相关问题直接打回给DS讲然后DS继续调研，待人工确认的标准我感觉得高一点，不要什么都打上</doc-quote>
+    <doc-quote via="prompt" from="用户">4B那个定义为辅助模型，可以配置，只是我配置为4B后训练版本</doc-quote>
+    <doc-quote via="prompt" from="用户">DeepSeek 80 题 这个我不会测试了，直接用4B吧</doc-quote>
+    <doc-quote via="prompt" from="第 1 轮回复 · 界面">这个有点丑，另外尽调这个名字能不能换一个，我感觉有点奇怪，另外其实我是都想在主界面能显示和隐藏的，我不想还要跳转到一个新界面</doc-quote>
+    <doc-quote via="prompt" from="第 1 轮回复 · 预算">你这个预算是怎么计算讲讲，是单轮尽调的子agent预算吗</doc-quote>
+    <doc-quote via="prompt" from="第 1 轮回复 · 数据库">不对啊，难道是会开了两个pg数据库吗？一个langgraph的，一个我们的？</doc-quote>
+    <doc-quote via="prompt" from="第 1 轮回复 · 测试">你这种测试都要考虑下预算，我们可能就测试10-20道，看看是不是正常运行</doc-quote>
+    <doc-quote via="prompt" from="第 1 轮回复 · 新表">这个新表是不是建得有点多了，是必要的吗，能不能少点，你考虑下</doc-quote>
+    <doc-quote via="prompt" from="第 2 轮回复 · 名字">深度调研吧</doc-quote>
+    <doc-quote via="prompt" from="第 2 轮回复 · 界面">其实呢我感觉不能放在这个过程显示框里，我认为得单独抽出来放到一个框里，你看看怎么和谐点</doc-quote>
+    <doc-quote via="prompt" from="第 2 轮回复 · 清单">这三个是什么？为什么单独拿开说？</doc-quote>
+    <doc-quote via="prompt" from="第 3 轮回复">右栏，证据上面</doc-quote>
+    <doc-quote via="prompt" from="用户">启动codex cli 使用 6.3 astra xhigh 对方案进行审核评估，主要是架构方面和数据库设计方面的，前端方面就不需要了，你根据结果进行思考看看有没有必要进行修改</doc-quote>
+    <doc-quote via="prompt" from="第 4 轮回复 · 每日额度">加，每天 1,000 万</doc-quote>
+    <doc-quote via="prompt" from="第 4 轮回复 · 多轮">而且之前貌似不支持多轮问答吧，这次需要支持，你看看</doc-quote>
+    <doc-quote via="prompt" from="用户">我主流程肯定是DS（单个session流程开始后不允许更换模型），直接当上下文一起发送不行嘛，就是带上上一轮整体的，包括GLM的回应情况</doc-quote>
+    <doc-quote via="prompt" from="用户">C3的引用确实要看看，主要看看能不能交出合适的提交格式的情况，行吧整理成最终的计划</doc-quote>
+  </details>
+</header>
+
+<main>
+<doc-plan>
+
+<!-- ═════ 1 · 引用跳到原页 ═════ -->
+<doc-claim>
+  <p><b>第 1 阶段</b> · 点引用编号，打开 PDF 原页。</p>
+  <doc-mock frame="none" w="520"><template>
+<div class="ui"><div class="two" style="grid-template-columns:210px 1fr">
+  <div class="pad">2025 年 6 月 30 日，合并口径资产负债率为 32.72% <span class="c" data-ref="cite">1</span>，母公司口径为 28.28% <span class="c">2</span>。</div>
+  <div><div class="hd">鼎捷数智 · 募集说明书 <small>第 147 / 283 页</small></div>
+    <div class="page"><table><tr><td>资产负债率（母公司）</td><td class="n">28.28%</td><td class="n">24.20%</td></tr><tr class="hl" data-ref="row"><td>资产负债率（合并）</td><td class="n">32.72%</td><td class="n">31.34%</td></tr></table></div></div>
+</div></div></template>
+    <doc-pin ref="row" anchor="tr" title="原页上标出这一行">现在只能看到转换后的文字。</doc-pin>
+  </doc-mock>
+
+  <doc-claim>
+    <p>主力用 MinerU Basic 解析。已对比 5 种工具。</p>
+    <doc-mock frame="none" w="640" caption="样本是募集说明书第 140–149 页，共 654 个数字、15 个书签标题。GPU 是 RTX 3080。后 3 种用官方示例程序，没有加速。"><template>
+<div class="ui"><table>
+<tr><th>工具</th><th class="n">数字读对</th><th class="n">认出标题</th><th>标题分级</th><th>段落坐标</th><th class="n">每页用时</th></tr>
+<tr><td>MinerU Flash</td><td class="n">654</td><td class="n bad">0</td><td class="dim">没有</td><td>有</td><td class="n">CPU 0.3 秒</td></tr>
+<tr style="background:#e2edeb"><td><b>MinerU Basic</b></td><td class="n">654</td><td class="n">13</td><td class="dim">没有</td><td>有</td><td class="n">GPU 0.8 秒，CPU 3.6 秒</td></tr>
+<tr><td>PaddleOCR-VL-1.8（百度）</td><td class="n">654</td><td class="n">13</td><td class="ok">有</td><td>有</td><td class="n">GPU 21 秒</td></tr>
+<tr><td>Unlimited OCR 2（百度）</td><td class="n">654</td><td class="n">12</td><td class="warn">有，常判错</td><td>有</td><td class="n">GPU 89 秒</td></tr>
+<tr><td>WeVisDoc-2B（微信）</td><td class="n">654</td><td class="n">9</td><td class="dim">没有</td><td class="bad">没有</td><td class="n">GPU 58 秒</td></tr>
+</table></div></template></doc-mock>
+    <doc-claim>
+      <p><b>整份 283 页</b> · Basic 对了 99.3% 的表格行，Flash 对了 93.5%</p>
+      <doc-code title="第 51 页 · 子公司财务数据" lang="text" caption="Flash 把这张表拆成普通文字，行列关系丢失。这类页在 10 页样本里没有出现。">
+<script type="text/plain">
+Flash：
+（经会计师事务所在   10,929.56 1,841.37 7,870.57 -514.72
+
+Basic：
+| 资产总额(万元) | 净资产(万元) | 营业收入(万元) | 净利润(万元) |
+| 10,929.56      | 1,841.37     | 7,870.57       | -514.72      |
+</script>
+      </doc-code>
+      <doc-note tone="warn"><strong>必须加的设置</strong> 固定只取 PDF 自带文字（<code>--ocr-mode txt</code>）。自动判断时，它对整份文档做了图片识别，表格行降到 96.6%，时间多 44%。</doc-note>
+    </doc-claim>
+  </doc-claim>
+
+  <doc-claim>
+    <p>数字以 PDF 自带文字为准。公共文档的扫描页读两遍。</p>
+    <doc-code title="src/margin/ingest/cells.py · 草稿" lang="py" hl="3-5" caption="公共文档里有 166 页扫描页，约占 2.2%。复核一次约 1 小时。">
+<script type="text/plain">
+def fill_cell(box, first, second, words):
+    """first 是 MinerU 读到的字，second 是 PaddleOCR-VL 读到的字。"""
+    pdf_text = words_in(box, words)
+    if pdf_text:
+        return pdf_text, "pdf"            # 普通页：直接用 PDF 自带文字
+    if second is None:
+        return first, "scan"              # 用户上传的扫描页：只标明来源
+    return first, "scan" if first == second else "scan_conflict"
+</script>
+      <doc-pin line="8" tone="warn" title="两次读得不一样">写初稿时不直接采用，标出来。</doc-pin>
+    </doc-code>
+  </doc-claim>
+
+  <doc-claim>
+    <p>标题级别由书签和编号规则确定，段落只记上级标题。</p>
+    <doc-code file="src/afacpt/data/corpus.py" diff lang="py" start="245" caption="Basic 认出了 508 个书签标题里的 497 个，但不分级。现在的文档数据还有一个错误：每段都带着前面出现过的全部标题。">
+<script type="text/plain">
+-            "section_path": [h for _, h in section_index],
++            "section_path": [headings[s] for s in parent_stack],
+</script>
+      <doc-pin old="245" tone="warn" title="口径判断因此出错">46.5% 的段落同时含“合并”和“母公司”。</doc-pin>
+    </doc-code>
+  </doc-claim>
+
+  <doc-claim>
+    <p>新版达标后，普通问答也换成新版。旧版可以切回。</p>
+    <doc-code title="切换到新版 · 草稿" lang="sql" caption="60 份：募集说明书 10、重组报告书 4、年报 10、保险 16、研报 20。监管类短文件不重建。">
+<script type="text/plain">
+BEGIN;      -- 两句一起生效，然后重启 Worker
+UPDATE documents SET is_active = false WHERE version = 1 AND doc_key = ANY(:rebuilt);
+UPDATE documents SET is_active = true  WHERE version = 2 AND doc_key = ANY(:rebuilt);
+COMMIT;     -- 切回旧版：把两句的版本号对调
+</script>
+    </doc-code>
+  </doc-claim>
+
+  <doc-claim>
+    <p>6 项指标全部达标，第 1 阶段才算完成。</p>
+    <doc-mock frame="none" w="480" caption="“试算”来自已有的 1,319 条搜索记录和带书签的 PDF。年报的标题准确率现在只有 62%–69%，是这一阶段要重点改的部分。"><template>
+<div class="ui"><table>
+<tr><th>指标</th><th class="n">现在</th><th class="n">试算</th><th class="n">达标线</th></tr>
+<tr><td>同时含两种口径的段落</td><td class="n">46.5%</td><td class="n">6.6%</td><td class="n">≤ 10%</td></tr>
+<tr><td>上级标题正确（对照 PDF 书签）</td><td class="n">—</td><td class="n">90.2%</td><td class="n">≥ 90%</td></tr>
+<tr><td>文档内搜索，答案在前 5 条</td><td class="n">67.0%</td><td class="n">71.3%</td><td class="n">≥ 71%</td></tr>
+<tr><td>引用跳到正确的 PDF 页（人工看 20 条）</td><td class="n">不支持</td><td class="n">—</td><td class="n">≥ 95%</td></tr>
+<tr><td>数字与 PDF 对不上</td><td class="n">0.16%</td><td class="n">—</td><td class="n">≤ 0.16%</td></tr>
+<tr><td>C3 用新文档答 80 题，跑 1 次</td><td class="n">61</td><td class="n">—</td><td class="n">≥ 58</td></tr>
+</table></div></template></doc-mock>
+    <doc-note tone="info"><strong>费用 ¥0</strong> C3 跑在自己的显卡上，所以可以跑完 80 题。低于 58 题时再跑 2 次取平均。</doc-note>
+  </doc-claim>
+</doc-claim>
+
+<!-- ═════ 2 · 深度调研 ═════ -->
+<doc-claim>
+  <p><b>第 2 阶段</b> · 用户在主界面做深度调研，不跳转新页面。</p>
+  <doc-mock frame="none" w="900" thumbnail label="可以直接点：切换三个阶段、收起或展开两个框、展开一项看它的步骤、点一条证据看原页" caption="白框是新加的“深度调研”，放在右栏最上面，一个框用到底：先选清单，再看进度，写完收成一行。右栏收起后，竖条上仍显示进度。"><template>
+<div class="mg p-side">
+<input type="radio" name="v" class="v-ask" id="side-ask"><input type="radio" name="v" class="v-live" id="side-live" checked><input type="radio" name="v" class="v-done" id="side-done">
+<input type="checkbox" class="k-side" id="side-ks" checked><input type="checkbox" class="k-proc" id="side-kw"><input type="checkbox" class="k-live" id="side-kl" checked><input type="checkbox" class="k-done" id="side-kd"><input type="checkbox" class="k-pdf" id="side-kp">
+<div class="sw"><label class="t-ask" for="side-ask">1 确认清单</label><label class="t-live" for="side-live">2 查找中</label><label class="t-done" for="side-done">3 写完后</label></div>
+<div class="app">
+  <div class="rail"><b>M</b><span class="on">+</span><span>◷</span></div>
+  <div class="mid">
+    <div class="top"><span>鼎捷数智 · 偿债和现金流</span><span class="s-ask">✕ 取消</span><span class="s-live">□ 停止</span><span class="s-done">↻ 重新生成</span></div>
+    <div class="flow">
+    <div class="meta">提问 · 2026/12/27 20:51</div>
+    <h1>鼎捷数智的偿债能力和现金流怎么样？</h1><div class="dash"></div>
+    <section class="work"><label class="bar1" for="side-kw"><span class="chev c-proc">❯</span><span class="s-ask">思考与检索 · 2 步</span><span class="s-live">思考与检索 · 3 步</span><span class="s-done">思考与检索 · 6 步</span></label>
+      <div class="fold f-proc"><div><ol class="st"><li>理解题目：鼎捷数智，偿债能力和现金流</li><li>列出 6 项清单</li><li class="s-live">清单已确认，分给 3 个子 Agent 同时查</li><li class="s-done">清单已确认，分给 3 个子 Agent 同时查</li><li class="s-done">汇总 21 条证据</li><li class="s-done">写初稿</li><li class="s-done">逐句审核：打回 1 句，已改好</li></ol></div></div></section>
+    
+    <div class="doc s-done"><h2>偿债能力</h2><p>2025 年 6 月末，公司合并口径资产负债率为 32.72%<sup>1</sup>，比 2024 年末高 1.38 个百分点；母公司口径为 28.28%<sup>2</sup>。流动比率 1.70<sup>3</sup>，速动比率 1.60<sup>4</sup>。</p><h2>现金流</h2><p>2025 年 1–6 月经营活动现金流净额为 −4,552.41 万元<sup>5</sup>。</p></div>
+    </div>
+    
+    <div class="box"><span class="chip">深度调研</span><span>继续提问…</span><span class="send">↑</span></div>
+  </div>
+  <div class="side">
+    <label class="tab" for="side-ks"><span class="s-ask">调研 · 待确认</span><span class="s-live">调研 2/6 · 证据 5</span><span class="s-done">证据 21</span></label>
+    <div class="h list"><b>调研 <s class="s-live"></s><s class="s-done"></s></b><label for="side-ks">◨ 收起</label></div>
+    <div class="list"><section class="card">
+      <div class="s-ask"><div class="bar1"><b>深度调研</b><span>要查哪几项？</span></div>
+        <div class="pick"><p>只查这份文档：<b>鼎捷数智 2025 年募集说明书</b>　换</p><p>点一下加上或去掉。确认后才开始查。</p><div class="chips"><input type="checkbox" class="ck" id="side-c0" checked><label for="side-c0">盈利能力</label><input type="checkbox" class="ck" id="side-c1" checked><label for="side-c1">偿债能力</label><input type="checkbox" class="ck" id="side-c2" checked><label for="side-c2">现金流</label><input type="checkbox" class="ck" id="side-c3" checked><label for="side-c3">有息债务</label><input type="checkbox" class="ck" id="side-c4" checked><label for="side-c4">对外担保</label><input type="checkbox" class="ck" id="side-c5" checked><label for="side-c5">诉讼和处罚</label><input type="checkbox" class="ck" id="side-c6"><label for="side-c6">募集资金用途</label><input type="checkbox" class="ck" id="side-c7"><label for="side-c7">信用评级</label><input type="checkbox" class="ck" id="side-c8"><label for="side-c8">受限资产</label></div>
+          <div class="foot"><span class="cost"></span><label class="go" for="side-live"></label></div></div></div>
+      <div class="s-live"><label class="bar1" for="side-kl"><span class="chev c-live">❯</span><b>深度调研</b><span>已查完 2 / 6 项</span><span class="r tight">额度已用 31%</span></label>
+        <div class="line"><i style="width:33%"></i></div>
+        <div class="fold f-live"><div><div class="its"><details class="it"><summary><i class="i ok"></i><span>偿债能力</span><em>已查完</em><u>4 条</u><span class="chev">❯</span></summary><ol class="st"><li>搜索“资产负债率”，找到 9 处</li><li>读第 147 页</li><li>记下 4 条证据</li></ol></details><details class="it"><summary><i class="i ok"></i><span>现金流</span><em>已查完</em><u>1 条</u><span class="chev">❯</span></summary><ol class="st"><li>搜索“经营活动现金流”，找到 9 处</li><li>读第 142 页</li><li>记下 1 条证据</li></ol></details><details class="it"><summary><i class="i run"></i><span>盈利能力</span><em>正在读第 141 页</em><u></u><span class="chev">❯</span></summary><ol class="st"><li>搜索“营业收入 净利润”，找到 24 处</li><li>正在读第 141 页</li></ol></details><details class="it"><summary><i class="i run"></i><span>有息债务</span><em>搜索“短期借款”</em><u></u><span class="chev">❯</span></summary><ol class="st"><li>搜索“有息负债”，找到 6 处</li><li>搜索“短期借款”</li></ol></details><details class="it"><summary><i class="i run"></i><span>对外担保</span><em>搜索“担保余额”</em><u></u><span class="chev">❯</span></summary><ol class="st"><li>搜索“对外担保”，没有找到</li><li>搜索“担保余额”</li></ol></details><details class="it wait"><summary><i class="i "></i><span>诉讼和处罚</span><em>等待</em><u></u><span class="chev">❯</span></summary><ol class="st"><li>前面有一项查完后开始</li></ol></details></div></div></div></div>
+      <div class="s-done"><label class="bar1" for="side-kd"><span class="chev c-done">❯</span><b>深度调研</b><span>6 项 · 21 条证据</span><span class="r tight">3 分 40 秒</span></label>
+        <div class="fold f-done"><div><div class="its"><details class="it"><summary><i class="i ok"></i><span>偿债能力</span><em>已查完</em><u>4 条</u><span class="chev">❯</span></summary><ol class="st"><li>搜索“资产负债率”，找到 9 处</li><li>读第 147 页</li><li>记下 4 条证据</li></ol></details><details class="it"><summary><i class="i ok"></i><span>现金流</span><em>已查完</em><u>1 条</u><span class="chev">❯</span></summary><ol class="st"><li>读第 142 页</li><li>记下 1 条证据</li></ol></details><details class="it"><summary><i class="i ok"></i><span>其余 4 项</span><em>已查完</em><u>16 条</u><span class="chev">❯</span></summary><ol class="st"><li>盈利能力、有息债务、对外担保、诉讼和处罚</li></ol></details></div></div></div></div>
+    </section><div class="none s-ask">开始查以后，证据显示在这里。</div><div class="s-live"><div class="g">偿债能力</div><label class="ev" for="side-kp"><div><span>资产负债率</span><b>32.72%</b></div><small>2025-06-30 · 合并 · 第 147 页</small></label><label class="ev" for="side-kp"><div><span>资产负债率</span><b>28.28%</b></div><small>2025-06-30 · 母公司 · 第 147 页</small></label><label class="ev" for="side-kp"><div><span>流动比率</span><b>1.70</b></div><small>2025-06-30 · 第 147 页</small></label><label class="ev" for="side-kp"><div><span>速动比率</span><b>1.60</b></div><small>2025-06-30 · 第 147 页</small></label><div class="g">现金流</div><label class="ev"><div><span>经营现金流净额</span><b>−4,552.41</b></div><small>2025 年 1–6 月 · 合并 · 万元 · 第 142 页</small></label></div><div class="s-done"><div class="g">偿债能力</div><label class="ev" for="side-kp"><div><span>资产负债率</span><b>32.72%</b></div><small>2025-06-30 · 合并 · 第 147 页</small></label><label class="ev" for="side-kp"><div><span>资产负债率</span><b>28.28%</b></div><small>2025-06-30 · 母公司 · 第 147 页</small></label><label class="ev" for="side-kp"><div><span>流动比率</span><b>1.70</b></div><small>2025-06-30 · 第 147 页</small></label><label class="ev" for="side-kp"><div><span>速动比率</span><b>1.60</b></div><small>2025-06-30 · 第 147 页</small></label><div class="g">现金流</div><label class="ev"><div><span>经营现金流净额</span><b>−4,552.41</b></div><small>2025 年 1–6 月 · 合并 · 万元 · 第 142 页</small></label></div></div>
+    <div class="pdf"><label class="back" for="side-kp">‹ 返回证据</label><div class="sheet">（一）主要财务指标<table><tr><td>流动比率（倍）</td><td>1.70</td><td>1.74</td></tr><tr><td>速动比率（倍）</td><td>1.60</td><td>1.65</td></tr><tr><td>资产负债率（母公司）</td><td>28.28%</td><td>24.20%</td></tr><tr class="hit"><td>资产负债率（合并）</td><td>32.72%</td><td>31.34%</td></tr></table></div><span class="pg">募集说明书 · 第 147 / 283 页</span></div>
+  </div>
+</div></div></template></doc-mock>
+
+  <doc-claim>
+    <p>深度调研是一个 skill，不启用时模型看不到它。</p>
+    <doc-code title="src/margin/skills/research/SKILL.md · 草稿" lang="md" caption="启动方式有两种：点输入框的按钮；系统识别到合适的问题时先问一句，用户点了才启动。">
+<script type="text/plain">
+---
+name: research
+description: 分项查一个债券发行人，写带出处的初稿。
+---
+1. 按 checklist.yaml 列核查清单，等用户确认。
+2. 每个子 Agent 查一项，按 evidence.md 的格式交证据。
+3. 只用证据表里的编号写初稿。
+4. 把初稿交给审核模型。
+</script>
+      <doc-pin line="5" title="步骤由程序保证">LangGraph 执行顺序，不靠模型自觉遵守。</doc-pin>
+    </doc-code>
+    <doc-claim>
+      <p><b>checklist.yaml</b> · 默认查 6 项，另外 3 项用户可以加</p>
+      <doc-code title="src/margin/skills/research/checklist.yaml · 草稿" lang="yaml" caption="# 后面的数字：10 份募集说明书里，有几份能用关键词查到这一项。多查一项，最多多用 40 万 token。">
+<script type="text/plain">
+default:            # 默认勾选。合起来回答：这家公司还不还得上钱
+  - 盈利能力        # 10  赚不赚钱：营业收入、净利润
+  - 偿债能力        # 10  债重不重：资产负债率、流动比率
+  - 现金流          # 10  经营业务收进来的现金够不够
+  - 有息债务        # 10  欠了多少要付利息的钱，什么时候到期
+  - 对外担保        #  8  替别人担保了多少；别人还不上，就要自己还
+  - 诉讼和处罚      # 10  有没有大官司和监管处罚
+optional:           # 默认不勾选，点一下就加上
+  - 募集资金用途    # 10  这次借来的钱怎么花：还旧债、补流动资金、建项目
+  - 信用评级        # 10  评级公司打的等级：AAA 最高，然后是 AA+、AA
+  - 受限资产        #  7  已经抵押、质押或冻结的资产，不能随便卖掉还债
+</script>
+        <doc-pin line="10" title="为什么上面 2 项不默认查">答案集中在一两处，普通提问就能问到。</doc-pin>
+        <doc-pin line="11" title="为什么它不默认查">10 份里有 3 份没有单独写。</doc-pin>
+      </doc-code>
+      <doc-note tone="info"><strong>按问题加项</strong> DeepSeek 可以加最多 2 项。例如用户问“利润涨了，现金流为什么降”，它加一项“应收账款变化”。</doc-note>
+    </doc-claim>
+  </doc-claim>
+
+  <doc-claim>
+    <p>用户确认文档和清单后，子 Agent 才开始查。</p>
+    <doc-machine name="dd" caption="点一个状态，看用户那时看到什么。框里是数据库里的状态值。">
+<script type="text/plain">
+machine dd initial planning
+state planning     # DeepSeek 按模板列出核查清单。
+state waiting      # 等用户确认。这时不占 Worker，也不计入总时限。
+state researching  # 最多 3 个子 Agent 同时查，每个查一项。查完发现缺项，再补查一次。
+state writing      # DeepSeek 只用证据表写初稿。
+state reviewing    # 审核模型 逐句审核，见第 4 条。
+state done  final  # 用户可以查看初稿。
+state cancelled final  # 用户取消。任何阶段都可以取消，图上只画一处。
+
+| planning | waiting   | researching |
+| .        | cancelled | writing     |
+| .        | done      | reviewing   |
+
+planning    -listed->  waiting     : 列好
+waiting     -confirm-> researching : 确认
+waiting     -cancel->  cancelled   : 取消
+researching -filled->  writing     : 查完
+writing     -draft->   reviewing   : 交稿
+reviewing   -reject->  writing     : 打回
+reviewing   -pass->    done        : 通过
+</script>
+      <div data-state="planning"><doc-mock frame="none" w="400"><template><div class="ui"><div class="ln"><span>正在列核查清单</span><span class="run">DeepSeek</span></div></div></template></doc-mock></div>
+      <div data-state="waiting"><doc-mock frame="none" w="400"><template><div class="ui"><div class="hd">深度调研 <small>要查哪几项？</small></div><div class="ln"><span class="dim">文档</span><span>鼎捷数智 2025 年募集说明书</span></div><div class="ln"><span>✓ 盈利能力　✓ 偿债能力　<span class="dim">+ 信用评级</span></span></div><div class="ln"><span class="dim">最多用 270 万 token</span><span class="btn pri">开始查 6 项</span></div></div></template></doc-mock></div>
+      <div data-state="researching"><doc-mock frame="none" w="400"><template><div class="ui"><div class="ln"><span>盈利能力 <span class="dim">6 条证据</span></span><span class="ok">已查完</span></div><div class="ln"><span>偿债能力 <span class="dim">正在读第 147 页</span></span><span class="run">查找中</span></div><div class="ln"><span>对外担保 <span class="dim">搜索“担保余额”</span></span><span class="run">查找中</span></div></div></template></doc-mock></div>
+      <div data-state="writing"><doc-mock frame="none" w="400"><template><div class="ui"><div class="pad"><b>二、偿债能力</b><br>2025 年 6 月末，合并口径资产负债率为 32.72% <span class="c">4</span>，<span class="dim">正在写…</span></div></div></template></doc-mock></div>
+      <div data-state="reviewing"><doc-mock frame="none" w="400"><template><div class="ui"><div class="ln"><span>审核 <span class="dim">31 / 46 句</span></span><span class="run">审核模型</span></div><div class="ln"><span class="bad">打回 1 句</span><span class="dim">把母公司数字写成了合并</span></div></div></template></doc-mock></div>
+      <div data-state="done"><doc-mock frame="none" w="400"><template><div class="ui"><div class="ln"><span class="ok">初稿已完成</span><span class="btn">查看初稿</span></div><div class="ln"><span>46 句，1 句待人工确认</span><span class="dim">查看</span></div></div></template></doc-mock></div>
+      <div data-state="cancelled"><doc-mock frame="none" w="400"><template><div class="ui"><div class="ln"><span class="dim">已取消。已查到的证据保留。</span></div></div></template></doc-mock></div>
+    </doc-machine>
+    <doc-note tone="info"><strong>总时限</strong> 普通问答仍是 20 分钟，深度调研改为 40 分钟（lease.py:65）。等用户确认的时间不计入。</doc-note>
+    <doc-claim at="web/app/src/components/Sources.tsx:399">
+      <p><b>Sources.tsx:399</b> · 在右栏标题下面加 Research</p>
+      <doc-code file="web/app/src/components/Sources.tsx" diff lang="tsx" start="399" caption="查资料时只有白框显示动画，写初稿和审核时只有灰框显示动画。证据卡片从白框下沿开始排。">
+<script type="text/plain">
+           {/* 放在轨道外面：轨道里的卡片绝对定位、从顶部排起，放在里面会和“其他文档”叠在一起 */}
++          {research && <Research {...research} onConfirm={confirmChecklist} />}
+           {citations.length === 0 && !waiting && (
+             <p className="sources-empty">{live ? '模型引用原文后，来源会出现在这里。' : '这次执行没有引用原文。'}</p>
+           )}
+</script>
+        <doc-pin line="400" title="每一项可以展开">展开后用现有的 ToolItem 显示这一项的步骤。窄屏时右栏排在正文下面，白框改放到过程框上面。</doc-pin>
+      </doc-code>
+    </doc-claim>
+  </doc-claim>
+
+  <doc-claim>
+    <p>子 Agent 只交证据，不写结论。</p>
+    <doc-schema id="evidence" lang="py" title="src/margin/research/evidence.py · 草稿" caption="C3 照常搜索和引用原文，不改它的输出格式。DeepSeek 再把引用和读过的原文整理成这个结构。">
+<script type="text/plain">
+class Evidence(BaseModel):          # 原文里直接写着的事实
+    source_step: int                # 来自第几步。文档、段落、页码、原文由程序从那一步取
+    subject: str                    # 主体：鼎捷数智
+    metric: str                     # 指标：资产负债率
+    value: str                      # 原文写法：32.72%
+    unit: str | None                # 单位：万元
+    period: str                     # 期间：2025-06-30，或 2025 年 1–6 月
+    basis: Literal["合并", "母公司", "未写明"]   # 口径
+    row_label: str | None           # 表格里这一行的名字，程序核对数字在不在这一行
+    column_label: str | None        # 表格里这一列的标题
+
+class Derived(BaseModel):           # 算出来的事实：高 1.38 个百分点
+    expression: str                 # E1 - E2，由程序计算
+    inputs: list[int]
+
+class ItemResult(BaseModel):
+    evidence: list[Evidence]
+    derived: list[Derived]
+    missing: list[str]              # 还缺哪几个指标，补查一次
+</script>
+    </doc-schema>
+    <doc-claim>
+      <p>已测：限定文档后，C3 交出 34 个事实里的 32 个。</p>
+      <doc-mock frame="none" w="600" caption="2 份募集说明书，每份 6 项，共 34 个要找的事实。“交出引用”指事实出现在通过核对的引文里。"><template>
+<div class="ui"><table>
+<tr><th>问法</th><th class="n">读到的事实</th><th class="n">交出引用的事实</th><th class="n">引用齐全的项</th><th class="n">查错公司的项</th></tr>
+<tr><td>只写公司名，全库搜索</td><td class="n">24 / 34</td><td class="n">22 / 34</td><td class="n">8 / 12</td><td class="n bad">3 / 12</td></tr>
+<tr><td>另外要求“引用每一个数字”</td><td class="n">30 / 34</td><td class="n">30 / 34</td><td class="n">10 / 12</td><td class="n bad">2 / 12</td></tr>
+<tr style="background:#e2edeb"><td>只能搜这一份文档</td><td class="n">34 / 34</td><td class="n">32 / 34</td><td class="n">11 / 12</td><td class="n ok">0 / 12</td></tr>
+<tr><td>搜全部文档，交卷前由程序提醒（跑 2 次）</td><td class="n">67 / 68</td><td class="n">67 / 68</td><td class="n">23 / 24</td><td class="n ok">0 / 24</td></tr>
+</table></div></template></doc-mock>
+    </doc-claim>
+  </doc-claim>
+
+  <doc-claim>
+    <p>一份初稿一个总预算，所有子 Agent 共用。</p>
+    <doc-mock frame="none" w="600" caption="查得快的项用得少，剩下的留给难查的项。一个子 Agent 最多 30 轮，不会用掉全部。"><template>
+<div class="ui"><table>
+<tr><th>用在哪里</th><th class="n">预算（token）</th><th>怎么定的</th></tr>
+<tr><td>查资料：每项 40 万，默认 6 项</td><td class="n">240 万</td><td>C3 答一道题平均用 25 万，中位数 15 万</td></tr>
+<tr><td>整理证据、写初稿、改句子、审核</td><td class="n">30 万</td><td>先留出来，查资料不能动用</td></tr>
+<tr style="background:#f7f8f6"><td><b>一份初稿合计</b></td><td class="n"><b>270 万</b></td><td>用户增删一项，总数加减 40 万</td></tr>
+<tr><td class="dim">折成钱</td><td class="n dim">约 ¥0.5</td><td class="dim">按官方 DeepSeek 上次实际花费折算。子 Agent 用 C3 时，查资料的部分不花钱</td></tr>
+</table></div></template></doc-mock>
+    <doc-note tone="info"><strong>用完时</strong> 停止查资料，用已有证据写初稿，并写明哪几项没查完。</doc-note>
+    <doc-note tone="info"><strong>每日额度</strong> 每人每天 1,000 万 token，普通问答和深度调研都算。用完后不能再提交，正在跑的题让它跑完。</doc-note>
+    <doc-claim>
+      <p><b>src/margin/budget.py</b> · 发请求前先按最多的扣，用完再退</p>
+      <doc-code title="src/margin/budget.py · 草稿" lang="sql" caption="例：输入约 15,400，最多输出 5,000，先扣 20,400。实际用了 15,523，退回 4,877。">
+<script type="text/plain">
+BEGIN;
+UPDATE attempts SET search_tokens_left = search_tokens_left - 20400
+WHERE id = 7 AND lease_epoch = 2 AND status = 'running'
+  AND search_tokens_left >= 20400;      -- 没改到任何行：额度不够，或任务已归别人，不发请求
+INSERT INTO llm_calls (..., status, reserved_tokens) VALUES (..., 'reserved', 20400);
+COMMIT;
+-- 发请求。拿到结果后，再用一个事务记下实际用量、退回差额
+</script>
+        <doc-pin line="2" title="一条语句做三件事">检查归属、看够不够、扣掉。3 个子 Agent 同时扣，也不会扣成负数。</doc-pin>
+        <doc-pin line="5" title="余额和账本在同一个事务">一起成功，或一起失败。请求发出后崩溃，按预扣的数算。</doc-pin>
+      </doc-code>
+      <doc-note tone="info"><strong>不用 Redis 存余额</strong> 每次调用本来就要写数据库。实测同一行每秒能改约 370 次，这里每秒只要约 8 次。</doc-note>
+    </doc-claim>
+  </doc-claim>
+
+  <doc-claim>
+    <p>用 10 个任务确认能正常运行，花费不超过 ¥3。</p>
+    <doc-mock frame="none" w="600" caption="先跑 2 个，报告实际花费后再跑其余 8 个。10 个任务只能说明能不能正常运行，不能用来写“提升百分之几”。"><template>
+<div class="ui"><table>
+<tr><th>检查什么</th><th>做法</th><th class="n">达标线</th></tr>
+<tr><td>正常跑完</td><td>10 份募集说明书各写 1 份，中途不报错</td><td class="n">10 / 10</td></tr>
+<tr><td>引用可用</td><td>每个编号都能打开 PDF 原页</td><td class="n">全部</td></tr>
+<tr><td>数字正确</td><td>每份人工看 8 个数字，共 80 个</td><td class="n">≥ 72 个</td></tr>
+<tr><td>和普通问答比</td><td>同样 10 个问题再问一次</td><td class="n">比找到的指标数、token、用时</td></tr>
+</table></div></template></doc-mock>
+  </doc-claim>
+</doc-claim>
+
+<!-- ═════ 3 · 断点 ═════ -->
+<doc-claim>
+  <p><b>第 2 阶段</b> · 任务中断后，从断掉的那一步接着跑。</p>
+  <doc-mock frame="none" w="440"><template>
+<div class="ui">
+  <div class="ln"><span>第 6 步 · 搜索“资产负债率”</span><span class="ok">完成</span></div>
+  <div class="ln"><span>第 7 步 · 读第 147 页</span><span class="ok">完成</span></div>
+  <div class="ln" data-ref="sw" style="background:#f7f8f6"><span class="dim">Worker 退出，另一个 Worker 接手</span><span class="dim">19:42</span></div>
+  <div class="ln"><span>第 8 步 · 引用原文</span><span class="run">重新执行</span></div>
+</div></template>
+    <doc-pin ref="sw" anchor="tr" title="前 7 步不重做">现在也有这个能力，这次改用 LangGraph 实现。</doc-pin>
+  </doc-mock>
+
+  <doc-claim>
+    <p>LangGraph 替换手写循环和手写断点。</p>
+    <doc-calls title="Worker 执行一个任务" caption="普通问答和深度调研是两张图，共用同一组工具。">
+<script type="text/plain">
+~ execute(attempt_id)                              @ src/margin/worker.py:358
+-   run_episode(task, llm, registry)               @ src/margin/harness/loop.py:143
++   **build_graph**(kind).invoke(input, config)    @ src/margin/graph/build.py:12
++     **call_model**(state)                        @ src/margin/graph/nodes.py:10
++       llm.complete(messages)                     @ src/margin/llm/client.py:1
++     **run_one_tool**(state)                      @ src/margin/graph/nodes.py:40   -- 每个工具存一次断点
++       registry.execute(name, raw_args)           @ src/margin/harness/tools/base.py:84
++       commit_step(engine, lease, step)           @ src/margin/lease.py:228
+    compose(llm, question, final, steps)           @ src/margin/compose.py:212
+</script>
+    </doc-calls>
+    <doc-claim at="src/margin/graph/build.py:12">
+      <p><b>graph/build.py:12</b> · build_graph()</p>
+      <doc-code title="src/margin/graph/build.py · 草稿" lang="py">
+<script type="text/plain">
+def run(kind, lease, question, pool):
+    saver = FencedSaver(pool, lease)         # 数据存在现有的 PostgreSQL
+    graph = GRAPHS[kind].compile(checkpointer=saver)
+    config = {"configurable": {"thread_id": str(lease.attempt_id)}, "max_concurrency": 3}
+    # 有断点就传 None，从断点往下跑；没有断点才传问题
+    first = None if saver.get_tuple(config) else {"question": question}
+    return graph.invoke(first, config, durability="sync")
+</script>
+        <doc-pin line="7" title="sync：断点存好才做下一步">默认值不等断点存好。这时崩溃，恢复后会重新调用模型。</doc-pin>
+      </doc-code>
+    </doc-claim>
+    <doc-claim at="src/margin/graph/saver.py:10">
+      <p><b>graph/saver.py:10</b> · FencedSaver：已经失去任务的 Worker 不能存断点</p>
+      <doc-code title="src/margin/graph/saver.py · 草稿" lang="py" caption="实测：旧 Worker 卡住，新 Worker 跑到第 6 步，旧 Worker 再醒来。不加检查时，断点退回第 3 步；加了以后，旧 Worker 报错退出。">
+<script type="text/plain">
+class FencedSaver(PostgresSaver):
+    @contextmanager
+    def _guard(self):                        # put 和 put_writes 都先经过这里
+        with self.conn.connection() as conn, conn.transaction():
+            row = conn.execute(
+                "SELECT 1 FROM public.attempts WHERE id = %s AND lease_epoch = %s "
+                "AND status = 'running' FOR SHARE", (self.attempt_id, self.epoch)).fetchone()
+            if row is None:
+                raise LeaseLost
+            yield PostgresSaver(conn)        # 检查和写断点在同一个事务里
+</script>
+        <doc-pin line="6" title="lease_epoch：第几次领取">每次领取加 1。旧 Worker 拿着旧编号，查不到这一行。</doc-pin>
+      </doc-code>
+    </doc-claim>
+  </doc-claim>
+
+  <doc-claim>
+    <p>每一步先写步骤表，再存断点。重做时覆盖同一行。</p>
+    <doc-code title="src/margin/lease.py · 草稿" lang="py" caption="两次写入之间崩溃时，这一步会重做，步骤号不变，所以证据也不会重复。内容没变，就不重复发进度。">
+<script type="text/plain">
+step_no = state["step_no"] + 1               # 步骤号来自断点，重做时算出同一个号。item_no 是第几项
+with Session(engine) as session, session.begin():
+    _fence(session, lease, last_step=step_no) # 任务已经归别人时，这里报错并停止
+    session.execute(
+        insert(StepRow).values(attempt_id=lease.attempt_id, item_no=item_no, step_no=step_no, **row)
+        .on_conflict_do_update(index_elements=["attempt_id", "item_no", "step_no"], set_=row)
+    )
+return {"step_no": step_no, **update}        # 节点返回后，LangGraph 存断点
+</script>
+      <doc-pin line="3" title="保留现在的归属检查">见 lease.py:200 的 _fence()。</doc-pin>
+    </doc-code>
+  </doc-claim>
+
+  <doc-claim>
+    <p>模型一次调用多个工具时，任务继续跑。</p>
+    <doc-code file="src/margin/harness/loop.py" diff lang="py" start="250" caption="DeepSeek 上次跑 80 题，这条规则让 69 题提前停止。换成 LangGraph 之后再改，在旧循环上改一遍会白做。">
+<script type="text/plain">
+-        if len(calls) > 1:
++        if len(calls) > 1 and not parallel_tools:   # 子 Agent 仍然一次一个
+             trace.violation = "multiple_tool_calls"
+             break
+         tool_choice = "auto"
+ 
+         # ---- 执行工具 ----
+-        call = calls[0]
++        for call in calls:                          # 按顺序逐个执行，结果一起交回模型
+</script>
+      <doc-pin line="250" title="按角色配置">普通问答用 DeepSeek 时可以一次多个。子 Agent 一次一个，临时换成 DeepSeek 也不变。</doc-pin>
+    </doc-code>
+    <doc-note tone="info"><strong>测试</strong> 重放录好的 DeepSeek 回复，不再付费调用。</doc-note>
+  </doc-claim>
+
+  <doc-claim>
+    <p>只有一个 PostgreSQL。断点表和业务表在同一个库里。</p>
+    <doc-flow caption="绿色是新增部分。上一版把断点表单独画成一个框，容易看成两个数据库，已经改掉。">
+<script type="text/plain">
+web = 浏览器 / React
+api = API / FastAPI
+pg  = PostgreSQL / 业务表、断点表 [db]
+mq  = RabbitMQ
+wk  = Worker / Celery
+rd  = Redis
++ lg = LangGraph / 在 Worker 里 [green]
+| web | api | pg |
+| rd  | wk  | mq |
+| .   | lg  | .  |
+web -> api : 提交
+api -> pg : 先存任务
+pg -> mq : 再入队
+mq -> wk : 领取
+wk -> lg : 执行
+lg -> pg : 步骤、断点
+lg -> rd : 实时进度
+rd -> web : SSE
+</script>
+    </doc-flow>
+    <doc-note tone="info"><strong>断点表</strong> LangGraph 自带 4 张表，部署时建在同一个库的 langgraph 区，不和业务表混在一起。任务结束后删掉它的断点，所以平时几乎是空的。</doc-note>
+  </doc-claim>
+
+  <doc-claim>
+    <p>换成 LangGraph 前后，发给模型的内容必须一样。测试费 ¥0。</p>
+    <doc-mock frame="none" w="480"><template>
+<div class="ui"><table>
+<tr><th>测试</th><th>做法</th><th class="n">达标线</th></tr>
+<tr><td>重放对比</td><td>20 道录好的题，新旧两版各跑一遍</td><td class="n">每轮输入逐字相同</td></tr>
+<tr><td>关掉 Worker</td><td>在任意一步中途结束进程</td><td class="n">不重复调用模型</td></tr>
+<tr><td>旧 Worker 醒来</td><td>卡住，等别人接手后再继续</td><td class="n">步骤和断点都不变</td></tr>
+<tr><td>预算</td><td>3 个线程同时扣，中途结束进程</td><td class="n">余额不为负，账对得上</td></tr>
+<tr><td>一个子 Agent 崩溃</td><td>3 个里让 1 个报错</td><td class="n">只重跑这 1 个</td></tr>
+<tr><td>确认前换机器</td><td>等确认时重启全部 Worker</td><td class="n">确认后正常继续</td></tr>
+</table></div></template></doc-mock>
+  </doc-claim>
+</doc-claim>
+
+<!-- ═════ 多轮 ═════ -->
+<doc-claim>
+  <p><b>第 2 阶段</b> · 用户可以接着上一个回答追问。</p>
+  <doc-mock frame="none" w="460" caption="标题只在第一轮生成，追问沿用它。左栏一个对话显示一行。"><template>
+<div class="ui"><div class="hd">鼎捷数智 · 资产负债率 <small>2 轮</small></div>
+  <div class="ln"><b>鼎捷数智的资产负债率是多少？</b></div>
+  <div class="pad">2025 年 6 月末，合并口径资产负债率为 32.72% <span class="c">1</span>。</div>
+  <div class="ln" style="border-top:1px solid #eff1ee" data-ref="q2"><b>那母公司口径呢？</b></div>
+  <div class="pad">母公司口径为 28.28% <span class="c">2</span>。</div>
+</div></template>
+    <doc-pin ref="q2" anchor="tr" title="不用重复公司和日期">DeepSeek 能看到前面的整个上下文。</doc-pin>
+  </doc-mock>
+  <doc-claim>
+    <p>追问带上前面的整个上下文，包括审核意见。</p>
+    <doc-code title="发给 DeepSeek 的内容" lang="text" caption="不改写问题，也不多调用一次模型。子 Agent 自己的搜索过程不带，主模型本来就没看过。">
+<script type="text/plain">
+系统提示词（不变）
+用户：做一份鼎捷数智的深度调研
+      清单、证据表、初稿、审核模型 的审核意见、处理结果、最终稿
+用户：资产负债率那句为什么改了？
+</script>
+      <doc-pin line="3" title="从哪来">任务跑完时存进 attempts.context，和最终结果一起写。</doc-pin>
+    </doc-code>
+    <doc-note tone="info"><strong>长度</strong> DeepSeek 跑完的 237 次里，结束时中位数 1.8 万 token，95% 在 4.7 万以内。超过 20 万时，先去掉最早几轮的搜索结果。</doc-note>
+  </doc-claim>
+  <doc-claim>
+    <p>一个对话从头到尾用同一个模型，一轮接一轮。</p>
+    <doc-mock frame="none" w="560"><template>
+<div class="ui"><table>
+<tr><th>情况</th><th>处理</th></tr>
+<tr><td>上一轮还没结束就追问</td><td>不能提交</td></tr>
+<tr><td>两个标签页同时追问</td><td>只有一个成功</td></tr>
+<tr><td>重新生成</td><td>只能重新生成最后一轮</td></tr>
+<tr><td>失败后自动重试</td><td>不换模型</td></tr>
+</table></div></template></doc-mock>
+  </doc-claim>
+</doc-claim>
+
+<!-- ═════ 4 · 审核 ═════ -->
+<doc-claim>
+  <p><b>第 3 阶段</b> · 审核模型 逐句审核初稿，有问题就打回。</p>
+  <doc-mock frame="none" w="460"><template>
+<div class="ui"><div class="hd">二、偿债能力 <small>审核意见 2 条</small></div>
+  <div class="pad">2025 年 6 月末，合并口径资产负债率为 32.72% <span class="c">4</span>。<div class="dim" data-ref="fix">已改 1 次：原来写成母公司口径的 28.28%</div></div>
+  <div class="pad" style="border-top:1px solid #eff1ee">对外担保余额：<span class="warn" data-ref="hum">待人工确认</span><div class="dim">第 88 页和第 203 页的数字不同，两处都已列出。</div></div>
+</div></template>
+    <doc-pin ref="fix" anchor="tr" title="改过什么都能查到"></doc-pin>
+    <doc-pin ref="hum" anchor="tr" title="只在三种情况下出现">见 4.2。页码为示意。</doc-pin>
+  </doc-mock>
+
+  <doc-claim>
+    <p>写完初稿自动送审，DeepSeek 不用决定。</p>
+    <doc-mock frame="none" w="620"><template>
+<div class="ui"><table>
+<tr><th>模型</th><th>告诉它什么</th><th>原因</th></tr>
+<tr><td>DeepSeek 写初稿时</td><td>只写清要求：每个数字都要有引用</td><td class="dim">具体要求比“有人会检查”有用</td></tr>
+<tr><td>DeepSeek 收到意见时</td><td>意见可能有错，可以用证据反驳</td><td class="dim">避免全部照改，把对的改错</td></tr>
+<tr><td>审核模型</td><td>只给初稿和证据，不给思考过程</td><td class="dim">避免跟着 DeepSeek 的思路走</td></tr>
+</table></div></template></doc-mock>
+  </doc-claim>
+
+  <doc-claim>
+    <p>打回的句子由 DeepSeek 处理，最多两轮。</p>
+    <doc-machine name="sent" caption="一句话从写好到定稿。句子、引用或证据有变化，就要复审。">
+<script type="text/plain">
+machine sent initial draft
+state draft       # 等待 审核模型 审核。
+state rejected    # 审核模型 写明哪里错、依据哪段原文。
+state fixed       # DeepSeek 改写、派子 Agent 再查，或拿证据反驳。
+state passed final   # 保留这句。
+state removed final  # 找不到依据，删掉这句。
+state human final    # 标“待人工确认”，并列出原文。
+
+| draft  | rejected | removed |
+| passed | fixed    | human   |
+
+draft    -ok->      passed   : 通过
+draft    -bad->     rejected : 有问题
+rejected -work->    fixed    : 处理
+fixed    -ok->      passed   : 通过
+fixed    -bad->     rejected : 第 2 轮
+rejected -nobasis-> removed  : 没依据
+fixed    -split->   human    : 仍有分歧
+</script>
+    </doc-machine>
+  </doc-claim>
+
+  <doc-claim>
+    <p>“待人工确认”只用于三种情况。</p>
+    <doc-code title="src/margin/research/review.py · 草稿" lang="py">
+<script type="text/plain">
+class NeedsHuman(StrEnum):
+    CONFLICT = "同一主体、指标、期间、口径，原文有两个不同的数"
+    UNREADABLE = "关键数字在扫描页上，看不清"
+    DISAGREE = "两轮以后，两个模型对同一段原文的结论仍然相反"
+
+# 没有查到：写“所选文件中未找到”，不标记
+# 没有依据：删掉这句，不标记
+</script>
+    </doc-code>
+  </doc-claim>
+
+  <doc-claim>
+    <p>程序先核对数字和编号，再交给 审核模型。</p>
+    <doc-calls title="审核一份初稿" caption="现在的核对函数把全部引文放在一起查，编号引错也能通过。深度调研改成每句只查自己的引用。">
+<script type="text/plain">
++ **review**(draft, evidence)                      @ src/margin/research/review.py:30
++   **check_sentence**(sentence, evidence)         @ src/margin/research/review.py:45   -- 程序核对数字、正负号、单位
++   **judge**(sentence, evidence)                  @ src/margin/research/review.py:60   -- 审核模型，逐句核对，再看有没有漏掉重要内容
++   **send_back**(comments)                        @ src/margin/research/review.py:95   -- 交回 DeepSeek
+</script>
+    </doc-calls>
+  </doc-claim>
+
+  <doc-claim>
+    <p>用 20 句话测审核，花费不超过 ¥1.5。</p>
+    <doc-mock frame="none" w="600" caption="直接用第 2 阶段已经写好的 10 份初稿，不重新查资料。"><template>
+<div class="ui"><table>
+<tr><th>检查什么</th><th>做法</th><th class="n">达标线</th></tr>
+<tr><td>抓错</td><td>故意改错 10 句：指标、期间、口径、主体</td><td class="n">≥ 9 句</td></tr>
+<tr><td>误报</td><td>10 句正确的话</td><td class="n">≤ 1 句</td></tr>
+<tr><td>“待人工确认”</td><td>10 份初稿里逐条看是不是真有必要</td><td class="n">每份 ≤ 2 处</td></tr>
+<tr><td>正常跑完</td><td>打回、改写、复审走完两轮</td><td class="n">10 / 10</td></tr>
+</table></div></template></doc-mock>
+  </doc-claim>
+</doc-claim>
+
+<!-- ═════ 5 · 上传 ═════ -->
+<doc-claim>
+  <p><b>第 4 阶段</b> · 用户可以上传自己的 PDF。</p>
+  <doc-mock frame="none" w="440"><template>
+<div class="ui"><div class="hd">我的资料 <small>只有自己能看到</small></div>
+  <div class="ln"><span>XX 公司募集说明书.pdf <span class="dim">312 页</span><div class="bar"><i style="width:64%"></i></div></span><span class="run">解析 200 / 312</span></div>
+  <div class="ln"><span>2025 年年度报告.pdf <span class="dim">268 页</span></span><span class="ok">可以提问</span></div>
+  <div class="ln" data-ref="tmp"><span>补充说明.pdf <span class="dim">12 页 · 临时</span></span><span class="dim">3 天后删除</span></div>
+  <div class="ln"><span class="btn">上传 PDF</span><span class="dim">只支持 PDF，不支持整份扫描件</span></div>
+</div></template>
+    <doc-pin ref="tmp" anchor="tr" title="临时文件到期自动删除">也可以改存到“我的资料”。</doc-pin>
+  </doc-mock>
+
+  <doc-claim>
+    <p>上传后由单独的解析进程处理，先能用关键词搜索。</p>
+    <doc-calls title="上传一份 PDF" caption="documents 表自己就是任务表：status 是进度。现在的队列围绕提问设计，不适合放解析任务。">
+<script type="text/plain">
++ POST /documents                                  @ src/margin/api.py:400
++   **create_document**(file, owner)               @ src/margin/documents.py:20
++     insert Document(status="pending") + NOTIFY   @ src/margin/models.py:218
++ **claim_document**()                             @ src/margin/ingest/worker.py:15   -- 解析进程领取
++   **parse_pages**(pdf)                           @ src/margin/ingest/parse.py:20   -- 每 10 页存一次，存之前检查归属
++   **fill_cell**(box, model_text, words)          @ src/margin/ingest/cells.py:8
++   status = "embedding"                           @ src/margin/ingest/worker.py:60   -- 可以用关键词搜索
++   **embed_blocks**(document_id)                  @ src/margin/ingest/worker.py:80   -- 补完向量，改成 ready
+</script>
+    </doc-calls>
+    <doc-note tone="info"><strong>用时</strong> 300 页的文件，解析：GPU 约 4 分钟，8 核 CPU 约 18 分钟。补向量：CPU 约 14 分钟，这期间已经可以提问。</doc-note>
+  </doc-claim>
+
+  <doc-claim>
+    <p>每次搜索只查公共文档和本人的文档。</p>
+    <doc-code file="src/margin/retrieval/dense.py" diff lang="py" start="95" caption="scope_ids 是这道题能看的文档编号，任务开始时算好：公共文档，加上本人的文档。">
+<script type="text/plain">
+             stmt = (
+                 select(BlockVector.doc_id, BlockVector.block_id, 1 - distance)
++                .where(Block.document_id.in_(scope_ids), Block.embedding.is_not(None))
+                 .order_by(distance)
+                 .limit(limit)
+             )
+</script>
+      <doc-pin line="97" tone="risk" title="三路检索都要先过滤，再取前几名">只过滤最终结果，别人的段落仍会进入“可以阅读”的集合。</doc-pin>
+    </doc-code>
+  </doc-claim>
+
+  <doc-claim>
+    <p>临时文件 7 天后自动删除，段落和向量一起删。</p>
+    <doc-code title="src/margin/documents.py · 草稿" lang="sql" caption="已经生成的回答和引用的短摘录会保留。上传页面写明这一点。">
+<script type="text/plain">
+-- 到期就删，不等任务。正在跑的任务用已读进内存的内容跑完
+UPDATE documents SET status = 'deleting', lease_epoch = lease_epoch + 1   -- 从这时起搜不到
+WHERE scope = 'temp' AND expires_at < now();
+-- 清掉步骤表、事件表和 context 里读过的整段原文，再删磁盘上的 PDF
+DELETE FROM documents WHERE id = :id;                                     -- 段落和向量一起删除
+</script>
+    </doc-code>
+  </doc-claim>
+
+  <doc-claim>
+    <p>上传 3 份没见过的募集说明书，花费不超过 ¥1。</p>
+    <doc-mock frame="none" w="480"><template>
+<div class="ui"><table>
+<tr><th>测试</th><th class="n">达标线</th></tr>
+<tr><td>3 份都解析，其中 2 份写初稿</td><td class="n">都完成，记录解析时间</td></tr>
+<tr><td>换一个账号搜索同样内容</td><td class="n">0 条结果</td></tr>
+<tr><td>删除后检查段落、向量、原文件、步骤里的原文</td><td class="n">全部清除</td></tr>
+<tr><td>打开删除之前生成的报告</td><td class="n">内容和摘录不变</td></tr>
+</table></div></template></doc-mock>
+  </doc-claim>
+</doc-claim>
+
+<!-- ═════ 共用 ═════ -->
+<doc-claim aux="shared">
+  <p>共用：业务表最后只多 1 张，3 个可以配置的模型。</p>
+  <doc-schema id="tables" lang="sql" title="migrations/ · 草稿" caption="只列主要的列。完整字段、索引和回退方法在 deep_research_plan.md 第 3 节。">
+<script type="text/plain">
+-- 唯一多出来的表：文档。记归属、版本、解析进度和到期时间
+CREATE TABLE documents (
+  id bigint PRIMARY KEY, owner_id int, doc_key text, version int, is_active boolean,
+  scope text, status text, pages int, parsed_pages int, expires_at timestamptz,
+  lease_owner text, lease_epoch int, lease_until timestamptz);
+
+-- 代替 block_vectors。旧表留到新版稳定后再删，出问题可以退回
+CREATE TABLE blocks (
+  document_id bigint, block_id text, ordinal int, text text, section_path jsonb,
+  regions jsonb, embedding vector(1024),           -- regions：在哪几页、什么位置
+  PRIMARY KEY (document_id, block_id));
+
+ALTER TABLE runs     ADD COLUMN kind text, ADD COLUMN document_ids bigint[], ADD COLUMN checklist jsonb,
+                     ADD COLUMN conversation_id int, ADD COLUMN turn_no int;   -- 哪个对话、第几轮
+ALTER TABLE attempts ADD COLUMN deadline_at timestamptz,   -- 截止时间：等确认 24 小时，执行 40 分钟
+                     ADD COLUMN takeovers int,             -- 接管过几次。用户确认后重新领取，不算接管
+                     ADD COLUMN search_tokens_left int, ADD COLUMN write_tokens_left int,   -- 预算余额
+                     ADD COLUMN context jsonb;             -- 跑完时的上下文，追问接着用
+ALTER TABLE steps     ADD COLUMN item_no int, ADD COLUMN turn int;            -- 第几项、第几轮
+ALTER TABLE llm_calls ADD COLUMN item_no int, ADD COLUMN reserved_tokens int; -- 发请求前预扣了多少
+-- 证据、审核意见都是某一步的结果，存进 steps.result，不另建表
+</script>
+  </doc-schema>
+
+  <doc-claim>
+    <p>主模型、辅助模型、审核模型分别配置。</p>
+    <doc-code title="src/margin/settings.py · 草稿" lang="py" caption="辅助模型没有配置或连不上时，改用主模型。">
+<script type="text/plain">
+main_model: str = "DeepSeek"      # 列清单、写初稿、处理审核意见
+assistant_model: str = "C3"       # 子 Agent 查资料；空 = 用主模型
+review_model: str = "deepseek-flash"         # 逐句审核
+</script>
+    </doc-code>
+  </doc-claim>
+</doc-claim>
+
+<doc-claim aux="scope">
+  <p>不改动：登录、任务队列、4B 的提示词和工具格式。</p>
+  <ul>
+    <li>新代码放在单独的分支和目录，不碰仓库里未提交的改动。</li>
+    <li>原始 PDF 和现有 Markdown 只读。</li>
+    <li>不做图文向量、图表识别、整份扫描件和 MCP。</li>
+    <li>不装 WeVisDoc、Unlimited OCR 2 和 MinerU Standard。它们在样本上没有带来提升。</li>
+    <li>完整计划、提交顺序和评审记录在同目录的 deep_research_plan.md。</li>
+    <li>跨对话的长期记忆、子 Agent 共享黑板放在第 4 阶段之后。Word 文件也放在之后。</li>
+    <li>不使用收费的 LangGraph Agent Server。它会替换现在的队列和任务管理。</li>
+    <li>DeepSeek 不再重跑 80 题。四个阶段的测试费控制在 ¥10 左右，可以少量超出。</li>
+  </ul>
+</doc-claim>
+
+</doc-plan>
+</main>
+</body>
+</html>

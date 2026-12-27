@@ -7,7 +7,8 @@
       │         └──< events
       ├──< sessions（登录状态，M3a）
       └─── user_dispatch（最近一次派单时间，M3b）
-    block_vectors（向量检索用，和业务表无关）
+    documents ─< blocks（文档和它的段落，检索用，迁移 0013）
+    block_vectors（旧的向量表，内容已搬进 blocks，新版稳定后删除）
 
     run      = 用户提交的一道题
     attempt  = 这道题的一次执行；用户点“重新生成”就新建一条，旧的保留
@@ -29,7 +30,20 @@ from datetime import datetime
 from typing import Any
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import DateTime, ForeignKey, Index, Text, UniqueConstraint, func, text, true
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Identity,
+    Index,
+    Text,
+    UniqueConstraint,
+    false,
+    func,
+    text,
+    true,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -254,8 +268,81 @@ class UserDispatch(Base):
     last_sent_at: Mapped[datetime]
 
 
+class Document(Base):
+    """一份文档的一个版本一行（迁移 0013）。公共语料由 scripts/import_corpus.py 导入。
+
+    公共文档重新解析后会有新旧两版，doc_key 相同、version 不同，is_active 标出搜索用哪一版。
+    """
+
+    __tablename__ = "documents"
+    __table_args__ = (
+        CheckConstraint("scope IN ('public', 'library', 'temp')", name="ck_documents_scope"),
+        CheckConstraint(
+            "status IN ('pending', 'parsing', 'embedding', 'ready', 'failed', 'deleting')",
+            name="ck_documents_status"),
+        CheckConstraint("(scope = 'public') = (owner_id IS NULL)", name="ck_documents_owner"),
+        CheckConstraint("(scope = 'temp') = (expires_at IS NOT NULL)",
+                        name="ck_documents_expires"),
+        # 同一份公共文档：版本号不重复，同时只有一版在用
+        Index("ux_documents_public_version", "doc_key", "version", unique=True,
+              postgresql_where=text("owner_id IS NULL")),
+        Index("ux_documents_public_active", "doc_key", unique=True,
+              postgresql_where=text("owner_id IS NULL AND is_active")),
+        Index("ix_documents_owner", "owner_id", postgresql_where=text("owner_id IS NOT NULL")),
+        # 解析程序找还没做完的文档
+        Index("ix_documents_todo", "id", postgresql_where=text(
+            "status IN ('pending', 'parsing', 'embedding', 'deleting')")),
+        Index("ix_documents_expires", "expires_at",
+              postgresql_where=text("expires_at IS NOT NULL")),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    owner_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    doc_key: Mapped[str] = mapped_column(Text)  # 模型看到的文档名，如 text06
+    version: Mapped[int] = mapped_column(server_default="1")
+    is_active: Mapped[bool] = mapped_column(server_default=false())
+    title: Mapped[str] = mapped_column(Text)  # 参与 BM25 打分，改了会影响搜索结果
+    scope: Mapped[str] = mapped_column(Text)  # public（公共）/ library（用户资料库）/ temp（临时）
+    # pending / parsing / embedding（能用关键词搜，正在补向量）/ ready / failed / deleting
+    status: Mapped[str] = mapped_column(Text)
+    file_path: Mapped[str | None] = mapped_column(Text)
+    pages: Mapped[int | None]
+    parsed_pages: Mapped[int] = mapped_column(server_default="0")
+    error: Mapped[str | None] = mapped_column(Text)
+    # 解析任务的租约，和 attempts 是同一套办法（上传阶段才用到）
+    lease_owner: Mapped[str | None] = mapped_column(Text)
+    lease_epoch: Mapped[int] = mapped_column(server_default="0")
+    lease_until: Mapped[datetime | None]
+    expires_at: Mapped[datetime | None]  # 只有临时文件有
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class Block(Base):
+    """文档里的一段原文（一个小节或一张表），检索、阅读、引用都以它为单位。
+
+    主键是（文档，段落编号）：新旧两版文档的段落编号都叫 text06_b0012，只用段落编号会冲突。
+    段落编号的格式不能改，自训模型是按这个格式训练的。
+    """
+
+    __tablename__ = "blocks"
+
+    document_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("documents.id", ondelete="CASCADE"), primary_key=True)
+    block_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    ordinal: Mapped[int]  # 在文档里排第几，从 0 开始
+    text: Mapped[str] = mapped_column(Text)
+    section_id: Mapped[str | None] = mapped_column(Text)
+    section_path: Mapped[list[str] | None] = mapped_column(JSONB)
+    has_table: Mapped[bool] = mapped_column(server_default=false())
+    # 在 PDF 里的位置 [{"page": 147, "bbox": [x0, y0, x1, y1]}]，一段可以跨页；旧版语料没有
+    regions: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB)
+    from_scan: Mapped[bool] = mapped_column(server_default=false())  # 来自扫描页，数字没核对一致
+    # 可以为空：上传的文件先能用关键词搜，向量后补
+    embedding: Mapped[Any | None] = mapped_column(Vector(EMBEDDING_DIM))
+
+
 class BlockVector(Base):
-    """每个文档块的向量，从 RC6-C 的 v2 索引导入（scripts/import_vectors.py）。"""
+    """旧的向量表：检索已改读 blocks，这张表留到新版稳定后删除（迁移 0016）。"""
 
     __tablename__ = "block_vectors"
 

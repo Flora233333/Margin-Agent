@@ -20,8 +20,6 @@ x-app: &app
     MARGIN_REDIS_URL: redis://redis:6379/0
     MARGIN_BROKER_URL: amqp://margin:${MARGIN_MQ_PASSWORD:-margin_dev}@rabbitmq:5672//
     MARGIN_EMBEDDING_BASE_URL: http://embedding:8080/v1
-    MARGIN_BLOCKS_PATH: /data/blocks/blocks.jsonl
-    MARGIN_MANIFEST_PATH: /data/canonical/h1.1.0-rc/manifest.json
     MARGIN_ALIAS_PATH: /data/canonical/h1.1.0-rc/entity_alias_catalog.jsonl
     MARGIN_CACHE_DIR: /app/.cache
     # worker 的子进程数：worker 的 --concurrency 和 dispatcher 算空位用同一个值，要改只改 .env 这一处
@@ -170,7 +168,7 @@ services:
     # 子进程数和上面 x-app 里传给 dispatcher 的是同一个变量（compose 启动时从 .env 读，没有就是 4）
     command: celery -A margin.worker worker --concurrency ${MARGIN_WORKER_CONCURRENCY:-4} --loglevel INFO
     volumes:
-      # 语料只读挂载（不复制进镜像）；BM25 缓存和 Windows 上共用一份，不用在容器里重建
+      # 别名表只读挂载（段落原文在数据库里）；BM25 缓存和 Windows 上共用一份，不用在容器里重建
       - ../finetune/data:/data:ro
       - ./.cache/bm25:/app/.cache/bm25
     depends_on:

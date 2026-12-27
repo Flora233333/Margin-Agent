@@ -150,7 +150,7 @@ flowchart LR
 
 1. **环境变量**：复制 [.env.example](.env.example) 为 `.env`，填入上游 OpenAI 兼容模型地址 `MARGIN_LLM_BASE_URL` 与密钥 `MARGIN_LLM_API_KEY`（绝不入库）。
 2. **语料、向量持久化索引与 Embedding 模型**：
-   - `compose.yaml` 默认将宿主机相邻目录 `../finetune/data` 只读挂载到 `worker` 容器 `/data:ro`，并在 `worker` 容器环境变量中固定指向 `/data/blocks/blocks.jsonl` 与 `/data/canonical/h1.1.0-rc/{manifest.json,entity_alias_catalog.jsonl}`（宿主机直接跑脚本时则读取 `.env` 中的 `MARGIN_BLOCKS_PATH` 等本地路径）；
+   - 准备段落文件 `blocks.jsonl`、文档清单 `manifest.json` 和实体别名表 `entity_alias_catalog.jsonl`。前两个由下方脚本导入 PostgreSQL 一次；别名表仍是文件，`compose.yaml` 把相邻目录 `../finetune/data` 只读挂载到 `worker` 容器 `/data:ro`（宿主机直接跑脚本时读 `.env` 的 `MARGIN_ALIAS_PATH`）；
    - 将 `Qwen3-Embedding-0.6B-Q8_0.gguf` 放入 `models/` 目录（`compose.yaml` 只读挂载给 `embedding` 容器）；
    - 准备离线预计算的文档块向量 Chroma 持久化目录（集合 `afacpt_canonical_blocks_v1`，默认路径 `.cache/chroma/rc6-local-qwen3emb06b-q8_0-v2/chroma`），供下方脚本一次性导入 PostgreSQL `pgvector`。
 3. **本地 Python 环境**（含一次性向量导入可选组 `dense` 与开发测试组 `dev`）：
@@ -162,12 +162,14 @@ flowchart LR
 ### 2. 一键构建并启动全栈容器
 
 ```bash
-# 构建前后端镜像，自动跑完 Alembic 0001~0012 迁移（migrate 0 退出），并拉起 10 个常驻服务（其中配置健康探针的 9 个服务全部 healthy）
+# 构建前后端镜像，自动跑完 Alembic 0001~0013 迁移（migrate 0 退出），并拉起 10 个常驻服务（其中配置健康探针的 9 个服务全部 healthy）
 # （注：若在 Windows + WSL2 环境下开发，docker compose 在 WSL 内执行，下方 conda 脚本在安装了 margin 环境的终端执行）
 docker compose up -d --build --wait
 
-# 首次启动后导入一次文档块向量到 pgvector，并给预置账号 dev 设置登录密码（至少 8 位，终端不回显）
+# 首次启动后导入一次语料：先导入向量，再导入文档和段落（同时建好 BM25 索引缓存，约几分钟）
 conda run -n margin --no-capture-output python scripts/import_vectors.py .cache/chroma/rc6-local-qwen3emb06b-q8_0-v2/chroma
+conda run -n margin --no-capture-output python scripts/import_corpus.py <blocks.jsonl> <manifest.json>
+# 给预置账号 dev 设置登录密码（至少 8 位，终端不回显）
 conda run -n margin --no-capture-output python scripts/create_user.py dev
 ```
 

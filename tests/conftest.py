@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -81,7 +82,9 @@ def make_registry(corpus, retriever):
 
 # ---------------------------------------------------------------- 集成测试的数据库
 
-TEST_DB = "margin_test"
+# 想把集成测试分成几份同时跑时，给每一份不同的编号（以及不同的 MARGIN_REDIS_URL）。
+# 只能指定编号、不能指定库名：下面会先删库再建，写错名字就删掉了别的库
+TEST_DB = "margin_test" + os.environ.get("MARGIN_TEST_SHARD", "")
 
 
 @pytest.fixture(scope="session")
@@ -124,7 +127,7 @@ def db(engine):
     """每个测试开始前清空业务表（保留迁移预置的开发用户，并把它恢复成没有密码），测试之间互不影响。"""
     with engine.begin() as conn:
         conn.execute(text(
-            "TRUNCATE runs, attempts, steps, llm_calls, events, outbox, block_vectors, sessions"
+            "TRUNCATE runs, attempts, steps, llm_calls, events, outbox, documents, blocks, sessions"
             " RESTART IDENTITY"
         ))
         conn.execute(text("DELETE FROM users WHERE id <> 1"))

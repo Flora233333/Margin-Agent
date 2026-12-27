@@ -4,8 +4,8 @@ BM25 只认字面，"营收增长" 和 "营业收入同比增加" 字面重合�
 
 需要两样东西：
     1. embedding 服务：llama.cpp llama-server 的 /v1/embeddings（OpenAI 兼容），只给“查询”算向量
-    2. PG 里的 block_vectors 表：每个 block 一行向量，由 scripts/import_vectors.py 从
-       RC6-C 当前用的索引 rc6-local-qwen3emb06b-q8_0-v2 原样导入（文档向量不重新计算）
+    2. PG 里 blocks 表的 embedding 列：每个 block 一个向量，和 RC6-C 的索引
+       rc6-local-qwen3emb06b-q8_0-v2 是同一份（文档向量不重新计算）
 查询向量必须和建索引时同一套配置：同一个 Q8_0 GGUF、last-token 池化、L2 归一化，
 查询格式见 embed_query。
 没有配置时，HybridRetriever 会自动跳过这一路。
@@ -23,11 +23,11 @@ import time
 
 import httpx
 import psycopg
-from sqlalchemy import Engine, select, text
+from sqlalchemy import Engine, any_, select, text
 from sqlalchemy.exc import DBAPIError
 
 from ..llm.client import LLMTimeout, _install_deadline_backend, call_deadline
-from ..models import BlockVector
+from ..models import Block
 
 # 向量检索（算查询向量 + PG pgvector 精确扫描）共享同一个 30 秒端到端截止时间（PLAN §5.2，M4-3）
 RETRIEVAL_TIMEOUT_SECONDS = 30.0
@@ -73,11 +73,14 @@ class DenseSearcher:
         self,
         engine: Engine,
         embedder: EmbeddingClient,
+        document_ids: dict[str, int],
         *,
         timeout: float = RETRIEVAL_TIMEOUT_SECONDS,
     ) -> None:
         self.engine = engine  # 连接从 Engine 的连接池里借，用完归还
         self.embedder = embedder
+        # 只在内存语料加载的这些文档里找（见 Corpus.document_ids）；查到的编号换回文档名
+        self.doc_keys = {document_id: key for key, document_id in document_ids.items()}
         self.timeout = timeout
 
     def search(self, query: str, limit: int) -> list[tuple[str, str, float]]:
@@ -91,9 +94,12 @@ class DenseSearcher:
         try:
             with call_deadline(deadline, self.timeout):
                 vector = self.embedder.embed_query(query)
-            distance = BlockVector.embedding.cosine_distance(vector)
+            distance = Block.embedding.cosine_distance(vector)
             stmt = (
-                select(BlockVector.doc_id, BlockVector.block_id, 1 - distance)
+                select(Block.document_id, Block.block_id, 1 - distance)
+                # = ANY(数组) 只占一个参数；IN 会按文档数展开成几百个参数
+                .where(Block.document_id == any_(list(self.doc_keys)),
+                       Block.embedding.is_not(None))
                 .order_by(distance)
                 .limit(limit)
             )
@@ -124,4 +130,5 @@ class DenseSearcher:
             if isinstance(exc.orig, psycopg.errors.QueryCanceled):
                 raise RetrievalTimeout(f"vector search timed out after {self.timeout}s") from exc
             raise
-        return [(doc_id, block_id, float(similarity)) for doc_id, block_id, similarity in rows]
+        return [(self.doc_keys[document_id], block_id, float(similarity))
+                for document_id, block_id, similarity in rows]

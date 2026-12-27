@@ -30,10 +30,8 @@ jobs:
     env:
       MARGIN_DATABASE_URL: postgresql://margin:margin_dev@127.0.0.1:5432/margin
       MARGIN_REDIS_URL: redis://127.0.0.1:6379/0
-      # 下面几项是 Settings 的必填项（worker.py 导入时就会读配置），测试里用不到，填占位
+      # 下面两项是 Settings 的必填项（worker.py 导入时就会读配置），测试里用不到，填占位
       MARGIN_LLM_BASE_URL: http://llm.invalid/v1
-      MARGIN_BLOCKS_PATH: /nonexistent/blocks.jsonl
-      MARGIN_MANIFEST_PATH: /nonexistent/manifest.json
       MARGIN_ALIAS_PATH: /nonexistent/aliases.jsonl
     steps:
       - uses: actions/checkout@v5

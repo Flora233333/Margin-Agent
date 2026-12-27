@@ -105,8 +105,8 @@ def test_stream_that_runs_past_total_timeout_is_aborted():
 
 
 def two_replica_settings() -> Settings:
-    return Settings(_env_file=None, llm_base_url="http://gateway/v1", blocks_path="b",
-                    manifest_path="m", alias_path="a", database_url="postgresql://x",
+    return Settings(_env_file=None, llm_base_url="http://gateway/v1",
+                    alias_path="a", database_url="postgresql://x",
                     local_models={"C2": ["http://gpu0/v1", "http://gpu1/v1"]})
 
 

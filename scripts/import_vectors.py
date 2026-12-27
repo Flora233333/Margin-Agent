@@ -8,6 +8,7 @@
 原样搬过来，检索结果才和训练环境一致；CPU 上重算 1.76 万块要几十个小时。
 数据库地址读配置 MARGIN_DATABASE_URL。表会先清空再导入，重复运行结果一样。
 表由迁移建好（先运行 alembic upgrade head），这个脚本只负责灌数据。
+灌完再运行 scripts/import_corpus.py：它把段落原文和这里的向量合进 blocks 表，检索读的是那张表。
 """
 
 from __future__ import annotations

@@ -11,7 +11,7 @@ import pytest
 from sqlalchemy import insert, text
 
 from margin.harness import build_registry
-from margin.models import BlockVector
+from margin.models import Block, Document
 from margin.retrieval import HybridRetriever
 from margin.retrieval.dense import DenseSearcher, EmbeddingClient, RetrievalTimeout
 
@@ -33,19 +33,41 @@ class FakeEmbedder:
         return self.vector.tolist()
 
 
-def test_dense_search_ranks_blocks_by_cosine_similarity(db):
+def add_document(db, doc_key, vectors, *, version=1, is_active=True) -> int:
+    """写一份公共文档，每个向量一段（None = 向量还没补上），返回文档编号。"""
     with db.begin() as conn:
-        conn.execute(insert(BlockVector), [
-            {"block_id": "a_b1", "doc_id": "a", "embedding": unit(1, 0)},
-            {"block_id": "a_b2", "doc_id": "a", "embedding": unit(1, 1)},
-            {"block_id": "b_b1", "doc_id": "b", "embedding": unit(0, 1)},
-        ])
+        document_id = conn.scalar(insert(Document).values(
+            doc_key=doc_key, version=version, is_active=is_active, title=doc_key,
+            scope="public", status="ready").returning(Document.id))
+        conn.execute(insert(Block), [
+            {"document_id": document_id, "block_id": f"{doc_key}_b{n}", "ordinal": n,
+             "text": "原文", "embedding": vector}
+            for n, vector in enumerate(vectors, 1)])
+    return document_id
 
-    results = DenseSearcher(db, FakeEmbedder(unit(1, 0.1))).search("营业收入", limit=2)
+
+def test_dense_search_ranks_blocks_by_cosine_similarity(db):
+    document_ids = {"a": add_document(db, "a", [unit(1, 0), unit(1, 1)]),
+                    "b": add_document(db, "b", [unit(0, 1)])}
+
+    results = DenseSearcher(db, FakeEmbedder(unit(1, 0.1)), document_ids).search(
+        "营业收入", limit=2)
 
     assert [(doc_id, block_id) for doc_id, block_id, _ in results] == [
         ("a", "a_b1"), ("a", "a_b2")]
     assert results[0][2] == pytest.approx(float(unit(1, 0.1) @ unit(1, 0)), abs=1e-6)
+
+
+def test_dense_search_ignores_versions_not_in_memory_and_blocks_without_vector(db):
+    """库里已经写入新版文档、还有一段没补上向量：只能返回本进程内存里那一版、而且有向量的段落，
+    否则会拿到内存里没有的段落编号，或者在没有向量的行上报错。"""
+    old = add_document(db, "a", [unit(1, 1), None])
+    add_document(db, "a", [unit(1, 0)], version=2, is_active=False)
+
+    results = DenseSearcher(db, FakeEmbedder(unit(1, 0)), {"a": old}).search("营业收入", limit=5)
+
+    assert [(doc_id, block_id) for doc_id, block_id, _ in results] == [("a", "a_b1")]
+    assert results[0][2] == pytest.approx(2 ** -0.5, abs=1e-6)
 
 
 def test_dense_search_timeout_in_embedding_or_pg_becomes_retryable_tool_timeout(
@@ -79,7 +101,7 @@ def test_dense_search_timeout_in_embedding_or_pg_becomes_retryable_tool_timeout(
     t.start()
     embedder = EmbeddingClient(f"http://127.0.0.1:{port}/v1", "qwen3-emb", timeout=0.15)
     try:
-        dense = DenseSearcher(db, embedder, timeout=0.15)
+        dense = DenseSearcher(db, embedder, {"a": 1}, timeout=0.15)
         retriever = HybridRetriever.create(corpus, dense=dense)
         task = {"question": "甲公司营业收入", "answer_format": "num"}
         reg = build_registry(task, corpus, retriever)
@@ -92,18 +114,14 @@ def test_dense_search_timeout_in_embedding_or_pg_becomes_retryable_tool_timeout(
 
     # 场景 2：pgvector 查询被表锁阻塞超预算 -> SET LOCAL statement_timeout 触发 QueryCanceled，
     # 转成 RetrievalTimeout / tool_timeout，且归还连接池后默认 statement_timeout（30s）不被污染
-    with db.begin() as conn:
-        conn.execute(
-            insert(BlockVector),
-            [{"block_id": "a_b1", "doc_id": "a", "embedding": unit(1, 0)}],
-        )
+    document_id = add_document(db, "a", [unit(1, 0)])
 
     locked = threading.Event()
     release = threading.Event()
 
     def hold_table_lock() -> None:
         with db.begin() as conn:
-            conn.execute(text("LOCK TABLE block_vectors IN ACCESS EXCLUSIVE MODE"))
+            conn.execute(text("LOCK TABLE blocks IN ACCESS EXCLUSIVE MODE"))
             locked.set()
             release.wait(timeout=2.0)
 
@@ -111,7 +129,8 @@ def test_dense_search_timeout_in_embedding_or_pg_becomes_retryable_tool_timeout(
     locker.start()
     assert locked.wait(timeout=1.0)
     try:
-        slow_searcher = DenseSearcher(db, FakeEmbedder(unit(1, 0)), timeout=0.12)
+        slow_searcher = DenseSearcher(
+            db, FakeEmbedder(unit(1, 0)), {"a": document_id}, timeout=0.12)
         with pytest.raises(RetrievalTimeout):
             slow_searcher.search("营业收入", limit=2)
     finally:

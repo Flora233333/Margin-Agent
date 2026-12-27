@@ -15,15 +15,16 @@ from .settings import Settings
 
 
 def build_retriever(settings: Settings) -> tuple[Corpus, HybridRetriever]:
-    """加载语料和三路检索。首次运行要构建 BM25 索引（几分钟），之后从缓存加载（约 1 秒）。"""
-    corpus = Corpus.load(settings.blocks_path, settings.manifest_path)
+    """加载语料和三路检索。文档换过版本后要重建 BM25 索引（几分钟），之后从缓存加载。"""
+    corpus = Corpus.load(get_engine())
     aliases = AliasCatalog.load(settings.alias_path)
     dense = None
     if settings.embedding_base_url:  # 配了 embedding 服务才开向量检索
         embedder = EmbeddingClient(settings.embedding_base_url, settings.embedding_model)
-        dense = DenseSearcher(get_engine(), embedder)
+        dense = DenseSearcher(get_engine(), embedder, corpus.document_ids)
     retriever = HybridRetriever.create(
-        corpus, cache_dir=settings.cache_dir / "bm25", aliases=aliases, dense=dense
+        corpus, cache_dir=settings.cache_dir / "bm25" / corpus.fingerprint,
+        aliases=aliases, dense=dense,
     )
     return corpus, retriever
 

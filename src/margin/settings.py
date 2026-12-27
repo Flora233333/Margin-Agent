@@ -42,9 +42,8 @@ class Settings(BaseSettings):
     # - "rc6c_v2"：紧凑四段式笔记提示词 + 压缩后附只读已读 block / cite 状态，对齐 G4 专项 RL。
     harness_version: Literal["rc6c", "rc6c_v2"] = "rc6c"
 
-    # ---- 语料（只读）----
-    blocks_path: Path
-    manifest_path: Path
+    # ---- 语料 ----
+    # 段落原文和向量在数据库里（scripts/import_corpus.py 导入），别名表还是文件
     alias_path: Path
     cache_dir: Path = Path(".cache")  # BM25 索引缓存放在 cache_dir/bm25
 
