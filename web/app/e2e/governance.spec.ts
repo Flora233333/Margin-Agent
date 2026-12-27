@@ -47,7 +47,7 @@ test('登录后侧栏显示本小时配额，提交与重新生成实时更新�
 
   // 第 3 次：配额已满再点“重新生成” -> 429 提示，不新增第 3 次执行
   await page.getByRole('button', { name: '重新生成' }).click()
-  await expect(page.locator('.thread > .form-error')).toContainText('本小时提交次数已达上限，请 60 分钟后再试')
+  await expect(page.locator('.thread .form-error')).toContainText('本小时提交次数已达上限，请 60 分钟后再试')
   await expect(page.locator('.attempt')).toHaveCount(2)
 
   // 底部输入框继续提新题也同样收到 429 提示，留在当前题目页，历史列表不增加新题

@@ -30,8 +30,9 @@ from sqlalchemy import Engine
 from . import lease
 from .assembly import build_llm, build_retriever, harness_version_of
 from .citations import CitationNumbers
+from .conversation import finished_context, load_history
 from .db import get_engine
-from .graph.build import run_qa
+from .graph.build import CorpusChanged, run_qa
 from .graph.nodes import EpisodeNodes
 from .graph.saver import FencedSaver
 from .harness import TOOLS, Step, build_registry
@@ -80,9 +81,10 @@ celery_app.conf.update(
     # 重发也因为“就绪数不为 0”暂停。不调低也不会多拿：发多少条由 dispatcher 按空位决定；
     # 重连后回到队列的“正在执行的任务”的消息，claim 会在几毫秒内跳过
     worker_enable_prefetch_count_reduction=False,
-    # 硬时限：一个任务超过 25 分钟，Celery 直接杀掉这个子进程（只防整个进程冻住）。
+    # 硬时限：一个任务超过 45 分钟，Celery 直接杀掉这个子进程（只防整个进程冻住）。
+    # 正常的超时由租约线程管（普通问答 20 分钟、深度调研 40 分钟），所以这里要比 40 分钟长。
     # 被杀后库里的 attempt 还是 running，但没人续租了，租约过期后由巡检判为失败
-    task_time_limit=25 * 60,
+    task_time_limit=45 * 60,
     task_ignore_result=True,  # 结果写在 PG 里，不需要 Celery 再存一份
     # 除了任务队列，worker 还会给自己建两个临时队列：远程控制（celery inspect 等命令）和事件广播。
     # 它们默认“不持久、不独占”，RabbitMQ 4 起禁止这种队列（实测启动即报 transient_nonexcl_queues）。
@@ -155,7 +157,7 @@ def _understand(
         with llm_call_scope("understand"):
             understood = understand(llm, held.task["question"])
     except (SlotWaitCancelled, lease.LeaseLost, lease.AttemptDeadlineExceeded, LLMCallAborted):
-        # 主线程已经退出、租约已丢或整题已满 20 分钟上限：后台理解线程无需继续，立即收工
+        # 主线程已经退出、租约已丢或整次执行已到截止时间：后台理解线程无需继续，立即收工
         return "text", None
     if keeper.stopped_renewing.is_set():
         # 监督者已举旗停租，不能再调 save_understanding 把租约往后顺延 90 秒推迟接管
@@ -168,7 +170,7 @@ def _understand(
 
 
 def _wait_understood(understood: Future[Guess], keeper: lease.LeaseKeeper) -> Guess:
-    """等待后台理解题目的结果；一旦监督者发出停止信号（取消/失权/满 20 分钟），立即中断等待。
+    """等待后台理解题目的结果；一旦监督者发出停止信号（取消/失权/到截止时间），立即中断等待。
 
     先用 wait() 判断 Future 是否已完成，再在异常捕获外单独调 result()：
     避免后台任务自身抛出内建 TimeoutError 时被误当成“0.05s 还没等完”而在循环里高速空转占满 CPU。
@@ -357,6 +359,16 @@ def _tools_with_guessed_format(guess: Callable[[], Guess]) -> dict[str, Any]:
     return {**TOOLS, "finalize": (finalize_with_guess, args_model)}
 
 
+def _only(
+    retriever: HybridRetriever, corpus: Corpus, document_ids: list[int]
+) -> HybridRetriever:
+    """只查用户选的这些文档。"""
+    keys = [key for key, id_ in corpus.document_ids.items() if id_ in document_ids]
+    if len(keys) < len(document_ids):
+        raise CorpusChanged("选中的文档已经换了新版")
+    return retriever.scoped(keys)
+
+
 def _citation_no(nodes: EpisodeNodes, step: Step) -> int | None:
     """这一步的引用编号：从第一步数起（citations.py）。
 
@@ -380,7 +392,6 @@ def execute(
     *,
     semaphore: ModelSemaphore | None = None,
     on_stuck_kill: Callable[[], None] | None = None,
-    fallback_model: str = "",
     harness_version_of: Callable[[str], HarnessVersion] = lambda _model: "rc6c",
 ) -> None:
     """执行一个 attempt。拆成普通函数（而不是直接写在 Celery 任务里），测试可以直接调用。
@@ -456,6 +467,8 @@ def execute(
                 tools = _tools_with_guessed_format(wait_guess)
             with keeper.phase("load", lease.LOAD_BUDGET_SECONDS):
                 corpus, retriever = load()
+                if held.document_ids is not None:
+                    retriever = _only(retriever, corpus, held.document_ids)
             registry = _SupervisedRegistry(
                 build_registry(held.task, corpus, retriever, tools), keeper
             )
@@ -469,11 +482,13 @@ def execute(
                 with keeper.phase("db", lease.FINISH_BUDGET_SECONDS):
                     lease.commit_step(engine, held, step, _citation_no(nodes, step))
 
+            history = load_history(engine, held.run_id, corpus.fingerprint)
             nodes = EpisodeNodes(
                 held.task,
                 llm,
                 registry,
                 harness_version_of(held.model),
+                history,
                 # 走流式调用：思考片段一到就 publish 到 Redis，前端逐字显示（live.py）；
                 # 流式下“60 秒收不到数据就放弃”也才能对每一块生效
                 on_delta=publish,
@@ -487,9 +502,13 @@ def execute(
             if understood is not None:
                 # 让 run_understood 事件排在 attempt_finished 前面；取消/失权时不再死等
                 _wait_understood(understood, keeper)
+            context = None
+            if result["harness_version"] == "multi_tool":  # 自训模型只训练过单个问题，不支持追问
+                context = finished_context(history, result, 1 + len(history.messages()))
             with keeper.phase("finish", lease.FINISH_BUDGET_SECONDS):
                 lease.finish(
-                    engine, held, result["final"], result["violation"], result["written"]
+                    engine, held, result["final"], result["violation"], result["written"],
+                    context=context,
                 )
         except lease.LeaseLost:
             # 执行权已被取代或单阶段卡死停租等待接管：什么都不再写，直接退出
@@ -497,7 +516,7 @@ def execute(
             return
         except Exception as exc:
             # 若抛异常时监督者已判定失权或单阶段超时停租，直接退出留给接管，不调 fail 判失败；
-            # 若已满 20 分钟整题上限，则统一按 deadline_exceeded 落库失败。
+            # 若已到截止时间，则统一按 deadline_exceeded 落库失败。
             stop_waiting.set()
             if keeper.stop_reason in ("lease_lost", "phase_timeout"):
                 log.warning(
@@ -515,7 +534,7 @@ def execute(
                 and held.trigger in ("submit", "regenerate")
                 and is_retryable_for_attempt(exc)
             ):
-                retry_model = fallback_model.strip() or held.model
+                retry_model = held.model  # 不换模型：一个对话从头到尾用同一个
             log.exception("attempt %s 执行失败", attempt_id)
             try:
                 with keeper.phase("db", lease.FINISH_BUDGET_SECONDS, allow_after_stop=True):
@@ -554,6 +573,5 @@ def execute_attempt(attempt_id: int) -> None:
         attempt_id,
         worker_id(),
         semaphore=_semaphore(),
-        fallback_model=settings.llm_fallback_model,
         harness_version_of=partial(harness_version_of, settings),
     )

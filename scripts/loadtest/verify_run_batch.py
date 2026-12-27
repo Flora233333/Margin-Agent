@@ -193,7 +193,7 @@ def classify_run_records(
         1
         for ev in events
         if ev.get("type") == "attempt_started"
-        and int((ev.get("payload") or {}).get("epoch") or 0) > 1
+        and (ev.get("payload") or {}).get("is_takeover")
     )
 
     # 已收口终态的 attempt 必须存在 outbox，且不应残留未结清的 pending/sent outbox

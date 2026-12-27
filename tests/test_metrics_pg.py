@@ -199,7 +199,8 @@ def test_api_metrics_aggregates_five_defenses_merges_l3_chains_and_ignores_expir
                 "run_understood",
                 {"title": "问题二", "label": None, "answer_format": "text", "degraded": True},
             )
-            runs.add_event(s, r2, "attempt_started", {"attempt_id": a2, "epoch": 2})
+            runs.add_event(s, r2, "attempt_started",
+                           {"attempt_id": a2, "epoch": 2, "is_takeover": True})
 
         # Run 3：completed 但 violation 非空（无 final） -> 归入交付 failed，绝不误算 valid
         r3, _ = runs.create_run(db, 1, "m6-r3", "问题三", None, "num", "DeepSeek")

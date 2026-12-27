@@ -146,8 +146,13 @@ def tool_message(call: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]
             "content": json.dumps(result, ensure_ascii=False, separators=(",", ":"))}
 
 
-def not_executed(call: dict[str, Any]) -> dict[str, Any]:
-    """和 finalize 同一轮、排在它后面的工具：不执行，但每个调用都要有结果，否则接口会报错。"""
+def not_executed(call: dict[str, Any], stopped: str | None) -> dict[str, Any]:
+    """同一轮里排在后面、没有执行的工具。每个调用都要有结果，否则接口会报错（追问时还会再发一次）。
+
+    stopped：触发了停止条件；为空时是因为前面已经有 finalize 或 escalate。
+    """
+    if stopped is not None:
+        return tool_message(call, error_result("not_executed", f"stopped: {stopped}", "stop"))
     return tool_message(call, error_result(
         "not_executed", "a finalize or escalate call came earlier in the same turn",
         "call finalize or escalate alone; issue other tools in a separate turn"))

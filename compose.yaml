@@ -59,19 +59,20 @@ services:
   embedding:
     # 只在设了 COMPOSE_PROFILES=local-embedding 时启动（没有 GPU 服务器的机器用）
     profiles: ["local-embedding"]
-    # llama.cpp 官方 CPU 版服务镜像，只给“查询”算向量（文档向量已在 PG 里）。
+    # llama.cpp 官方 CPU 版服务镜像。搜索时给查询算向量，重建或上传文档时给段落算向量。
     # 用摘要（digest）固定版本：标签 server 会随上游更新，摘要不会。对应 build 11371。
     image: ghcr.io/ggml-org/llama.cpp@sha256:460ff87b6dfd6b9e8ee0f4018540e007eb333a574994033b70dd6be46069de01
     restart: unless-stopped
     # 参数与 RC6-C 的索引 rc6-local-qwen3emb06b-q8_0-v2 保持一致，改了就和库里的文档向量对不上：
     #   --pooling last        Qwen3-Embedding 取最后一个 token 的隐藏状态作为整句向量
     #   --embd-normalize 2    L2 归一化（向量长度为 1），余弦相似度 = 点积
-    #   -c / -b / -ub 8192    一段输入必须整段放进一个批次；默认 512 会拒绝长文本
+    #   -b / -ub 8192         一段输入必须整段放进一个批次；默认 512 会拒绝长文本
+    #   -c 32768 -np 4        同时算 4 段，每段最多 8192。总上下文不够时，几张大表一起来就会报 500
     #   --alias               对外的模型名，和索引记录的名字相同
     command: >
       -m /models/Qwen3-Embedding-0.6B-Q8_0.gguf
       --embedding --pooling last --embd-normalize 2
-      -c 8192 -b 8192 -ub 8192 --threads 8
+      -c 32768 -np 4 -b 8192 -ub 8192 --threads 8
       --host 0.0.0.0 --port 8080 --alias rc6-local-qwen3emb06b-q8_0-v2
     volumes:
       # 模型只有一份，放在仓库的 models/（不进 git），只读挂载进容器，不复制

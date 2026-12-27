@@ -30,8 +30,6 @@ class Settings(BaseSettings):
     # ---- 模型（OpenAI 兼容接口）----
     llm_base_url: str
     llm_model: str = "DeepSeek"  # 默认模型（模型网关主用）；脚本可用 --model 临时换
-    # 第 2 层整题自动重试用的备用模型（M4-4，如模型网关配 GLM）；留空则用当前模型自动重跑 1 次
-    llm_fallback_model: str = ""
     llm_api_key: SecretStr = SecretStr("")
     # 自训模型（GPU 服务器上的 vLLM）：模型名 -> 地址列表，一张卡一个副本一个地址。
     # 不在表里的模型走上面的网关。
@@ -89,12 +87,8 @@ class Settings(BaseSettings):
     user_max_active_runs: PositiveInt = 3
 
     def allowed_models(self) -> set[str]:
-        """允许在 POST /runs 选用的模型白名单（默认主模型 + 非空备用模型 + 已配置自训模型）。"""
-        models = {self.llm_model.strip(), *self.local_models.keys()}
-        fallback = self.llm_fallback_model.strip()
-        if fallback:
-            models.add(fallback)
-        return {m for m in models if m}
+        """允许在 POST /runs 选用的模型白名单（默认主模型 + 已配置的自训模型）。"""
+        return {self.llm_model, *self.local_models}
 
 
 @cache

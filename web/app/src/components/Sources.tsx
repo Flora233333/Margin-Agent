@@ -31,14 +31,14 @@ function isShown(el: Element): boolean {
   return !el.closest('.work:not(.is-open) .work-body-wrap') && el.getClientRects().length > 0
 }
 
-/** 结束后卡片从这里排起：最近一次执行的过程区 */
+/** 结束后卡片从这里排起：右栏正在显示的那一轮（.is-shown，默认是最后一轮）最近一次执行的过程区 */
 function startOf(): Element | null {
-  return [...document.querySelectorAll('.attempt .work')].at(-1) ?? null
+  return [...document.querySelectorAll('.round.is-shown .attempt .work')].at(-1) ?? null
 }
 
 /** 回答里的 [n]（悬停连线的起点）；撰写失败、旧题时是依据列表里的编号 */
 function anchorOf(no: string): Element | null {
-  const el = document.querySelector(`.answer .cite[data-src="${no}"]`)
+  const el = document.querySelector(`.round.is-shown .answer .cite[data-src="${no}"]`)
   return el && isShown(el) ? el : null
 }
 

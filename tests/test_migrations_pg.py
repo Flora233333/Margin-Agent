@@ -114,6 +114,31 @@ def test_upgrade_0014_keeps_old_steps_readable_and_allows_two_items(db):
             conn.execute(text(again), {"a": attempt_id, "item": 1})
 
 
+def test_upgrade_0015_counts_old_takeovers_and_sets_deadline_of_running_attempts(db):
+    """迁移 0015：接管次数以前靠事件推算，升级时按事件数回填；正在跑的执行补上截止时间，
+    否则巡检拿空的截止时间比较，永远判不了超时。"""
+    config = alembic_config(db)
+    command.downgrade(config, "0014")
+    with db.begin() as conn:
+        conn.execute(text(
+            "INSERT INTO runs (owner_id, idempotency_key, question, model)"
+            " VALUES (1, 'pre-0015', '甲公司营业收入？', 'DeepSeek')"))
+        conn.execute(text(
+            "INSERT INTO attempts (run_id, attempt_no, trigger, model, status, started_at)"
+            " SELECT id, 1, 'submit', 'DeepSeek', 'running', now() FROM runs"))
+        conn.execute(text(
+            "INSERT INTO events (run_id, seq, type, payload)"
+            " SELECT run_id, n, 'attempt_started', jsonb_build_object('attempt_id', id)"
+            " FROM attempts, generate_series(1, 3) n"))
+
+    command.upgrade(config, "head")
+    command.check(config)
+    with db.connect() as conn:
+        assert conn.execute(text(
+            "SELECT takeovers, deadline_at = started_at + interval '20 minutes' FROM attempts"
+        )).one() == (2, True)
+
+
 def test_upgrade_0011_creates_llm_calls_table_and_passes_alembic_check(db):
     """迁移 0011：新建 llm_calls 调用账本表，ORM 定义与数据库结构通过 alembic check，
     且半截失败调用的 NULL Token 与 0ms 首字延迟都能原样落库。"""

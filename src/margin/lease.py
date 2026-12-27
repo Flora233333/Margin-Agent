@@ -2,15 +2,17 @@
 
 为什么需要：同一个 attempt 可能被投递不止一次（outbox 重复投递、消息重发），
 也可能执行它的 worker 崩溃、卡住失联。数据库是唯一的裁判（PLAN §5.2，review/03）：
-    领取   一条条件 UPDATE：pending 或“running 但租约已过期（且接管未满 3 次、总耗时未满 20 分钟）”
-           的 attempt 才能领取，领到的人拿到新 epoch（首次为 1，最多到 4），并读出已有步骤；
+    领取   一条条件 UPDATE：pending 或“running 但租约已过期（且接管未满 3 次、还没到截止时间）”
+           的 attempt 才能领取，领到的人拿到新 epoch（每次领取加 1），并读出已有步骤；
     续租   执行期间每 15 秒把 lease_until 往后推 90 秒；
     提交   每一步写库时检查 epoch 仍是自己的（fencing token），同事务写入步骤和事件；
            若更新到 0 行说明执行权已被取代，整个事务回滚并停止执行；
            断点由 LangGraph 另外存，同样先检查 epoch（graph/saver.py）；
     巡检   租约过期的 running attempt：未超限时保持 running 和原 epoch 不变（若原 worker 短暂卡顿、
            在新 worker 领取前恢复，仍可按规则 3a 继续），只把 outbox 重置回 pending 唤醒新 worker；
-           若接管已满 3 次（epoch >= 4）再过期则判 worker_lost，超 20 分钟则判 deadline_exceeded。
+           若接管已满 3 次再过期则判 worker_lost，过了截止时间则判 deadline_exceeded；
+    等待   深度调研列好清单后要等用户确认：交回执行权，状态改成 waiting，不占 Worker。
+           用户确认后改回 pending 重新领取，这不算接管；24 小时没确认就取消。
 判断“过期”一律用 PostgreSQL 自己的时钟，不用各台机器本地时钟。
 
 全局写库加锁顺序约定：凡涉及多张表的写事务统一按 Attempt -> Run -> Outbox 顺序加锁，消除行锁死锁。
@@ -51,7 +53,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 LEASE = timedelta(seconds=90)  # 租约长度：超过 90 秒没续租就算失联，允许别的 worker 接管
-SUPERVISOR_EVERY_SECONDS = 5.0  # 监督者每 5 秒醒一次，检查阶段超时与整题 20 分钟总上限
+SUPERVISOR_EVERY_SECONDS = 5.0  # 监督者每 5 秒醒一次，检查阶段超时与整次执行的截止时间
 RENEW_EVERY_SECONDS = 15.0  # 续租间隔：90 秒内有 6 次机会，偶尔一两次抖动不会丢租约
 STUCK_GRACE_SECONDS = 60.0  # 举起停止标志后主线程若卡在同一阶段满 60 秒未退出，直接终结子进程
 
@@ -62,9 +64,10 @@ TOOL_BUDGET_SECONDS = 60.0  # 其余单个工具调用硬上限
 LLM_BUDGET_SECONDS = 195.0  # 拿到并发名额后的单次 HTTP 调用硬兜底（客户端 180 秒之上留 15 秒余量）
 FINISH_BUDGET_SECONDS = 30.0  # 收尾等待理解线程 / 写完成结果
 
-MAX_TAKEOVERS = 3  # 同一 attempt 最多允许被接管 3 次（加上首次共 4 代：epoch 1..4）
-MAX_LEASE_EPOCH = 1 + MAX_TAKEOVERS
-ATTEMPT_DEADLINE = timedelta(minutes=20)  # 单次 attempt 从首次 started_at 起算的总墙钟上限
+MAX_TAKEOVERS = 3  # 同一 attempt 最多允许被接管 3 次
+ATTEMPT_DEADLINE = timedelta(minutes=20)  # 普通问答一次最多执行多久（从领取算起，接管不重新算）
+RESEARCH_DEADLINE = timedelta(minutes=40)  # 深度调研：列清单、确认后各算各的
+CONFIRM_DEADLINE = timedelta(hours=24)  # 清单最多等用户确认多久
 
 
 class LeaseLost(Exception):
@@ -72,7 +75,7 @@ class LeaseLost(Exception):
 
 
 class AttemptDeadlineExceeded(Exception):
-    """单次 attempt 总耗时超过 20 分钟上限：持租 worker 主动收口为 failed(deadline_exceeded)。"""
+    """超过了这次执行的截止时间：持租 worker 主动收口为 failed(deadline_exceeded)。"""
 
     error_code = "deadline_exceeded"
 
@@ -94,6 +97,7 @@ class Lease:
     needs_understanding: bool = False  # 这道题还没“理解”过（runs.title 为空），见 understand.py
     guessed_format: str | None = None  # 之前理解题目猜的格式（重新生成或接管时复用）
     answer_label: str | None = None  # 之前理解题目给的结论说明（取里面的单位）
+    document_ids: list[int] | None = None  # 只查这些文档；空 = 全部公共文档
 
 
 def claim(engine: Engine, attempt_id: int, worker: str) -> Lease | None:
@@ -101,8 +105,8 @@ def claim(engine: Engine, attempt_id: int, worker: str) -> Lease | None:
 
     先用 FOR UPDATE 锁住这一行 attempt，拿到行锁后再读数据库当前时刻 clock_timestamp() 核对条件：
         1. 两个 worker 同时收到唤醒消息时排队进锁，只有第一个能领走；
-        2. 若等行锁期间恰好跨过 20 分钟总时限，拿到锁后读到的新时刻会准确拦下，不会超时误接管；
-        3. 接管上限（lease_epoch < 4）与 20 分钟时限在领取端同步把关，防巡检前迟到消息越限抢领。
+        2. 若等行锁期间恰好跨过截止时间，拿到锁后读到的新时刻会准确拦下，不会超时误接管；
+        3. 接管上限与截止时间在领取端同步把关，防巡检前迟到消息越限抢领。
     """
     with Session(engine) as session, session.begin():
         attempt = session.execute(
@@ -113,22 +117,26 @@ def claim(engine: Engine, attempt_id: int, worker: str) -> Lease | None:
         now = session.scalar(select(func.clock_timestamp()))
         assert now is not None
 
-        claimable = attempt.status == "pending" or (
+        run = session.execute(select(Run).where(Run.id == attempt.run_id)).scalar_one()
+        is_takeover = (
             attempt.status == "running"
-            and attempt.lease_until is not None
             and attempt.lease_until < now
+            and attempt.takeovers < MAX_TAKEOVERS
+            and now < attempt.deadline_at
         )
-        within_deadline = (
-            attempt.started_at is None or attempt.started_at >= now - ATTEMPT_DEADLINE
-        )
-        if not (claimable and attempt.lease_epoch < MAX_LEASE_EPOCH and within_deadline):
+        if attempt.status == "pending":
+            # 第一次领取，或者用户确认清单之后重新领取：从现在起算
+            attempt.deadline_at = now + (
+                RESEARCH_DEADLINE if run.kind == "research" else ATTEMPT_DEADLINE)
+        elif is_takeover:
+            attempt.takeovers += 1
+        else:
             return None
 
         attempt.status = "running"
         attempt.lease_owner = worker
         attempt.lease_epoch = attempt.lease_epoch + 1
         attempt.lease_until = now + LEASE
-        # 首次领取记下开始时刻；后续接管沿用首次 started_at，保证 20 分钟上限不因接管而重置
         if attempt.started_at is None:
             attempt.started_at = now
         session.flush()
@@ -139,14 +147,13 @@ def claim(engine: Engine, attempt_id: int, worker: str) -> Lease | None:
             session,
             attempt.run_id,
             "attempt_started",
-            {"attempt_id": attempt_id, "epoch": attempt.lease_epoch},
+            {"attempt_id": attempt_id, "epoch": attempt.lease_epoch, "is_takeover": is_takeover},
         )
         # 锁序 Attempt -> Run -> Outbox：标记这轮消息已认领，之后若再过期巡检才会重新置回 pending
         session.execute(
             update(Outbox).where(Outbox.attempt_id == attempt_id).values(status="claimed")
         )
 
-        run = session.execute(select(Run).where(Run.id == attempt.run_id)).scalar_one()
         step_rows = session.scalars(
             select(StepRow)
             .where(StepRow.attempt_id == attempt_id)
@@ -168,7 +175,7 @@ def claim(engine: Engine, attempt_id: int, worker: str) -> Lease | None:
             )
             for s in step_rows
         ]
-        remaining = max(0.0, (attempt.started_at + ATTEMPT_DEADLINE - now).total_seconds())
+        remaining = (attempt.deadline_at - now).total_seconds()
         task = {
             "question": run.question,
             "options": run.options,
@@ -188,6 +195,7 @@ def claim(engine: Engine, attempt_id: int, worker: str) -> Lease | None:
             needs_understanding=run.title is None,
             guessed_format=run.guessed_format,
             answer_label=run.answer_label,
+            document_ids=run.document_ids,
         )
 
 
@@ -340,8 +348,11 @@ def finish(
     final: dict[str, Any] | None,
     violation: str | None,
     written: dict[str, Any] | None = None,
+    context: dict[str, Any] | None = None,
 ) -> None:
     """执行正常结束：提交了答案，或触发了停止条件。
+
+    context：这一轮的完整上下文，下一轮追问接着用（conversation.py）。
 
     written：撰写的回答（compose.py），存进 final.written，并写 answer_written 事件：
     前端用它替换逐字显示的片段（片段里可能有被校验删掉的 [n]）。
@@ -355,6 +366,7 @@ def finish(
             status="completed",
             final=final,
             violation=violation,
+            context=context,
             finished_at=func.now(),
         )
         session.execute(update(Run).where(Run.id == lease.run_id).values(status="completed"))
@@ -386,7 +398,7 @@ def fail(
     """执行出错（网关报错、超时……）；满足条件时在同一事务内免费发起 1 次自动重试。
 
     返回 True 表示已在同一事务内新建了 trigger='retry' 的下一次执行（系统自动兜底不额外扣配额）；
-    返回 False 表示不重试（非临时模型故障、已是自动重试轮、或已超 20 分钟整次上限）。
+    返回 False 表示不重试（非临时模型故障、已是自动重试轮、或已过截止时间）。
     全局无死锁加锁顺序：Attempt -> Run -> Outbox。
     """
     with Session(engine) as session, session.begin():
@@ -404,9 +416,7 @@ def fail(
 
         now = session.scalar(select(func.clock_timestamp()))
         assert now is not None
-        within_deadline = (
-            attempt.started_at is None or attempt.started_at >= now - ATTEMPT_DEADLINE
-        )
+        within_deadline = now < attempt.deadline_at
         if not within_deadline:
             error = "deadline_exceeded"
         will_retry = retry_model is not None and within_deadline
@@ -444,6 +454,42 @@ def fail(
             created_at=now,
         )
         return True
+
+
+def wait_for_user(engine: Engine, lease: Lease) -> None:
+    """清单列好了，交回执行权，等用户确认（plan.confirm 会把它改回 pending 重新排队）。
+
+    要在图返回之后调用，不能在节点里：状态一改成 waiting，图就存不了“停在等确认”这个断点了
+    （写断点要求状态是 running，见 graph/saver.py）。
+    """
+    with Session(engine) as session, session.begin():
+        _fence(session, lease, status="waiting", lease_owner=None, lease_until=None,
+               deadline_at=func.now() + CONFIRM_DEADLINE)
+        session.execute(update(Run).where(Run.id == lease.run_id).values(status="waiting"))
+        add_event(session, lease.run_id, "attempt_waiting", {"attempt_id": lease.attempt_id})
+        _absorb_requeued_outbox(session, lease.attempt_id, "cancelled")
+        notify_outbox(session)  # 空出一个位子
+
+
+def cancel_unconfirmed(engine: Engine) -> list[int]:
+    """巡检：清单超过 24 小时没人确认，取消。返回取消了哪些 attempt。"""
+    with Session(engine) as session, session.begin():
+        overdue = session.scalars(
+            select(Attempt)
+            .where(Attempt.status == "waiting", Attempt.deadline_at < func.now())
+            .order_by(Attempt.id)
+            # 等到锁以后 PG 会用最新的数据重新核对条件：刚好在这时确认了的，不会再被取消
+            .with_for_update()
+        ).all()
+        for attempt in overdue:
+            attempt.status = "cancelled"
+            attempt.error = "not_confirmed"
+            attempt.finished_at = func.now()
+            session.execute(
+                update(Run).where(Run.id == attempt.run_id).values(status="cancelled"))
+            add_event(session, attempt.run_id, "attempt_cancelled",
+                      {"attempt_id": attempt.id, "error": "not_confirmed"})
+        return [attempt.id for attempt in overdue]
 
 
 def renew(engine: Engine, lease: Lease) -> bool:
@@ -498,9 +544,9 @@ def requeue_expired_leases(engine: Engine) -> tuple[list[int], list[int]]:
                 continue  # 等锁期间原 worker 已续租，或已被新 worker 抢先认领
 
             error: str | None = None
-            if attempt.started_at is not None and attempt.started_at < now - ATTEMPT_DEADLINE:
+            if attempt.deadline_at < now:
                 error = "deadline_exceeded"
-            elif attempt.lease_epoch >= MAX_LEASE_EPOCH:
+            elif attempt.takeovers >= MAX_TAKEOVERS:
                 error = "worker_lost"
 
             if error is not None:
@@ -551,8 +597,8 @@ class LeaseKeeper:
     承担三件事：
         1. 续租与失权检测：每 15 秒调 renew()；一旦返回 False（被别的 worker 接管或用户点停止），
            立即举起停止标志唤醒排队线程和 0.5 秒流读取；
-        2. 阶段预算与整题 20 分钟总上限：主线程进入 load / llm / 工具 / finish 时登记截止时刻；
-           单阶段超预算则停租让其他 worker 从断点接管，整题满 20 分钟则通知主线程判超时失败；
+        2. 阶段预算与整次执行的截止时间：主线程进入 load / llm / 工具 / finish 时登记截止时刻；
+           单阶段超预算则停租让其他 worker 从断点接管，到了截止时间则通知主线程判超时失败；
         3. 60 秒卡死自杀：举旗后若主线程卡在同一阻塞阶段满 60 秒仍未退出，调 on_stuck_kill
            （默认 os._exit(1)）直接结束当前子进程，由 Celery 自动补起新进程。
     只跟踪主线程登记的 phase，后台理解线程不覆盖主线程阶段，且停租后堵住 verify_lease 旁路续租。
@@ -667,7 +713,7 @@ class LeaseKeeper:
         return ok
 
     def check_stop(self) -> bool:
-        """主循环、流读取与信号量共用的停止检查：超 20 分钟抛超限异常，其余停止抛 LeaseLost。"""
+        """主循环、流读取与信号量共用的停止检查：过了截止时间抛超限异常，其余停止抛 LeaseLost。"""
         reason = self.stop_reason
         if reason is None:
             return False

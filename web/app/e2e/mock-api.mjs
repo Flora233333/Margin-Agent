@@ -7,6 +7,8 @@
  *   实时的题    在页面上提交固定数据里的那个问题时新建（id 从 1001 起），按录下的顺序、加上间隔一条条推出来。
  *               实时片段（思考、回答正文）不落库、录不到，用每一步的完整思考、撰写好的回答切成片段补上。
  *
+ * 追问（POST /runs 带 conversation_id）：也是一道实时的题，问的必须是固定数据里的问题；固定数据里的题都可以追问。
+ *
  * 推流的规则和真 API 相同：先补发 after 之后已经发生的事件，再发 caught_up，之后实时推；
  * 这次执行结束（attempt_finished / attempt_failed）后关闭连接。重新生成时推下一次执行的录制（有的话）。
  *
@@ -76,7 +78,7 @@ function attemptsOf(events) {
   return segments
 }
 
-function newRun(id, name, live, owner = 'dev') {
+function newRun(id, name, live, owner = 'dev', conversation = id) {
   const fixture = fixtures.get(name)
   const waitSlotMs = live ? (nextWaitSlotByUser.get(owner) ?? 0) : 0
   if (live) {
@@ -84,6 +86,7 @@ function newRun(id, name, live, owner = 'dev') {
   }
   const run = {
     id, name, fixture, live, owner,
+    conversation, // 这个对话第一轮的编号
     segments: attemptsOf(fixture.events),
     played: 0, // 已经开始推的执行段数
     playToken: 0, // 每次启动或取消回放递增，旧定时回放见序号变了立即停手（M4-5）
@@ -220,8 +223,27 @@ function normalizeAttempt(attempt, fallbackCreatedAt, includeSteps) {
   }
 }
 
-/** 题目详情：实时的题按已经发生的事件拼出当前的样子（标题理解完才有，执行没结束就没有结束时间） */
+/** 同一个对话的各轮，按先后排 */
+function roundsOf(run) {
+  return [...runs.values()].filter((r) => r.conversation === run.conversation).sort((a, b) => a.id - b.id)
+}
+
 function detailOf(run, includeSteps = true) {
+  const detail = roundOf(run, includeSteps)
+  const rounds = roundsOf(run)
+  return {
+    ...detail,
+    kind: 'qa',
+    turn_no: rounds.indexOf(run) + 1,
+    rounds: rounds.map((r) => ({
+      run_id: r.id, question: r.fixture.detail.question, status: roundOf(r, false).status,
+    })),
+    can_follow_up: detail.status === 'completed',
+  }
+}
+
+/** 一轮的内容：实时的题按已经发生的事件拼出当前的样子（标题理解完才有，执行没结束就没有结束时间） */
+function roundOf(run, includeSteps) {
   const recorded = run.fixture.detail
   if (!run.live) {
     return {
@@ -540,15 +562,18 @@ const server = createServer(async (request, response) => {
     return sendJson(response, 200, meOf(user))
   }
   if (request.method === 'GET' && path === '/runs') {
-    const mine = [...runs.values()].filter((run) => run.owner === user)
+    const mine = [...runs.values()].filter((run) => run.owner === user && run.conversation === run.id)
     const list = mine.sort((a, b) => b.id - a.id).map((run) => {
       const detail = detailOf(run)
-      return { id: run.id, question: detail.question, title: detail.title, status: detail.status, created_at: detail.created_at }
+      return {
+        id: run.id, kind: 'qa', question: detail.question, title: detail.title,
+        status: detail.rounds.at(-1).status, created_at: detail.created_at,
+      }
     })
     return sendJson(response, 200, list)
   }
   if (request.method === 'POST' && path === '/runs') {
-    const { question } = await readBody(request)
+    const { question, conversation_id: conversation } = await readBody(request)
     const name = [...fixtures.keys()].find((key) => fixtures.get(key).detail.question === question)
     if (!name) {
       return sendJson(response, 422, { detail: '假 API 没有录过这个问题' })
@@ -563,11 +588,14 @@ const server = createServer(async (request, response) => {
         return sendJson(response, 202, { run_id: existing.runId })
       }
     }
+    if (conversation !== undefined && roundsOf(runs.get(conversation)).at(-1).running) {
+      return sendJson(response, 409, { detail: '上一轮还没有结束，请等它完成再追问' })
+    }
     if (!checkQuota(response, user)) {
       return
     }
     recordSubmission(user)
-    const run = newRun(nextLiveId++, name, true, user)
+    const run = newRun(nextLiveId++, name, true, user, conversation)
     if (typeof idemKey === 'string' && idemKey) {
       idempotency.set(`${user}:${idemKey}`, { question, runId: run.id })
     }

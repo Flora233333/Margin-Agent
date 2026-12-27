@@ -54,8 +54,13 @@ NUMBER = re.compile(
 MONEY_PLACES = {"元": 0, "千元": 3, "万元": 4, "百万元": 6, "亿元": 8}
 
 
-def citations_of(steps: list[Step]) -> list[dict[str, Any]]:
-    """通过校验的引用，按 citations.py 的规则编号（和右侧来源卡片是同一套号），带上前后文。"""
+def citations_of(
+    steps: list[Step], read: dict[tuple[str, str], list[str]] | None = None
+) -> list[dict[str, Any]]:
+    """通过校验的引用，按 citations.py 的规则编号（和右侧来源卡片是同一套号），带上前后文。
+
+    read：读过的原文。追问时可以直接引用前几轮读过的段落，那些原文不在这一轮的步骤里。
+    """
     numbers = CitationNumbers()
     citations = []
     for step in steps:
@@ -66,7 +71,8 @@ def citations_of(steps: list[Step]) -> list[dict[str, Any]]:
         match = data["matched_text"]
         before = after = ""
         # 前后文从读过的原文里截：cite 只返回匹配到的那一段
-        for text in _read_texts(steps, data["doc_id"], data["block_id"]):
+        texts = _read_texts(steps, data["doc_id"], data["block_id"])
+        for text in texts or (read or {}).get((data["doc_id"], data["block_id"]), []):
             at = text.find(match)
             if at >= 0:
                 before = _table_head(text, at) or text[max(0, at - CONTEXT_CHARS):at]
@@ -210,9 +216,10 @@ def check(text: str, question: str, final: dict[str, Any], citations: list[dict[
 
 
 def compose(llm: ChatModel, question: str, final: dict[str, Any], steps: list[Step],
-            on_text: Callable[[str], None] | None = None) -> dict[str, Any]:
+            on_text: Callable[[str], None] | None = None,
+            read: dict[tuple[str, str], list[str]] | None = None) -> dict[str, Any]:
     """写回答。on_text：正文片段一到就回调（worker 用它把片段推给前端逐字显示）。"""
-    citations = citations_of(steps)
+    citations = citations_of(steps, read)
     computations = computations_of(steps)
     content = render(question, final, citations, computations, latest_note(steps))
     messages = [{"role": "system", "content": PROMPT}, {"role": "user", "content": content}]

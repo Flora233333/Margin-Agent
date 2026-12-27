@@ -130,21 +130,21 @@ def test_fenced_old_worker_cannot_commit_step_understanding_finish_or_fail(db):
 
 
 def test_poison_attempt_stops_at_three_takeovers_with_worker_lost_and_respects_deadline(db):
-    """故障注入 #7 + 20 分钟总上限：
-    1. 一跑就崩的毒任务最多允许接管 3 次（epoch 1 -> 2 -> 3 -> 4），且 started_at 保持首次时间不变；
-       第 4 代再过期后，即使巡检未跑，迟到消息调 claim() 也会被拒，巡检随后落定 worker_lost；
-    2. 总耗时已满 20 分钟的过期任务拒绝接管并由巡检判 deadline_exceeded。"""
+    """故障注入 #7 + 截止时间：
+    1. 一跑就崩的毒任务最多允许接管 3 次，且截止时间保持第一次领取时定下的不变；
+       第 3 次接管再过期后，即使巡检未跑，迟到消息调 claim() 也会被拒，巡检随后落定 worker_lost；
+    2. 过了截止时间的过期任务拒绝接管并由巡检判 deadline_exceeded。"""
     submit(db, key="poison")
-    first_started = None
+    first_deadline = None
     for expected_epoch in (1, 2, 3, 4):
         held = lease.claim(db, 1, f"worker-{expected_epoch}")
         assert held is not None and held.epoch == expected_epoch
         with db.connect() as conn:
-            started_at = conn.scalar(select(Attempt.started_at).where(Attempt.id == 1))
-        if first_started is None:
-            first_started = started_at
+            deadline = conn.scalar(select(Attempt.deadline_at).where(Attempt.id == 1))
+        if first_deadline is None:
+            first_deadline = deadline
         else:
-            assert started_at == first_started  # 接管绝不重置 20 分钟总计时起点
+            assert deadline == first_deadline  # 接管绝不重新计时
 
         with db.begin() as conn:
             conn.execute(
@@ -153,20 +153,20 @@ def test_poison_attempt_stops_at_three_takeovers_with_worker_lost_and_respects_d
         if expected_epoch < 4:
             assert lease.requeue_expired_leases(db) == ([1], [])
 
-    # epoch=4 已过期：巡检前若有迟到重复消息到达 worker，claim() 直接拒绝，绝不领出第 5 代
+    # 已接管 3 次又过期：巡检前若有迟到重复消息到达 worker，claim() 直接拒绝，绝不领出第 5 代
     assert lease.claim(db, 1, "late-worker") is None
     assert lease.requeue_expired_leases(db) == ([], [1])
     detail = runs.get_run(db, OWNER, 1)
     assert (detail["status"], detail["attempts"][0]["error"]) == ("failed", "worker_lost")
 
-    # 另一道在 epoch=1 就已经跑超 20 分钟总时限后失联的题：禁止接管，巡检直接判 deadline_exceeded
+    # 另一道第一次执行就过了截止时间、之后失联的题：禁止接管，巡检直接判 deadline_exceeded
     submit(db, key="overtime")
     overtime = lease.claim(db, 2, "worker-slow")
     assert overtime is not None and overtime.epoch == 1
     with db.begin() as conn:
         conn.execute(
             text(
-                "UPDATE attempts SET started_at = now() - interval '21 minutes', "
+                "UPDATE attempts SET deadline_at = now() - interval '1 minute', "
                 "lease_until = now() - interval '10 seconds' WHERE id = 2"
             )
         )
@@ -175,13 +175,13 @@ def test_poison_attempt_stops_at_three_takeovers_with_worker_lost_and_respects_d
     detail2 = runs.get_run(db, OWNER, 2)
     assert (detail2["status"], detail2["attempts"][0]["error"]) == ("failed", "deadline_exceeded")
 
-    # 临近 20 分钟上限（剩 0.15s）接管，但等行锁跨过截止点：拿到锁后重取时钟必须当场拒领
+    # 离截止时间只剩 0.15 秒时接管，但等行锁跨过了它：拿到锁后重取时钟必须当场拒领
     submit(db, key="lock-cross-deadline")
     assert lease.claim(db, 3, "worker-init") is not None
     with db.begin() as conn:
         conn.execute(
             text(
-                "UPDATE attempts SET started_at = clock_timestamp() - interval '1199.85 seconds', "
+                "UPDATE attempts SET deadline_at = clock_timestamp() + interval '0.15 seconds', "
                 "lease_until = clock_timestamp() - interval '5 seconds' WHERE id = 3"
             )
         )
@@ -203,7 +203,7 @@ def test_poison_attempt_stops_at_three_takeovers_with_worker_lost_and_respects_d
         target=lambda: claimed_result.append(lease.claim(db, 3, "worker-late")), daemon=True
     )
     claimer.start()
-    time.sleep(0.25)  # 让 claim() 在等锁期间跨过 1200 秒整题截止时刻
+    time.sleep(0.25)  # 让 claim() 在等锁期间跨过截止时间
     release_lock.set()
     holder.join(timeout=2.0)
     claimer.join(timeout=2.0)

@@ -1,5 +1,7 @@
 /*
- * 一道题的页面：/runs/:id。
+ * 一个对话的页面：/runs/:id，id 是第一轮的编号。大多数对话只有一轮，就是一道题。
+ * 最后一轮由 RunView 显示，能重新生成、停止、追问；前面的各轮由 EarlierRound 显示（EarlierRound.tsx），只能看。
+ * 下面两步说的是最后一轮：
  *   1. 先用 GET /runs/{id} 取题目本身（问题、模型、提交时间）。run 不存在（或不是自己的）时后端返回 404，显示“找不到”。
  *   2. 再由 RunView 订阅 SSE（useRunStream），从 seq 0 开始收：已经发生过的事件服务端一次补发完，
  *      之后的边发生边推。所以刷新页面、从历史列表点进来、正在执行中，都是同一条代码路径。
@@ -11,7 +13,6 @@ import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } fro
 import {
   type AnswerFormat,
   ApiError,
-  type AttemptOut,
   cancelRun,
   getRun,
   getSessionVersion,
@@ -19,24 +20,26 @@ import {
   type RunDetail,
   type RunSummary,
 } from '../api'
+import { secondsOf } from '../callLedger'
 import { citationsOf, searchedDocsOf } from '../citations'
 import { Answer } from '../components/Answer'
 import { StandaloneCallLedger } from '../components/CallLedger'
 import { Composer } from '../components/Composer'
+import { Ask, EarlierRound, type Finished, type ShownSources } from '../components/EarlierRound'
 import { Cancelled, Failure } from '../components/Failure'
 import { Icon } from '../components/Icons'
 import { Sources } from '../components/Sources'
 import { Work } from '../components/Work'
 import { FOLD_DELAY_MS, FOLD_MS } from '../motion'
+import { navigate } from '../router'
 import { type Attempt, understoodOf, USER_ACTIVE_LIMIT } from '../timeline'
 import { useRunStream } from '../useRunStream'
 import { NotFound } from './NotFound'
 
-type Loaded = { run: RunDetail } | { error: ApiError }
+// run 是最后一轮；finished 是在这个页面上看着跑完的前几轮，追问后直接接着显示，不用重新取
+type Loaded = { run: RunDetail; finished: Map<number, Finished> } | { error: ApiError }
 
-function formatTime(iso: string): string {
-  return new Date(iso).toLocaleString('zh-CN', { hour12: false })
-}
+const NONE_FINISHED = new Map<number, Finished>()
 
 interface Props {
   runId: number
@@ -54,14 +57,45 @@ export function RunPage({ runId, runs, onCreated, onRunsChanged, onQuotaChanged 
   useEffect(() => {
     let current = true // 请求返回前用户已经切到别的题，就丢弃这次结果
     // 步骤全部由下方 SSE 事件流补发，这里传 includeSteps: false 省去几百 KB 重复步骤 JSON
-    getRun(runId, { includeSteps: false }).then(
-      (run) => current && setLoaded({ run }),
-      (error: ApiError) => current && setLoaded({ error }),
-    )
+    async function load() {
+      let run = await getRun(runId, { includeSteps: false })
+      if (run.turn_no > 1) {
+        // 打开的是中间某一轮的地址：统一换成第一轮的，和左栏的条目对得上
+        if (current) {
+          navigate(`/runs/${run.rounds[0].run_id}`, { replace: true })
+        }
+        return
+      }
+      if (run.rounds.length > 1) {
+        run = await getRun(run.rounds.at(-1)!.run_id, { includeSteps: false })
+      }
+      if (current) {
+        setLoaded({ run, finished: NONE_FINISHED })
+      }
+    }
+    load().catch((error: ApiError) => current && setLoaded({ error }))
     return () => {
       current = false
     }
   }, [runId])
+
+  /** 追问提交成功：取新的一轮，刚跑完的这一轮接着显示在它上面 */
+  async function onFollowedUp(newRunId: number, last: Finished) {
+    const version = getSessionVersion()
+    onRunsChanged()
+    onQuotaChanged()
+    const run = await getRun(newRunId, { includeSteps: false }).catch((error: ApiError) => error)
+    if (getSessionVersion() !== version) {
+      return
+    }
+    setLoaded((prev) => {
+      if (run instanceof ApiError) {
+        return { error: run }
+      }
+      const before = prev && 'finished' in prev ? prev.finished : NONE_FINISHED
+      return { run, finished: new Map(before).set(last.run.id, last) }
+    })
+  }
 
   if (!loaded) {
     // 题目本身还没取到（GET /runs/{id} 带着全部步骤，慢网络下要好几秒，V11 实测 7 秒）
@@ -86,10 +120,13 @@ export function RunPage({ runId, runs, onCreated, onRunsChanged, onQuotaChanged 
   }
   return (
     <RunView
+      key={loaded.run.id} // 追问后换成新的一轮：事件流、出场动画都从头开始
       run={loaded.run}
+      finished={loaded.finished}
       runs={runs}
       openedAt={openedAt}
       onCreated={onCreated}
+      onFollowedUp={(newRunId, last) => void onFollowedUp(newRunId, last)}
       onRunsChanged={onRunsChanged}
       onQuotaChanged={onQuotaChanged}
     />
@@ -114,14 +151,19 @@ function Loading({ since }: { since: number }) {
 
 interface ViewProps {
   run: RunDetail
+  finished: Map<number, Finished>
   runs: RunSummary[]
   openedAt: number // 打开这道题的时刻（performance.now），给“加载中…”算延迟
   onCreated: (runId: number) => void
+  onFollowedUp: (newRunId: number, last: Finished) => void
   onRunsChanged: () => void
   onQuotaChanged: () => void
 }
 
-function RunView({ run, runs, openedAt, onCreated, onRunsChanged, onQuotaChanged }: ViewProps) {
+function RunView({
+  run, finished, runs, openedAt, onCreated, onFollowedUp, onRunsChanged, onQuotaChanged,
+}: ViewProps) {
+  const conversationId = run.rounds[0].run_id
   const [actionError, setActionError] = useState('') // 重新生成 / 停止失败（409 等）的提示
   const [cancelling, setCancelling] = useState(false)
   // 打开页面时题目还在执行：等它结束要刷新左侧列表的状态点。打开时已结束的题不用（列表本来就是对的）
@@ -130,6 +172,7 @@ function RunView({ run, runs, openedAt, onCreated, onRunsChanged, onQuotaChanged
   // 用已成功应用的请求序号防止旧响应倒灌覆盖新结果（后发补刷失败时不丢弃先发成功响应），
   // 并在刚进入终态时延迟 650ms 补刷一次，兜住取消/失败后 worker 迟到落库的最后一笔账单。
   const [times, setTimes] = useState(run.attempts)
+  const [canFollowUp, setCanFollowUp] = useState(run.can_follow_up)
   const metaReqSeq = useRef(0)
   const appliedMetaSeq = useRef(0)
   const lastAutoRefreshAt = useRef(-Infinity)
@@ -142,6 +185,7 @@ function RunView({ run, runs, openedAt, onCreated, onRunsChanged, onQuotaChanged
         if (seq > appliedMetaSeq.current && getSessionVersion() === version) {
           appliedMetaSeq.current = seq
           setTimes(r.attempts)
+          setCanFollowUp(r.can_follow_up)
         }
       },
       () => {},
@@ -180,6 +224,14 @@ function RunView({ run, runs, openedAt, onCreated, onRunsChanged, onQuotaChanged
   const [sourceAttemptId, setSourceAttemptId] = useState<number>()
   const [linked, setLinked] = useState<number | null>(null) // 鼠标停在哪个引用上：[n] 和旁注一起高亮
   const [flash, setFlash] = useState({ no: 0, count: 0 }) // 点了哪个 [n]：对应旁注展开并闪一下
+  const [earlier, setEarlier] = useState<ShownSources | null>(null) // 右栏显示前面某一轮的来源；空 = 最后一轮
+
+  /** 点了某一轮回答里的 [n]：右栏换成那一轮的来源，对应卡片展开并闪一下 */
+  function onCiteClick(no: number, from: ShownSources | null) {
+    setEarlier(from)
+    setLinked(null)
+    setFlash((f) => ({ no, count: f.count + 1 }))
+  }
 
   /**
    * 重新生成：后端新建一次执行（旧的执行和步骤都保留），前端重新打开事件流，从已收到的最后一个 seq 之后接着收。
@@ -303,6 +355,7 @@ function RunView({ run, runs, openedAt, onCreated, onRunsChanged, onQuotaChanged
   if (latest?.id !== sourceAttemptId) {
     // 每次执行的引用都从 [1] 开始编号，换轮时同时清掉上一轮的悬停和点击状态。
     setSourceAttemptId(latest?.id)
+    setEarlier(null)
     setLinked(null)
     setFlash({ no: 0, count: 0 })
   }
@@ -311,7 +364,7 @@ function RunView({ run, runs, openedAt, onCreated, onRunsChanged, onQuotaChanged
   // 新提交按 run.id 先来后到，自动重试无法单凭 run.id 断定与新 queued 题的先后则不贸然算在前面
   const aheadActive = runs.filter(
     (r) =>
-      r.id !== run.id &&
+      r.id !== conversationId &&
       (r.status === 'running' ||
         (r.status === 'queued' &&
           (latest?.trigger === 'regenerate' || (latest?.trigger !== 'retry' && r.id < run.id)))),
@@ -348,6 +401,19 @@ function RunView({ run, runs, openedAt, onCreated, onRunsChanged, onQuotaChanged
     tailAttempt && !settledEarly?.has(tailAttempt.no)
       ? tailAttempt.status === 'queued' || tailAttempt.status === 'running'
       : run.status === 'queued' || run.status === 'running'
+  // 刚结束时，能不能追问要等上面的 refreshMeta 取回来才知道。这一小会儿先不让提交，
+  // 否则用户提前打好的“那母公司呢”会当成一道新题发出去
+  const unknown = tailAttempt !== undefined &&
+    times.find((t) => t.attempt_no === tailAttempt.no)?.status !== tailAttempt.status
+
+  // 输入框：这一轮跑完了是追问；还在跑就先等着；自训模型、第一轮就没跑完的，只能另问一道新题
+  const composer = canFollowUp
+    ? { conversationId, placeholder: '接着追问…' }
+    : isActive || unknown
+      ? { disabled: true, placeholder: '等这一轮结束后再接着问' }
+      : run.rounds.length > 1
+        ? { disabled: true, placeholder: '这一轮没有跑完，重新生成后可以接着追问' }
+        : {}
 
   return (
     <>
@@ -373,97 +439,114 @@ function RunView({ run, runs, openedAt, onCreated, onRunsChanged, onQuotaChanged
           </button>
         </header>
         <div className="thread" ref={thread}>
-          <div className="ask">
-            <span className="ask-meta">提问 · {formatTime(run.created_at)}</span>
-            <h1 className="bubble">{run.question}</h1>
-          </div>
-          {attempts.map((attempt) => {
-            const isLatest = attempt === latest
-            const meta = times.find((t) => t.attempt_no === attempt.no)
-            const attemptModel = attempt.model ?? meta?.model ?? run.model
-            const retryTag =
-              attempt.trigger === 'regenerate'
-                ? '（重新生成）'
-                : attempt.trigger === 'retry'
-                  ? attemptModel !== run.model
-                    ? `（自动重试 · ${attemptModel}）`
-                    : '（自动重试）'
-                  : ''
-            return (
-              <div className="attempt" key={attempt.id}>
-                {attempts.length > 1 && (
-                  <div className="attempt-head">
-                    第 {attempt.no} 次执行{retryTag}
-                  </div>
-                )}
-                <Work
-                  attempt={attempt}
-                  watched={watched(attempt)}
-                  citeNos={isLatest ? citeNos : NO_CITES}
-                  understanding={isLatest && attempt.status === 'running' && !understood && run.title === null}
-                  atUserLimit={isLatest && atUserLimit}
-                />
-                {attempt.status === 'failed' && (
-                  <>
-                    <Failure
-                      error={attempt.error}
-                      steps={attempt.steps.length}
-                      retrying={attempt.willRetry}
-                    />
-                    <StandaloneCallLedger
-                      calls={meta?.llm_calls ?? []}
-                      steps={attempt.steps}
-                      onExpand={refreshMeta}
-                    />
-                  </>
-                )}
-                {attempt.status === 'cancelled' && (
-                  <>
-                    <Cancelled steps={attempt.steps.length} />
-                    <StandaloneCallLedger
-                      calls={meta?.llm_calls ?? []}
-                      steps={attempt.steps}
-                      onExpand={refreshMeta}
-                    />
-                  </>
-                )}
-                {/* 撰写完（执行结束）才显示回答：先结论、再逐字出现的正文（Answer.tsx） */}
-                {attempt.status === 'completed' && (
-                  <Answer
+          {run.rounds.slice(0, -1).map((round, i) => (
+            <EarlierRound
+              key={round.run_id}
+              round={round}
+              first={i === 0}
+              finished={finished.get(round.run_id)}
+              shown={earlier?.runId === round.run_id}
+              linked={linked}
+              onCiteHover={setLinked}
+              onCiteClick={onCiteClick}
+            />
+          ))}
+          <section className={earlier ? 'round' : 'round is-shown'}>
+            <Ask question={run.question} at={run.created_at} first={run.turn_no === 1} />
+            {attempts.map((attempt) => {
+              const isLatest = attempt === latest
+              const meta = times.find((t) => t.attempt_no === attempt.no)
+              const attemptModel = attempt.model ?? meta?.model ?? run.model
+              const retryTag =
+                attempt.trigger === 'regenerate'
+                  ? '（重新生成）'
+                  : attempt.trigger === 'retry'
+                    ? attemptModel !== run.model
+                      ? `（自动重试 · ${attemptModel}）`
+                      : '（自动重试）'
+                    : ''
+              return (
+                <div className="attempt" key={attempt.id}>
+                  {attempts.length > 1 && (
+                    <div className="attempt-head">
+                      第 {attempt.no} 次执行{retryTag}
+                    </div>
+                  )}
+                  <Work
                     attempt={attempt}
                     watched={watched(attempt)}
-                    // 交的答案和猜的格式对不上、按文本收下了（worker.py）：这次的回答也按文本显示
-                    format={attempt.final?.answer_format_fallback ? 'text' : format}
-                    label={label}
-                    options={run.options}
-                    model={attemptModel}
-                    seconds={secondsOf(meta)}
-                    calls={meta?.llm_calls}
-                    onExpandCalls={refreshMeta}
-                    citations={isLatest ? citations : null}
-                    linked={linked}
-                    onCiteHover={setLinked}
-                    onCiteClick={(no) => setFlash((f) => ({ no, count: f.count + 1 }))}
+                    citeNos={isLatest ? citeNos : NO_CITES}
+                    understanding={isLatest && attempt.status === 'running' && !understood && run.title === null}
+                    atUserLimit={isLatest && atUserLimit}
                   />
-                )}
-              </div>
-            )
-          })}
-          {loading && <Loading since={openedAt} />}
-          {actionError && (
-            <p className="form-error" role="alert">
-              <Icon name="alert" />
-              {actionError}
-            </p>
-          )}
+                  {attempt.status === 'failed' && (
+                    <>
+                      <Failure
+                        error={attempt.error}
+                        steps={attempt.steps.length}
+                        retrying={attempt.willRetry}
+                      />
+                      <StandaloneCallLedger
+                        calls={meta?.llm_calls ?? []}
+                        steps={attempt.steps}
+                        onExpand={refreshMeta}
+                      />
+                    </>
+                  )}
+                  {attempt.status === 'cancelled' && (
+                    <>
+                      <Cancelled steps={attempt.steps.length} />
+                      <StandaloneCallLedger
+                        calls={meta?.llm_calls ?? []}
+                        steps={attempt.steps}
+                        onExpand={refreshMeta}
+                      />
+                    </>
+                  )}
+                  {/* 撰写完（执行结束）才显示回答：先结论、再逐字出现的正文（Answer.tsx） */}
+                  {attempt.status === 'completed' && (
+                    <Answer
+                      attempt={attempt}
+                      watched={watched(attempt)}
+                      // 交的答案和猜的格式对不上、按文本收下了（worker.py）：这次的回答也按文本显示
+                      format={attempt.final?.answer_format_fallback ? 'text' : format}
+                      label={label}
+                      options={run.options}
+                      model={attemptModel}
+                      seconds={secondsOf(meta)}
+                      calls={meta?.llm_calls}
+                      onExpandCalls={refreshMeta}
+                      citations={isLatest ? citations : null}
+                      linked={earlier ? null : linked}
+                      onCiteHover={(no) => !earlier && setLinked(no)}
+                      onCiteClick={(no) => onCiteClick(no, null)}
+                    />
+                  )}
+                </div>
+              )
+            })}
+            {loading && <Loading since={openedAt} />}
+            {actionError && (
+              <p className="form-error" role="alert">
+                <Icon name="alert" />
+                {actionError}
+              </p>
+            )}
+          </section>
         </div>
-        <Composer onCreated={onCreated} onQuotaChanged={onQuotaChanged} />
+        <Composer
+          {...composer}
+          onCreated={(id) =>
+            canFollowUp ? onFollowedUp(id, { run: { ...run, attempts: times }, timeline }) : onCreated(id)
+          }
+          onQuotaChanged={onQuotaChanged}
+        />
       </main>
       <Sources
-        attemptId={latest?.id}
-        citations={citations}
-        others={others}
-        live={latest?.status === 'running' || latest?.status === 'queued'}
+        attemptId={earlier?.attemptId ?? latest?.id}
+        citations={earlier?.citations ?? citations}
+        others={earlier?.others ?? others}
+        live={!earlier && (latest?.status === 'running' || latest?.status === 'queued')}
         waiting={latest === undefined}
         caughtUp={caughtUp}
         thread={thread}
@@ -476,14 +559,6 @@ function RunView({ run, runs, openedAt, onCreated, onRunsChanged, onQuotaChanged
 }
 
 const NO_CITES = new Map<number, number>()
-
-/** 一次执行从 worker 领取到结束用了多少秒；还没结束（或没取到时间）为 null */
-function secondsOf(attempt: AttemptOut | undefined): number | null {
-  if (!attempt?.started_at || !attempt.finished_at) {
-    return null
-  }
-  return (Date.parse(attempt.finished_at) - Date.parse(attempt.started_at)) / 1000
-}
 
 /** 当前负责滚动的元素：简洁风宽屏时是 .app，窄屏时 .app 不滚动，滚的是整个页面 */
 function scroller(): Element {

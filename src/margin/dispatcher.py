@@ -62,6 +62,7 @@ CLEAN_EVERY_SECONDS = 600  # 每 10 分钟清理一次已结束执行留下的�
 BACKLOG_WARN_SECONDS = 120  # RabbitMQ 里就绪数连续 2 分钟不为 0：记 warning（M6 接告警）
 TASK_QUEUE = "celery"  # Celery 默认的任务队列名；worker 和 dispatcher 都没改过它
 DEFAULT_USER_MAX_ACTIVE = 3  # 每个用户最多同时有几道题在途（配置项 user_max_active_runs）
+RESEARCH_MAX_ACTIVE = 2  # 深度调研全站同时最多几个：一个要占 Worker 半小时左右
 DEFAULT_WORKER_CONCURRENCY = 4  # 单个 worker 容器默认子进程数（配置项 worker_concurrency）
 
 
@@ -102,6 +103,11 @@ def free_slots(session: Session, capacity: int) -> int:
 def _eligible_pending_outbox(user_max_active: int) -> Subquery:
     """找出每个用户排进前 user_max_active 名、目前还在 outbox 待投递（含过期补投待接管）的记录。
 
+    普通问答和深度调研分开排：深度调研每人本来就只能有 1 个，不占普通问答的 3 个。
+
+    深度调研另有一条：全站同时最多 RESEARCH_MAX_ACTIVE 个，免得把 Worker 全占满，普通问答没人做。
+    已经在跑的（租约过期、等接管）本来就占着名额，照发；还没开始的，已占的加上自己的排位不能超。
+
     为什么按“该用户全部未结束的 attempt（running + pending）”统一排号 user_pos：
         1. 前 3 道只要还没结束（不管是正在跑、租约刚过期等接管、已发 MQ 等认领、还是退避重发），
            第 4 道就一直是第 4 名，绝不会趁第 3 道崩溃等接管的空档越位发出；
@@ -113,26 +119,52 @@ def _eligible_pending_outbox(user_max_active: int) -> Subquery:
             Attempt.id.label("attempt_id"),
             Run.owner_id.label("owner_id"),
             func.row_number()
-            .over(partition_by=Run.owner_id, order_by=Attempt.id)
+            .over(partition_by=(Run.owner_id, Run.kind), order_by=Attempt.id)
             .label("user_pos"),
         )
         .join(Run, Run.id == Attempt.run_id)
         .where(Attempt.status.in_(["running", "pending"]))
         .subquery("unfinished")
     )
-    return (
+    waiting = (
         select(
             Outbox.id.label("outbox_id"),
             Outbox.next_attempt_at.label("next_attempt_at"),
             unfinished.c.owner_id.label("owner_id"),
+            Attempt.status.label("status"),
+            Run.kind.label("kind"),
+            func.row_number()
+            .over(partition_by=(Run.kind, Attempt.status), order_by=Outbox.id)
+            .label("kind_pos"),
         )
         .join(unfinished, unfinished.c.attempt_id == Outbox.attempt_id)
         .join(Attempt, Attempt.id == Outbox.attempt_id)
+        .join(Run, Run.id == Attempt.run_id)
         .where(
             unfinished.c.user_pos <= user_max_active,
             Outbox.status == "pending",
             _awaiting_claim_condition(),
         )
+        .subquery("waiting")
+    )
+    research_active = (
+        select(func.count(func.distinct(Attempt.id)))
+        .join(Run, Run.id == Attempt.run_id)
+        .outerjoin(Outbox, and_(Outbox.attempt_id == Attempt.id, Outbox.status == "sent"))
+        .where(
+            Run.kind == "research",
+            or_(Attempt.status == "running",
+                and_(Attempt.status == "pending", Outbox.id.is_not(None))),
+        )
+        .scalar_subquery()
+    )
+    return (
+        select(waiting.c.outbox_id, waiting.c.next_attempt_at, waiting.c.owner_id)
+        .where(or_(
+            waiting.c.kind != "research",
+            waiting.c.status == "running",
+            research_active + waiting.c.kind_pos <= RESEARCH_MAX_ACTIVE,
+        ))
         .subquery("eligible")
     )
 
@@ -480,6 +512,9 @@ def inspect_once(
     if expired_failed:
         metrics.LEASE_EXPIRED_TERMINAL_TOTAL.inc(len(expired_failed))
         log.error("租约过期且已达接管或总时长上限，判为失败：attempt %s", expired_failed)
+    unconfirmed = lease.cancel_unconfirmed(engine)
+    if unconfirmed:
+        log.info("超过 24 小时没有确认清单，取消：attempt %s", unconfirmed)
     queue = read_queue_state(broker_url)
     resent, failed = resend_lost(engine, queue)
     if resent:

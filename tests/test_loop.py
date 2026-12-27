@@ -470,8 +470,8 @@ def test_several_tools_in_one_turn_run_in_order_and_go_back_together(make_regist
     check_every_call_has_a_result(llm.requests[1]["messages"])
 
 
-def test_note_written_in_the_middle_of_a_turn_keeps_later_results(make_registry):
-    """一轮里先写笔记再搜索：压缩要等整轮做完，而且搜索结果要留下——笔记里没有它。"""
+def test_note_in_the_middle_of_a_turn_keeps_results_of_the_other_tools(make_registry):
+    """一轮里同时阅读、写笔记、搜索：写笔记时模型还没看到另外两个的结果，压缩后要留下它们。"""
     llm = FakeLLM([
         call("search_docs", query="甲公司"),
         calls(call("read_section", doc_id="jia_2023", block_id="jia_2023_b0001"),
@@ -482,8 +482,8 @@ def test_note_written_in_the_middle_of_a_turn_keeps_later_results(make_registry)
     run_episode(TASK, llm, make_registry(TASK), harness_version="multi_tool")
 
     after = llm.requests[2]["messages"]
-    assert [m["role"] for m in after] == ["system", "user", "user", "assistant", "tool"]
-    assert "yi_bond" in after[-1]["content"]
+    assert [m["role"] for m in after] == ["system", "user", "user", "assistant", "tool", "tool"]
+    assert "120.5亿元" in after[-2]["content"] and "yi_bond" in after[-1]["content"]
     check_every_call_has_a_result(after)
 
 
@@ -499,6 +499,16 @@ def test_tools_after_finalize_in_the_same_turn_are_not_executed(make_registry):
     assert [s.tool_name for s in trace.steps] == ["search_docs", "finalize", "finalize"]
     assert "not_executed" in llm.requests[2]["messages"][-1]["content"]
     check_every_call_has_a_result(llm.requests[2]["messages"])
+
+
+def test_every_call_has_a_result_when_a_turn_is_stopped_halfway(make_registry):
+    """一轮的中途触发停止条件：没执行的工具也要有结果，这些消息下一轮追问还会发给模型。"""
+    bad = call("read_section", doc_id="没有这份", block_id="x")
+    llm = FakeLLM([call("search_docs", query="甲公司"), bad, bad,
+                   calls(bad, call("compute", expression="1+1"))])
+    trace = run_episode(TASK, llm, make_registry(TASK), harness_version="multi_tool")
+    assert trace.violation is not None
+    check_every_call_has_a_result(trace.messages)
 
 
 def test_self_trained_model_still_stops_on_two_tools(make_registry):

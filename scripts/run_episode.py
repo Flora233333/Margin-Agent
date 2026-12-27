@@ -23,7 +23,7 @@ import json
 import time
 from pathlib import Path
 
-from margin.assembly import build_llm, build_retriever
+from margin.assembly import build_llm, build_retriever, harness_version_of
 from margin.graph import run_episode
 from margin.harness import build_registry
 from margin.settings import get_settings
@@ -69,6 +69,7 @@ def main() -> None:
 
     started = time.monotonic()
     trace = run_episode(task, llm, build_registry(task, corpus, retriever),
+                        harness_version=harness_version_of(settings, model),
                         on_delta=show_delta if args.stream else None)
     total_seconds = time.monotonic() - started
 

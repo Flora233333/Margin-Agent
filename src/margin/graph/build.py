@@ -26,7 +26,7 @@ from .state import EpisodeGraphState
 
 
 class CorpusChanged(Exception):
-    """断点是用旧版语料跑出来的：段落编号可能已经指向别的内容，不能接着跑。"""
+    """文档换了新版：断点里的段落编号可能已经指向别的内容，或者选中的文档已经停用，不能接着跑。"""
 
     error_code = "documents_updated"
 
@@ -111,8 +111,9 @@ def run_episode(
     should_stop: ShouldStop | None = None,
 ) -> Trace:
     """离线解一道题：不写回答、不存断点。线上由 worker 直接用 run_qa。"""
-    nodes = EpisodeNodes(task, llm, registry, harness_version, max_turns, max_note_updates,
-                         max_tokens, on_delta, on_step, should_stop)
+    nodes = EpisodeNodes(task, llm, registry, harness_version, max_turns=max_turns,
+                         max_note_updates=max_note_updates, max_tokens=max_tokens,
+                         on_delta=on_delta, on_step=on_step, should_stop=should_stop)
     state = run_qa(nodes, write_answer=False)
     return Trace(task, state["messages"], nodes.ordered_steps(), nodes.usage,
                  state["final"], state["violation"])

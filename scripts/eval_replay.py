@@ -31,7 +31,7 @@ from typing import Any
 
 import httpx
 
-from margin.assembly import LOCAL_SAMPLING
+from margin.assembly import LOCAL_SAMPLING, harness_version_of
 from margin.eval import (
     format_comparison_markdown,
     format_eval_markdown,
@@ -251,7 +251,7 @@ def replay_batch(
     metadata = {
         "host_git_commit": host_commit,
         "worker_git_commit": args.worker_commit or host_commit,
-        "harness_version": args.harness_version or settings.harness_version,
+        "harness_version": args.harness_version or harness_version_of(settings, args.model),
         "sampling": json.dumps(sampling_desc, ensure_ascii=False),
         "replay_elapsed_seconds": replay_elapsed,
         "observed_at": observed_at,
@@ -320,7 +320,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--worker-commit", default="", help="容器内实际运行的 Worker Git commit")
     parser.add_argument(
         "--harness-version",
-        choices=("", "rc6c", "rc6c_v2"),
+        choices=("", "rc6c", "rc6c_v2", "multi_tool"),
         default="",
         help=(
             "记录容器实际运行的协议版本（rc6c 或 rc6c_v2，仅写元数据；"

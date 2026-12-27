@@ -79,13 +79,14 @@ def delete_finished(engine: Engine) -> int:
     """删掉已经结束的执行留下的断点，返回删了几次执行的。
 
     正常情况下 Worker 写完最终结果就删（worker.py）。这里收拾漏掉的：Worker 在删之前崩溃了，
-    或者任务失败、被用户停止。没有对应 attempt 的断点也删（例如整道题被删掉了）。
+    或者任务失败、被用户停止。等用户确认的（waiting）还要接着跑，不能删。
+    没有对应 attempt 的断点也删（例如整道题被删掉了）。
     """
     with engine.begin() as conn:
         threads = conn.execute(text(
             f"SELECT DISTINCT thread_id FROM {SCHEMA}.checkpoints c WHERE NOT EXISTS ("
             " SELECT 1 FROM attempts a WHERE a.id::text = c.thread_id"
-            " AND a.status IN ('pending', 'running'))"
+            " AND a.status IN ('pending', 'running', 'waiting'))"
         )).scalars().all()
         # 和 PostgresSaver.delete_thread 按同样的先后删：Worker 可能正在删同一份，顺序相反会互相等
         for table in ("checkpoints", "checkpoint_blobs", "checkpoint_writes"):

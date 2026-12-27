@@ -44,7 +44,7 @@ class EpisodeGraphState(TypedDict, total=False):
     reply: dict[str, Any]  # 这一轮的思考、耗时、token 用量，写步骤时要用
     calls: list[dict[str, Any]]
     next_call: int
-    noted_at: int | None  # 这一轮第几个调用写成了笔记；整轮执行完再压缩上下文
+    noted: bool  # 这一轮写成了笔记；整轮执行完再压缩上下文
     step_no: int  # 下一次工具调用的编号
     counters: dict[str, Any]  # 停止条件用的计数（harness/turn.py）
     # ---- 结果 ----

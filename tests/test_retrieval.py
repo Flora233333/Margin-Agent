@@ -57,3 +57,13 @@ def test_query_embedding_request_matches_rc6c_format():
     assert client.embed_query("营业收入") == [0.6, 0.8]
     assert sent == [{"model": "rc6-local-qwen3emb06b-q8_0-v2",
                      "input": [QUERY_INSTRUCTION + " 营业收入"]}]
+
+
+def test_scoped_search_never_shows_other_documents(retriever):
+    """用户限定了文档：每一路都不能带出范围外的，否则模型能读到、引用别家公司的内容。"""
+    scoped = retriever.scoped(["jia_2022"])
+    found = scoped.search_docs("甲公司 营业收入 22乙债01")
+    assert [row["doc_id"] for row in found["results"]] == ["jia_2022"]
+    assert {row["doc_id"] for rows in found["routes"].values() for row in rows} == {"jia_2022"}
+    # 共用索引，不能影响别的题
+    assert len(retriever.search_docs("甲公司 营业收入")["results"]) > 1

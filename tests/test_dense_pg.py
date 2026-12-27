@@ -58,6 +58,14 @@ def test_dense_search_ranks_blocks_by_cosine_similarity(db):
     assert results[0][2] == pytest.approx(float(unit(1, 0.1) @ unit(1, 0)), abs=1e-6)
 
 
+def test_dense_search_limited_to_chosen_documents(db):
+    """用户限定了文档：范围外的段落再像也不能出现。"""
+    document_ids = {"a": add_document(db, "a", [unit(1, 0)]),
+                    "b": add_document(db, "b", [unit(0, 1)])}
+    searcher = DenseSearcher(db, FakeEmbedder(unit(1, 0)), document_ids).scoped({"b"})
+    assert [doc_id for doc_id, _, _ in searcher.search("营业收入", limit=5)] == ["b"]
+
+
 def test_dense_search_ignores_versions_not_in_memory_and_blocks_without_vector(db):
     """库里已经写入新版文档、还有一段没补上向量：只能返回本进程内存里那一版、而且有向量的段落，
     否则会拿到内存里没有的段落编号，或者在没有向量的行上报错。"""

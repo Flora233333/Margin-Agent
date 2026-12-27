@@ -44,7 +44,7 @@ from sqlalchemy import (
     text,
     true,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 # Qwen3-Embedding-0.6B 的向量维度
@@ -93,7 +93,13 @@ class LoginSession(Base):
 class Run(Base):
     __tablename__ = "runs"
     # 同一个用户的同一个幂等键只能有一个 run：重复提交时插入会撞上这个唯一约束
-    __table_args__ = (UniqueConstraint("owner_id", "idempotency_key"),)
+    __table_args__ = (
+        UniqueConstraint("owner_id", "idempotency_key"),
+        CheckConstraint("kind IN ('qa', 'research')", name="ck_runs_kind"),
+        # 两个标签页同时追问时，只有一个能写成这一轮（迁移 0015）
+        Index("ux_runs_conversation_turn", "conversation_id", "turn_no", unique=True,
+              postgresql_where=text("conversation_id IS NOT NULL")),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     owner_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
@@ -111,6 +117,15 @@ class Run(Base):
     # 没有引用就交答案时，finalize 提醒一次（迁移 0005）；评测回放关闭
     require_citation: Mapped[bool] = mapped_column(server_default=true())
     model: Mapped[str] = mapped_column(Text)
+    kind: Mapped[str] = mapped_column(Text, server_default="qa")  # qa 普通问答 / research 深度调研
+    # 只查这些文档；空 = 全部公共文档。深度调研在用户确认后写入，不能为空。
+    # 数组不能建外键：文档删除后会留下查不到的编号，这时要报错，不能退回去查全部公共文档
+    document_ids: Mapped[list[int] | None] = mapped_column(ARRAY(BigInteger))
+    # 深度调研的清单：{"proposed": [...], "confirmed": [...], "documents": [...]}
+    checklist: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    # 多轮问答：对话第一轮的编号（第一轮自己为空），以及这是第几轮
+    conversation_id: Mapped[int | None] = mapped_column(ForeignKey("runs.id", ondelete="CASCADE"))
+    turn_no: Mapped[int] = mapped_column(server_default="1")
     status: Mapped[str] = mapped_column(Text, server_default="queued")
     # 这个 run 已分配到的最大事件序号。分配新序号 = 把它加 1（会锁住这一行），
     # 所以同一个 run 的事件序号按提交顺序连续递增，见 runs.add_event
@@ -133,6 +148,9 @@ class Attempt(Base):
         # 监控要查“最近 5 分钟已结束的 attempt”（metrics.py）：部分索引只收录已结束的行（迁移 0012）
         Index("ix_attempts_finished_at", "finished_at",
               postgresql_where=text("finished_at IS NOT NULL")),
+        # 巡检要找“等用户确认，但已经超过 24 小时”的 attempt
+        Index("ix_attempts_waiting_deadline", "deadline_at",
+              postgresql_where=text("status = 'waiting'")),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -140,11 +158,18 @@ class Attempt(Base):
     attempt_no: Mapped[int]  # 第几次执行：1、2、3……
     trigger: Mapped[str] = mapped_column(Text)  # submit（首次提交）/ regenerate（用户重新生成）
     model: Mapped[str] = mapped_column(Text)
+    # pending → running → completed / failed / cancelled；深度调研中途有 waiting（等用户确认清单）
     status: Mapped[str] = mapped_column(Text, server_default="pending")
     # ---- 租约（见 lease.py）----
     lease_owner: Mapped[str | None] = mapped_column(Text)  # 哪个 worker 进程，如 "host:1234"
     lease_epoch: Mapped[int] = mapped_column(server_default="0")  # 第几代执行权，每次领取 +1
     lease_until: Mapped[datetime | None]  # 租约到期时间，worker 不断续租往后推
+    # 截止时间。running：第一次领取时写入，接管时不变；waiting：最晚什么时候确认
+    deadline_at: Mapped[datetime | None]
+    takeovers: Mapped[int] = mapped_column(server_default="0")  # 被接管过几次，最多 3 次
+    # ---- 深度调研的 token 预算还剩多少（budget.py）；普通问答为空 ----
+    search_tokens_left: Mapped[int | None]  # 查找
+    write_tokens_left: Mapped[int | None]  # 整理证据、写初稿、审核
     # 以前自己写的断点。改由 LangGraph 存以后（graph/）不再读写，等新版稳定后随迁移 0016 删除
     last_step: Mapped[int | None]
     checkpoint: Mapped[dict[str, Any] | None]
@@ -152,6 +177,8 @@ class Attempt(Base):
     final: Mapped[dict[str, Any] | None]  # finalize / escalate 的结果
     violation: Mapped[str | None] = mapped_column(Text)  # Harness 的停止原因，正常提交为空
     error: Mapped[str | None] = mapped_column(Text)  # 执行出错（网关报错、超时、租约过期）
+    # 跑完时的完整上下文，下一轮追问接着用（conversation.py）
+    context: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     started_at: Mapped[datetime | None]
     finished_at: Mapped[datetime | None]
@@ -199,6 +226,7 @@ class LLMCall(Base):
     attempt_id: Mapped[int] = mapped_column(ForeignKey("attempts.id"))
     lease_epoch: Mapped[int]  # 发起调用时 worker 持有的租约代次（区分原 worker 与接管 worker）
     purpose: Mapped[str] = mapped_column(Text)  # understand / harness / compose
+    item_no: Mapped[int] = mapped_column(server_default="0")  # 第几项；0 = 主流程
     step_no: Mapped[int | None]  # 主循环轮次 turn；understand 与 compose 为空
     turn_retry: Mapped[int] = mapped_column(server_default="0")  # 单轮超时/断流重做序号（0/1）
     http_retry: Mapped[int] = mapped_column(server_default="0")  # 网关退避重试序号（0..3）
@@ -207,11 +235,14 @@ class LLMCall(Base):
     wait_ms: Mapped[int]  # 在 Redis 信号量排队等名额的毫秒数
     # 流式首字延迟 TTFT（首个非空思考/正文/工具块；断流也保留已测得的值；非流式或首包前失败为空）
     first_token_ms: Mapped[int | None]
-    duration_ms: Mapped[int]  # 本次 HTTP 请求自身耗时（毫秒，不含 wait_ms）
+    # 本次 HTTP 请求自身耗时（毫秒，不含 wait_ms）；预扣了、还没有结果时为空
+    duration_ms: Mapped[int | None]
     # 未拿到 usage 时存 NULL，绝不填 0 污染均值
     prompt_tokens: Mapped[int | None]
     completion_tokens: Mapped[int | None]
-    status: Mapped[str] = mapped_column(Text)  # "ok" 或脱敏错误码（describe_error）
+    # "ok" 或脱敏错误码（describe_error）；"reserved" = 已经预扣 token、还没有结果
+    status: Mapped[str] = mapped_column(Text)
+    reserved_tokens: Mapped[int | None]  # 发请求前预扣了多少 token（只有深度调研）
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
 
@@ -303,6 +334,8 @@ class Document(Base):
     version: Mapped[int] = mapped_column(server_default="1")
     is_active: Mapped[bool] = mapped_column(server_default=false())
     title: Mapped[str] = mapped_column(Text)  # 参与 BM25 打分，改了会影响搜索结果
+    # 给人看的名字，例如“比亚迪 2025 年年度报告”；为空时显示 title
+    name: Mapped[str | None] = mapped_column(Text)
     scope: Mapped[str] = mapped_column(Text)  # public（公共）/ library（用户资料库）/ temp（临时）
     # pending / parsing / embedding（能用关键词搜，正在补向量）/ ready / failed / deleting
     status: Mapped[str] = mapped_column(Text)

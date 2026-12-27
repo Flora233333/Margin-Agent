@@ -14,6 +14,8 @@ RRF（Reciprocal Rank Fusion，倒数排名融合）：
 
 from __future__ import annotations
 
+import copy
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -53,6 +55,24 @@ class HybridRetriever:
         for row, block in enumerate(corpus.blocks):
             self.doc_rows.setdefault(str(block["doc_id"]), []).append(row)
         self.doc_rows = {k: np.asarray(v) for k, v in self.doc_rows.items()}
+        self.out_of_scope: np.ndarray | None = None  # 限定了文档范围时：哪些行不能搜到（scoped）
+
+    def scoped(self, doc_ids: Iterable[str]) -> HybridRetriever:
+        """只查这些文档的检索器。索引共用，不重建。
+
+        三路都在取前几名之前过滤：每一路的前 8 名会记进“可以阅读”的集合（tools/search.py），
+        只过滤最后的结果，范围外的文档照样能读到。
+        """
+        wanted = set(doc_ids)
+        view = copy.copy(self)
+        view.doc_rows = {doc_id: rows for doc_id, rows in self.doc_rows.items()
+                         if doc_id in wanted}
+        view.out_of_scope = np.ones(len(self.corpus.blocks), dtype=bool)
+        for rows in view.doc_rows.values():
+            view.out_of_scope[rows] = False
+        if self.dense is not None:
+            view.dense = self.dense.scoped(wanted)
+        return view
 
     @classmethod
     def create(
@@ -77,13 +97,17 @@ class HybridRetriever:
     def search_docs(self, query: str, top_k: int = 8) -> dict[str, Any]:
         routes = {"block_bm25": self._bm25_route(query)}
         if self.aliases is not None:
-            routes["exact_entity"] = self.aliases.search(query)[:ROUTE_LIMIT]
+            routes["exact_entity"] = [
+                row for row in self.aliases.search(query) if row["doc_id"] in self.doc_rows
+            ][:ROUTE_LIMIT]
         if self.dense is not None:
             routes["chroma_dense_block"] = self._dense_route(query)
         return {"routes": routes, "results": rrf_fuse(routes, top_k)}
 
     def _bm25_route(self, query: str) -> list[dict[str, Any]]:
         scores = self.bm25.scores(query)
+        if self.out_of_scope is not None:
+            scores[self.out_of_scope] = 0
         # 先取足够多的高分 block，再按文档去重，每个文档保留最高分的 block
         rows = [
             (str(self.corpus.blocks[i]["doc_id"]), str(self.corpus.blocks[i]["block_id"]),

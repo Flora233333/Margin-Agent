@@ -18,10 +18,13 @@ export type RunStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancell
 /** 页面只提交问题：答案格式由后端理解题目后判断，选项只给评测回放用（PLAN §5.8） */
 export interface RunCreate {
   question: string
+  conversation_id?: number // 追问：这个对话第一轮的编号
 }
 
+/** 左栏的一行是一个对话：编号、问题、标题是第一轮的，状态是最后一轮的 */
 export interface RunSummary {
   id: number
+  kind: string
   question: string
   title: string | null // 理解题目后的标题；还没理解完时为空，显示问题原句
   status: RunStatus
@@ -72,6 +75,12 @@ export interface AttemptOut {
   llm_calls?: LLMCallOut[]
 }
 
+export interface Round {
+  run_id: number
+  question: string
+  status: RunStatus
+}
+
 export interface RunDetail {
   id: number
   question: string
@@ -81,6 +90,9 @@ export interface RunDetail {
   answer_format: AnswerFormat | null // 调用方给定的格式（评测回放）；页面上提交的题为空
   guessed_format: AnswerFormat | null // 理解题目猜的格式
   model: string
+  turn_no: number // 这是对话的第几轮
+  rounds: Round[] // 这个对话的全部轮次，按先后排
+  can_follow_up: boolean // 这一轮跑完了，可以接着追问（自训模型不支持）
   status: RunStatus
   created_at: string
   attempts: AttemptOut[]

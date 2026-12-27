@@ -7,16 +7,18 @@
 from __future__ import annotations
 
 import math
-from collections import Counter, defaultdict
+from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import redis
-from sqlalchemy import Engine, func, select, text, update
-from sqlalchemy.orm import Session
+from sqlalchemy import Engine, Select, func, or_, select, text, update
+from sqlalchemy.dialects.postgresql import distinct_on
+from sqlalchemy.orm import Session, aliased, defer
 
 from . import live
-from .models import Attempt, Event, LLMCall, Outbox, Run, Step
+from .documents import searchable, visible_to
+from .models import Attempt, Document, Event, LLMCall, Outbox, Run, Step
 
 OUTBOX_CHANNEL = "outbox"  # LISTEN / NOTIFY 的频道名：有新的 outbox 待投递
 RUN_EVENTS_CHANNEL = "run_events"  # 频道名：某个 run 有新事件（附带 run_id），见 event_hub.py
@@ -34,6 +36,25 @@ class IdempotencyConflict(Exception):
 
 class RunBusy(Exception):
     """这道题还有执行没结束，不能重新生成。"""
+
+
+class ResearchBusy(Exception):
+    """这个用户已经有一个深度调研没结束（包括等确认的），一次只能做一个。"""
+
+
+class ChecklistConflict(Exception):
+    """确认清单时，这次执行已经不在等确认：被取代、已取消，或者已经用别的内容确认过。"""
+
+
+class DocumentsUnavailable(Exception):
+    """选的文档里有不存在、不能用，或者不属于这个用户的。"""
+
+
+class ConversationBusy(Exception):
+    """现在不能追问（上一轮没结束、没跑完），或不能重新生成（后面已有追问）。str(exc) 给用户看。"""
+
+
+UNFINISHED = ("pending", "running", "waiting")  # attempt 还没结束的几种状态
 
 
 class QuotaExceeded(Exception):
@@ -157,6 +178,24 @@ def _check_quota(session: Session, owner_id: int, hourly_limit: int) -> datetime
     return now
 
 
+def _check_one_research(session: Session, owner_id: int) -> None:
+    """每人同时只能有一个深度调研。调用前已经锁住用户行，两个标签页同时提交也只有一个能过。"""
+    unfinished = session.scalar(
+        select(func.count()).select_from(Attempt).join(Run, Run.id == Attempt.run_id)
+        .where(Run.owner_id == owner_id, Run.kind == "research", Attempt.status.in_(UNFINISHED)))
+    if unfinished:
+        raise ResearchBusy
+
+
+def _check_documents(session: Session, owner_id: int, document_ids: list[int]) -> None:
+    """每一份都要是公共文档的当前版本，或者这个用户自己上传的，而且已经能搜索。"""
+    usable = session.scalar(
+        select(func.count()).select_from(Document)
+        .where(Document.id.in_(document_ids), visible_to(owner_id), searchable()))
+    if usable != len(set(document_ids)):
+        raise DocumentsUnavailable
+
+
 def count_recent_attempts(engine: Engine, owner_id: int) -> int:
     """统计这个用户最近 1 小时已用的主动提交次数（排除系统自动重试，给 /auth/me 和侧栏配额条用）。
 
@@ -187,10 +226,14 @@ def create_run(
     answer_format: str | None,
     model: str,
     *,
+    kind: str = "qa",
+    document_ids: list[int] | None = None,
     require_citation: bool = True,
     hourly_limit: int = DEFAULT_HOURLY_LIMIT,
 ) -> tuple[int, bool]:
     """提交一道题，返回 (run_id, 是否新建)。answer_format 为 None 时由 worker 理解题目后判断。
+
+    kind：qa 普通问答，research 深度调研。document_ids：只查这些文档；空 = 全部公共文档。
 
     顺序：先锁用户行 -> 先看是不是同一个幂等键的重试回放（回放不扣配额，满额也照常回原 run_id）
     -> 确认为新题后再查 1 小时配额 -> 写入 Run、Attempt 和 Outbox。
@@ -201,17 +244,27 @@ def create_run(
             select(Run).where(Run.owner_id == owner_id, Run.idempotency_key == idempotency_key)
         ).scalar_one_or_none()
         if existing is not None:
+            confirmed = "confirmed" in (existing.checklist or {})
             if (
                 existing.question,
                 existing.options,
                 existing.answer_format,
                 existing.require_citation,
                 existing.model,
-            ) != (question, options, answer_format, require_citation, model):
+                existing.kind,
+                # 确认清单时文档范围换成了用户选的，不再是提交时的那个，没法比
+                document_ids if confirmed else existing.document_ids,
+                existing.conversation_id,
+            ) != (question, options, answer_format, require_citation, model, kind, document_ids,
+                  None):
                 raise IdempotencyConflict
             return existing.id, False
 
         now = _check_quota(session, owner_id, hourly_limit)
+        if kind == "research":
+            _check_one_research(session, owner_id)
+        if document_ids is not None:
+            _check_documents(session, owner_id, document_ids)
         run = Run(
             owner_id=owner_id,
             idempotency_key=idempotency_key,
@@ -219,6 +272,8 @@ def create_run(
             options=options,
             answer_format=answer_format,
             model=model,
+            kind=kind,
+            document_ids=document_ids,
             require_citation=require_citation,
             created_at=now,
         )
@@ -228,6 +283,70 @@ def create_run(
             session, run.id, attempt_no=1, trigger="submit", model=model, created_at=now
         )
         return run.id, True
+
+
+def follow_up(
+    engine: Engine,
+    owner_id: int,
+    idempotency_key: str,
+    conversation_id: int,
+    question: str,
+    *,
+    hourly_limit: int = DEFAULT_HOURLY_LIMIT,
+) -> tuple[int, bool]:
+    """在一个对话里追问，返回 (run_id, 是否新建)。conversation_id 是第一轮的 run_id。
+
+    模型、标题、文档范围都沿用：换模型会让前面的上下文变成“别人说的话”，标题只在第一轮生成一次。
+    """
+    with Session(engine) as session, session.begin():
+        _lock_user(session, owner_id)
+        existing = session.execute(
+            select(Run).where(Run.owner_id == owner_id, Run.idempotency_key == idempotency_key)
+        ).scalar_one_or_none()
+        if existing is not None:
+            if (existing.question, existing.conversation_id) != (question, conversation_id):
+                raise IdempotencyConflict
+            return existing.id, False
+        first = session.execute(
+            select(Run).where(Run.id == conversation_id, Run.owner_id == owner_id,
+                              Run.conversation_id.is_(None))
+        ).scalar_one_or_none()
+        if first is None:
+            raise RunNotFound
+        last = session.scalars(_rounds(conversation_id).order_by(Run.turn_no.desc())
+                               .limit(1)).one()
+        if last.status in ("queued", "running", "waiting"):
+            raise ConversationBusy("上一轮还没有结束，请等它完成再追问")
+        has_context = session.scalar(
+            select(func.count()).select_from(Attempt)
+            .where(Attempt.run_id == last.id, Attempt.context.is_not(None)))
+        if not has_context:
+            raise ConversationBusy("上一轮没有跑完，或者用的是自训模型，不能追问")
+
+        now = _check_quota(session, owner_id, hourly_limit)
+        run = Run(
+            owner_id=owner_id,
+            idempotency_key=idempotency_key,
+            question=question,
+            title=first.title,
+            model=first.model,
+            document_ids=last.document_ids,
+            conversation_id=conversation_id,
+            turn_no=last.turn_no + 1,
+            created_at=now,
+        )
+        session.add(run)
+        session.flush()
+        _enqueue_attempt(
+            session, run.id, attempt_no=1, trigger="submit", model=run.model, created_at=now
+        )
+        return run.id, True
+
+
+def _rounds(conversation_id: int) -> Select[tuple[Run]]:
+    """这个对话的全部轮次。第一轮的 conversation_id 是空的，用它自己的编号认。"""
+    return select(Run).where(
+        or_(Run.id == conversation_id, Run.conversation_id == conversation_id))
 
 
 def regenerate(
@@ -251,17 +370,80 @@ def regenerate(
             raise RunNotFound
         active = session.scalar(
             select(func.count()).select_from(Attempt)
-            .where(Attempt.run_id == run_id, Attempt.status.in_(["pending", "running"]))
+            .where(Attempt.run_id == run_id, Attempt.status.in_(UNFINISHED))
         )
         if active:
             raise RunBusy
+        later = session.scalar(
+            select(func.count()).select_from(Run)
+            .where(Run.conversation_id == (run.conversation_id or run.id),
+                   Run.turn_no > run.turn_no))
+        if later:
+            raise ConversationBusy("后面已经有追问，只能重新生成最后一轮")
         now = _check_quota(session, owner_id, hourly_limit)
+        if run.kind == "research":
+            _check_one_research(session, owner_id)
         attempt_no = session.scalar(
             select(func.max(Attempt.attempt_no)).where(Attempt.run_id == run_id)) + 1
         _enqueue_attempt(
             session, run_id, attempt_no, trigger="regenerate", model=run.model, created_at=now
         )
         return attempt_no
+
+
+def confirm_checklist(
+    engine: Engine,
+    owner_id: int,
+    run_id: int,
+    attempt_no: int,
+    items: list[dict[str, Any]],
+    document_ids: list[int],
+) -> None:
+    """用户确认了调研清单和文档范围：写进 runs，把这次执行改回 pending 重新排队。
+
+    确认的内容只存在 runs 表，不通过 LangGraph 传：图醒来后自己查表。所以重复确认、
+    确认后马上崩溃，结果都一样。带 attempt_no 是防止旧标签页把清单确认到另一次执行上。
+    加锁顺序：用户 -> Attempt -> Run -> Outbox，和别处一致。
+    """
+    with Session(engine) as session, session.begin():
+        _lock_user(session, owner_id)
+        attempt = session.execute(
+            select(Attempt).join(Run, Run.id == Attempt.run_id)
+            .where(Attempt.run_id == run_id, Run.owner_id == owner_id, Run.kind == "research")
+            .order_by(Attempt.attempt_no.desc()).limit(1).with_for_update(of=Attempt)
+        ).scalar_one_or_none()
+        if attempt is None:
+            raise RunNotFound
+        if attempt.attempt_no != attempt_no:
+            raise ChecklistConflict
+        run = session.execute(select(Run).where(Run.id == run_id).with_for_update()).scalar_one()
+        confirmed = (run.checklist or {}).get("confirmed")
+        if confirmed is not None:
+            if (confirmed, run.document_ids) != (items, document_ids):
+                raise ChecklistConflict
+            return  # 重复点了确认
+        if attempt.status != "waiting":
+            raise ChecklistConflict
+        _check_documents(session, owner_id, document_ids)
+
+        run.checklist = {**run.checklist, "confirmed": items}
+        run.document_ids = document_ids
+        run.status = "queued"
+        attempt.status = "pending"
+        attempt.deadline_at = None  # 领取时重新写
+        session.flush()
+        add_event(session, run_id, "checklist_confirmed", {
+            "attempt_id": attempt.id, "items": items, "document_ids": document_ids})
+        _requeue(session, attempt.id)
+
+
+def _requeue(session: Session, attempt_id: int) -> None:
+    """把这次执行的投递记录改回 pending，让 dispatcher 再发一次。"""
+    latest = (select(Outbox.id).where(Outbox.attempt_id == attempt_id)
+              .order_by(Outbox.id.desc()).limit(1).scalar_subquery())
+    session.execute(update(Outbox).where(Outbox.id == latest).values(
+        status="pending", tries=0, redeliveries=0, next_attempt_at=func.now()))
+    notify_outbox(session)
 
 
 def cancel_run(
@@ -314,7 +496,7 @@ def cancel_run(
             or latest.attempt_no == attempt_no
             or (latest.attempt_no == attempt_no + 1 and latest.trigger == "retry")
         )
-        if not matches_target or latest.status not in ("pending", "running"):
+        if not matches_target or latest.status not in UNFINISHED:
             settled = "queued" if latest.status == "pending" else latest.status
             return settled, False
 
@@ -339,11 +521,24 @@ def cancel_run(
 
 
 def list_runs(engine: Engine, owner_id: int, limit: int) -> list[dict[str, Any]]:
-    """这个用户最近提交的题目（新的在前），给前端左侧的历史列表用。"""
+    """这个用户最近的对话（最近有动静的在前），给前端左侧的历史列表用。
+
+    一个对话一行：编号、问题、标题取第一轮的，状态取最后一轮的。
+    """
+    first = aliased(Run)
+    root_id = func.coalesce(Run.conversation_id, Run.id)
+    latest = (
+        select(Run.id, Run.status, root_id.label("root_id"))
+        .where(Run.owner_id == owner_id)
+        .ext(distinct_on(root_id)).order_by(root_id, Run.turn_no.desc())
+        .subquery()
+    )
     with Session(engine) as session:
         rows = session.execute(
-            select(Run.id, Run.question, Run.title, Run.status, Run.created_at)
-            .where(Run.owner_id == owner_id).order_by(Run.id.desc()).limit(limit)
+            select(first.id, first.question, first.title, first.kind, latest.c.status,
+                   first.created_at)
+            .join(latest, latest.c.root_id == first.id)
+            .order_by(latest.c.id.desc()).limit(limit)
         ).all()
         return [row._asdict() for row in rows]
 
@@ -366,11 +561,16 @@ def get_run(
             raise RunNotFound
         attempts = session.execute(
             select(Attempt)
-
+            .options(defer(Attempt.context))  # 可能有几百 KB，页面用不到
             .where(Attempt.run_id == run_id)
             .order_by(Attempt.attempt_no)
         ).scalars().all()
         attempt_ids = [a.id for a in attempts]
+        has_context = session.scalar(
+            select(func.count()).select_from(Attempt)
+            .where(Attempt.run_id == run_id, Attempt.context.is_not(None)))
+        rounds = session.scalars(
+            _rounds(run.conversation_id or run.id).order_by(Run.turn_no)).all()
 
         steps_by_attempt: dict[int, list[dict[str, Any]]] = defaultdict(list)
         if include_steps and attempt_ids:
@@ -404,6 +604,7 @@ def get_run(
                 calls_by_attempt[c.attempt_id].append(
                     {
                         "id": c.id,
+                        "item_no": c.item_no,
                         "lease_epoch": c.lease_epoch,
                         "purpose": c.purpose,
                         "step_no": c.step_no,
@@ -420,13 +621,6 @@ def get_run(
                     }
                 )
 
-        # 精确接管次数：每次真实认领都会写 attempt_started 事件（取消/巡检判死也会使 lease_epoch+1，
-        # 所以不能简单用 lease_epoch - 1 充当接管次数）
-        started_payloads = session.scalars(
-            select(Event.payload).where(Event.run_id == run_id, Event.type == "attempt_started")
-        ).all()
-        started_counts: Counter[int] = Counter(p["attempt_id"] for p in started_payloads)
-
         return {
             "id": run.id,
             "question": run.question,
@@ -436,6 +630,13 @@ def get_run(
             "answer_format": run.answer_format,
             "guessed_format": run.guessed_format,
             "model": run.model,
+            "kind": run.kind,
+            "checklist": run.checklist,
+            "document_ids": run.document_ids,
+            "turn_no": run.turn_no,
+            "rounds": [
+                {"run_id": r.id, "question": r.question, "status": r.status} for r in rounds],
+            "can_follow_up": bool(has_context),
             "status": run.status,
             "created_at": run.created_at,
             "attempts": [
@@ -450,7 +651,7 @@ def get_run(
                     "created_at": a.created_at,
                     "started_at": a.started_at,
                     "finished_at": a.finished_at,
-                    "takeover_count": max(0, started_counts[a.id] - 1),
+                    "takeover_count": a.takeovers,
                     "steps": steps_by_attempt[a.id],
                     "llm_calls": calls_by_attempt[a.id],
                 }

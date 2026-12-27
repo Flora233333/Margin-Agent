@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..compose import compose
+from ..conversation import History
 from ..harness.prompt import PROTOCOL_REPAIR_MESSAGE, initial_messages
 from ..harness.state import EpisodeState
 from ..harness.tools import ToolRegistry
@@ -43,6 +44,7 @@ class EpisodeNodes:
     llm: ChatModel
     registry: ToolRegistry
     harness_version: str = "rc6c"
+    history: History = field(default_factory=History)  # 追问时，这个对话前面几轮的上下文
     max_turns: int = 30
     max_note_updates: int = 20
     max_tokens: int = 8192
@@ -60,13 +62,18 @@ class EpisodeNodes:
     def ordered_steps(self) -> list[Step]:
         return [self.steps[no] for no in sorted(self.steps)]
 
+    def initial(self, harness_version: str) -> list[Message]:
+        """每一轮请求都带着的开头：系统提示词、前几轮、这一轮的问题。写笔记压缩时也保留。"""
+        system, question = initial_messages(self.task, harness_version=harness_version)
+        return [system, *self.history.messages(), question]
+
     def first_state(self) -> EpisodeGraphState:
         return {
             "harness_version": self.harness_version,
             "corpus": self.registry.ctx.corpus.fingerprint,
-            "messages": initial_messages(self.task, harness_version=self.harness_version),
+            "messages": self.initial(self.harness_version),
             "tool_choice": "auto",
-            "episode": EpisodeState(self.task).to_dict(),
+            "episode": self.history.new_episode() or EpisodeState(self.task).to_dict(),
             "turn": -1,
             "calls": [],
             "next_call": 0,
@@ -105,7 +112,7 @@ class EpisodeNodes:
             "messages": [assistant],
             "calls": calls,
             "next_call": 0,
-            "noted_at": None,
+            "noted": False,
             "tool_choice": "auto",
             "reply": {"reasoning": response.reasoning, "seconds": seconds,
                       "usage": response.usage},
@@ -135,25 +142,25 @@ class EpisodeNodes:
         counters, violation = count_result(state["counters"], name, raw_args, result)
         messages = [tool_message(call, result)]
         next_call = index + 1
-        if name in FINAL_TOOLS:
-            messages += [not_executed(skipped) for skipped in calls[next_call:]]
+        if name in FINAL_TOOLS or violation is not None:
+            messages += [not_executed(skipped, violation) for skipped in calls[next_call:]]
             next_call = len(calls)
-        noted_at = index if name == "write_note" and result["ok"] else state["noted_at"]
+        noted = state["noted"] or (name == "write_note" and result["ok"])
         turn_done = next_call == len(calls)
         if turn_done and any(c["function"]["name"] != "write_note" for c in calls):
             counters["non_note_turns"] += 1
         update: EpisodeGraphState = {
             "episode": self.registry.state.to_dict(),
             "next_call": next_call,
-            "noted_at": noted_at,
+            "noted": noted,
             "step_no": state["step_no"] + 1,
             "counters": counters,
             "violation": violation,
             "messages": messages,
         }
-        if turn_done and noted_at is not None:
+        if turn_done and noted:
             update["messages"] = replace_messages(
-                self._compact(state["messages"] + messages, noted_at, state["harness_version"]))
+                self._compact(state["messages"] + messages, state["harness_version"]))
         if name in FINAL_TOOLS and result["ok"] and violation is None:
             update["final"] = {"name": name, **result["data"]}
 
@@ -166,16 +173,18 @@ class EpisodeNodes:
             self.on_step(step)
         return update
 
-    def _compact(self, messages: list[Message], noted_at: int, version: str) -> list[Message]:
-        """写完笔记后丢掉历史。同一轮里排在笔记后面的调用，笔记没写到它们的结果，要留下。"""
-        initial = initial_messages(self.task, harness_version=version)
-        compacted = compacted_messages(initial, self.registry.state, version)
+    def _compact(self, messages: list[Message], version: str) -> list[Message]:
+        """写完笔记后丢掉历史，但同一轮的其他工具要留下：写笔记时模型还没看到它们的结果。"""
+        compacted = compacted_messages(self.initial(version), self.registry.state, version)
         start = max(i for i, m in enumerate(messages) if m["role"] == "assistant")
         assistant, results = messages[start], messages[start + 1:]
-        if noted_at + 1 == len(results):
+        others = [(call, result)
+                  for call, result in zip(assistant["tool_calls"], results, strict=True)
+                  if call["function"]["name"] != "write_note"]
+        if not others:
             return compacted
-        later = {**assistant, "tool_calls": assistant["tool_calls"][noted_at + 1:]}
-        return [*compacted, later, *results[noted_at + 1:]]
+        kept = {**assistant, "tool_calls": [call for call, _ in others]}
+        return [*compacted, kept, *(result for _, result in others)]
 
     def write_answer(self, state: EpisodeGraphState) -> EpisodeGraphState:
         """把结论和引用写成给用户看的回答（compose.py）。"""
@@ -183,7 +192,8 @@ class EpisodeNodes:
             if self.on_delta is not None:
                 self.on_delta(state["turn"] + 1, "answer", text, 0)
 
+        read = EpisodeState.from_dict(self.task, state["episode"]).visible_texts
         with llm_call_scope("compose"):
-            written = compose(self.llm, self.task["question"], state["final"],
-                              self.ordered_steps(), on_text=on_text)
+            written = compose(self.llm, self.history.question_in_context(self.task["question"]),
+                              state["final"], self.ordered_steps(), on_text=on_text, read=read)
         return {"written": written}

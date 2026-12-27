@@ -4,6 +4,7 @@
 """
 
 import contextlib
+import dataclasses
 import json
 import secrets
 import socket
@@ -29,7 +30,7 @@ from margin.dispatcher import (
 )
 from margin.live import make_redis
 from margin.llm import LLMTimeout, OpenAICompatibleClient
-from margin.models import Attempt, LLMCall, Outbox, Run
+from margin.models import Attempt, Document, LLMCall, Outbox, Run
 from margin.semaphore import ModelSemaphore, SlotWaitTimeout
 from margin.worker import execute
 
@@ -95,6 +96,14 @@ def test_worker_runs_attempt_and_persists_every_step(db, load, live_redis):
     assert attempt["steps"][0]["reasoning"] == "先找年报"
 
 
+def add_public_document(session, doc_key) -> int:
+    document = Document(doc_key=doc_key, title=doc_key, scope="public", status="ready",
+                        is_active=True)
+    session.add(document)
+    session.flush()
+    return document.id
+
+
 def test_step_events_carry_citation_numbers(db, load, live_redis):
     """引用编号由 worker 随 step 事件下发。
 
@@ -122,6 +131,27 @@ def test_step_events_carry_citation_numbers(db, load, live_redis):
     assert steps[2]["result"]["source"] == {"document_id": None, "regions": None}
     tool_messages = [m["content"] for m in llm.requests[3]["messages"] if m["role"] == "tool"]
     assert "source" not in json.loads(tool_messages[-1])
+
+
+def test_chosen_documents_limit_the_search_and_a_replaced_one_stops_the_run(
+    db, corpus, retriever, live_redis
+):
+    """提交时选了文档：只能搜到这一份。选的那份后来换了新版：停下来说明，不能悄悄改成查全库。"""
+    with Session(db) as session, session.begin():
+        ids = {key: add_public_document(session, key) for key in ("jia_2022", "jia_2023")}
+    for n, key in enumerate(("k1", "k2"), 1):
+        runs.create_run(db, OWNER, key, "营业收入是多少？", None, "text", "DeepSeek",
+                        document_ids=[ids["jia_2022"]], require_citation=False)
+        loaded = ids if n == 1 else {"jia_2023": ids["jia_2023"]}
+        execute(db, lambda known=loaded: (dataclasses.replace(corpus, document_ids=known),
+                                          retriever),
+                lambda _m: FakeLLM([call("search_docs", query="甲公司 营业收入"),
+                                    call("finalize", answers=["107.2"])]),
+                live_redis, n, "worker-a")
+    searched, stopped = (runs.get_run(db, OWNER, n)["attempts"][0] for n in (1, 2))
+    results = searched["steps"][0]["result"]["data"]["results"]
+    assert [row["doc_id"] for row in results] == ["jia_2022"]
+    assert (stopped["status"], stopped["error"]) == ("failed", "documents_updated")
 
 
 def test_answer_format_comes_from_understanding_when_not_submitted(db, load,
@@ -1088,37 +1118,38 @@ def test_attempt_reaching_twenty_minute_cap_aborts_immediately_as_deadline_excee
         live_redis.delete(f"{prefix}DeepSeek")
 
 
-# ---- M4-4：第 2 层整次执行自动重试（切备用模型 + 计入配额 + 满额不越限）----
+# ---- M4-4：第 2 层整次执行自动重试（同一个模型，不扣配额）----
 
 
-def test_turn_timeout_retries_once_then_switches_to_fallback_model_without_charging_quota(
+def test_turn_timeout_retries_the_whole_attempt_once_with_the_same_model_free_of_charge(
     db, load, live_redis
 ):
     """故障注入 #4：DeepSeek 完成第 0 步后，第 1 轮连续两次 180s 超时（单轮重做 1 次仍超时）->
-    Attempt 1 判 failed(will_retry=True) 并在同事务新建 Attempt 2（trigger='retry', model='GLM'），
-    系统自动兜底不额外扣减每小时配额（已用配额始终保持 1）；Attempt 2 切到 GLM 从头跑通完成作答。"""
+    Attempt 1 判 failed(will_retry=True) 并在同事务新建 Attempt 2（trigger='retry'），
+    系统自动兜底不额外扣减每小时配额（已用配额始终保持 1）；Attempt 2 用同一个模型从头跑通完成作答。
+    不换模型：一个对话的上下文要由同一个模型从头写到尾。"""
     run_id = submit(db)
     published: list[int] = []
     assert dispatch_once(db, published.append, CAPACITY) == 1
     assert runs.count_recent_attempts(db, OWNER) == 1
 
     models_requested: list[str] = []
-    deepseek = FakeLLM([
+    first = FakeLLM([
         call("search_docs", query="甲公司 营业收入"),  # turn 0 成功落库
         LLMTimeout("180s total timeout (first try)"),  # turn 1 首次超时 -> 触发单轮重做 retry=1
         LLMTimeout("180s total timeout (turn retry)"),  # turn 1 重做仍超时 -> 升级为第 2 层整次重试
     ])
-    glm = FakeLLM(
+    second = FakeLLM(
         [
             call("search_docs", query="甲公司 2023 营业收入"),
             call("finalize", answers=["120.5"]),
         ],
-        compose="备用模型核实营业收入为120.50亿元。",
+        compose="核实营业收入为120.50亿元。",
     )
 
     def make_llm(model: str):
         models_requested.append(model)
-        return deepseek if model == "DeepSeek" else glm
+        return first if len(models_requested) == 1 else second
 
     execute(
         db,
@@ -1127,20 +1158,19 @@ def test_turn_timeout_retries_once_then_switches_to_fallback_model_without_charg
         live_redis,
         1,
         "worker-a",
-        fallback_model="GLM",
     )
 
-    # Attempt 1 完成了 1 步后失败，同一事务已新建 Attempt 2（GLM），且每小时已用配额保持为 1
+    # Attempt 1 完成了 1 步后失败，同一事务已新建 Attempt 2，且每小时已用配额保持为 1
     mid = runs.get_run(db, OWNER, run_id)
     assert mid["status"] == "queued"
     assert [(a["attempt_no"], a["trigger"], a["model"], a["status"]) for a in mid["attempts"]] == [
         (1, "submit", "DeepSeek", "failed"),
-        (2, "retry", "GLM", "pending"),
+        (2, "retry", "DeepSeek", "pending"),
     ]
-    assert len(deepseek.requests) == 3  # turn 0 一次 + turn 1 首次与单轮重做共两次
+    assert len(first.requests) == 3  # turn 0 一次 + turn 1 首次与单轮重做共两次
     assert runs.count_recent_attempts(db, OWNER) == 1
 
-    # dispatcher 派发新入队的 Attempt 2，worker 用 GLM 从头顺利跑完
+    # dispatcher 派发新入队的 Attempt 2，worker 从头顺利跑完
     assert dispatch_once(db, published.append, CAPACITY) == 1
     assert published == [1, 2]
     execute(
@@ -1150,12 +1180,11 @@ def test_turn_timeout_retries_once_then_switches_to_fallback_model_without_charg
         live_redis,
         2,
         "worker-b",
-        fallback_model="GLM",
     )
 
     final_detail = runs.get_run(db, OWNER, run_id)
     assert final_detail["status"] == "completed"
-    assert models_requested == ["DeepSeek", "GLM"]
+    assert models_requested == ["DeepSeek", "DeepSeek"]
     assert final_detail["attempts"][1]["final"]["submitted"] == ["120.50"]
     assert runs.count_recent_attempts(db, OWNER) == 1
 
@@ -1165,7 +1194,7 @@ def test_turn_timeout_retries_once_then_switches_to_fallback_model_without_charg
     assert failed_ev.payload == {"attempt_id": 1, "error": "LLMTimeout", "will_retry": True}
     assert queued_evs == [
         {"attempt_id": 1, "attempt_no": 1, "trigger": "submit", "model": "DeepSeek"},
-        {"attempt_id": 2, "attempt_no": 2, "trigger": "retry", "model": "GLM"},
+        {"attempt_id": 2, "attempt_no": 2, "trigger": "retry", "model": "DeepSeek"},
     ]
 
 
@@ -1173,10 +1202,10 @@ def test_auto_retry_is_free_at_full_quota_never_refunds_first_attempt_and_skips_
     db, load, live_redis
 ):
     """系统自动重试免扣配额与非临时错误保护（取舍 57）：
-    1. 用户刚交完最后一格配额（如 1/1 满额）时若遇网关 502，系统仍免费触发 1 次 GLM 自动重试；
-       若 GLM 也失败，不再套娃第 3 次，且首次提交已扣的那 1 次配额不退回（仍为 1/1，新交题拦 429）；
+    1. 用户刚交完最后一格配额（如 1/1 满额）时若遇网关 502，系统仍免费触发 1 次自动重试；
+       若它也失败，不再套娃第 3 次，且首次提交已扣的那 1 次配额不退回（仍为 1/1，新交题拦 429）；
     2. 遇到 401 鉴权错、600s 等牌超时（SlotWaitTimeout）或未确认退牌异常绝不触发自动重试。"""
-    # 1) 用户刚用满 1/1 配额，这第 1 道题遇持续 502 -> 仍免费派生 GLM 重试；GLM 再败后配额仍为 1
+    # 1) 用户刚用满 1/1 配额，这第 1 道题遇持续 502 -> 仍免费重试；再败后配额仍为 1
     capped_run, _ = runs.create_run(
         db, OWNER, "k-cap", "Q", None, "num", "DeepSeek", hourly_limit=1
     )
@@ -1188,13 +1217,12 @@ def test_auto_retry_is_free_at_full_quota_never_refunds_first_attempt_and_skips_
         live_redis,
         1,
         "worker-a",
-        fallback_model="GLM",
     )
     mid_detail = runs.get_run(db, OWNER, capped_run)
     assert (mid_detail["status"], len(mid_detail["attempts"])) == ("queued", 2)
     assert runs.count_recent_attempts(db, OWNER) == 1  # 自动重试免扣，不涨成 2
 
-    # 备用模型 GLM 也遇 502 失败：落定 failed（不套娃），首次提交那 1 次也不退回 0（新交题仍 429）
+    # 重试也遇 502 失败：落定 failed（不套娃），首次提交那 1 次也不退回 0（新交题仍 429）
     execute(
         db,
         load,
@@ -1202,7 +1230,6 @@ def test_auto_retry_is_free_at_full_quota_never_refunds_first_attempt_and_skips_
         live_redis,
         2,
         "worker-b",
-        fallback_model="GLM",
     )
     settled_detail = runs.get_run(db, OWNER, capped_run)
     assert (settled_detail["status"], len(settled_detail["attempts"])) == ("failed", 2)
@@ -1226,7 +1253,6 @@ def test_auto_retry_is_free_at_full_quota_never_refunds_first_attempt_and_skips_
             live_redis,
             attempt_id,
             "worker-a",
-            fallback_model="GLM",
         )
         detail = runs.get_run(db, OWNER, rid)
         assert (detail["status"], len(detail["attempts"])) == ("failed", 1)
@@ -1302,7 +1328,7 @@ def test_cancel_run_across_all_eight_timings_stops_cleanly_and_releases_slot(
             t = threading.Thread(
                 target=execute,
                 args=(db, slow_load, lambda _m: llm, live_redis, 1, "worker-a"),
-                kwargs={"semaphore": sem, "fallback_model": "GLM"},
+                kwargs={"semaphore": sem},
                 daemon=True,
             )
             t.start()
@@ -1320,7 +1346,7 @@ def test_cancel_run_across_all_eight_timings_stops_cleanly_and_releases_slot(
             t = threading.Thread(
                 target=execute,
                 args=(db, load, lambda _m: llm, live_redis, 1, "worker-a"),
-                kwargs={"semaphore": sem, "fallback_model": "GLM"},
+                kwargs={"semaphore": sem},
                 daemon=True,
             )
             try:
@@ -1398,7 +1424,7 @@ def test_cancel_run_across_all_eight_timings_stops_cleanly_and_releases_slot(
             t = threading.Thread(
                 target=execute,
                 args=(db, load, lambda _m: client, live_redis, 1, "worker-a"),
-                kwargs={"semaphore": sem, "fallback_model": "GLM"},
+                kwargs={"semaphore": sem},
                 daemon=True,
             )
             try:
@@ -1486,7 +1512,7 @@ def test_cancel_run_across_all_eight_timings_stops_cleanly_and_releases_slot(
             t = threading.Thread(
                 target=execute,
                 args=(db, load, lambda _m: llm, live_redis, 1, "worker-a"),
-                kwargs={"semaphore": sem, "fallback_model": "GLM"},
+                kwargs={"semaphore": sem},
                 daemon=True,
             )
             try:
@@ -1575,7 +1601,6 @@ def test_poison_worker_crashing_across_four_epochs_settles_as_worker_lost_withou
                 live_redis,
                 1,
                 f"worker-{gen}",
-                fallback_model="GLM",
             )
         if gen >= 2:
             # 确认第 2~4 代确实从第 0 步断点续跑（最后一条消息是第 0 步工具结果）

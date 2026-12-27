@@ -27,14 +27,14 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime
 from functools import cache
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Self
 
 import redis
 from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import Engine
 
 from . import auth, documents, live, metrics, runs
@@ -42,7 +42,16 @@ from .auth import CurrentUser
 from .db import get_engine
 from .event_hub import NEW_EVENTS, EventHub
 from .ratelimit import SlidingWindowLimiter
-from .runs import IdempotencyConflict, QuotaExceeded, RunBusy, RunNotFound
+from .runs import (
+    ChecklistConflict,
+    ConversationBusy,
+    DocumentsUnavailable,
+    IdempotencyConflict,
+    QuotaExceeded,
+    ResearchBusy,
+    RunBusy,
+    RunNotFound,
+)
 from .settings import get_settings
 
 SESSION_COOKIE = "margin_session"  # 放 session 令牌的 cookie 名
@@ -190,6 +199,36 @@ class RunCreate(BaseModel):
     require_citation: bool = True
     # 评测回放可指定白名单内的模型（如 DeepSeek / C3）；页面默认不传，走 settings.llm_model
     model: str | None = Field(default=None, min_length=1, max_length=64)
+    kind: Literal["qa", "research"] = "qa"  # 普通问答 / 深度调研
+    # 只查这些文档（文档编号）；不传 = 全部公共文档
+    document_ids: list[int] | None = Field(default=None, min_length=1, max_length=20)
+    # 追问时带上：这个对话第一轮的编号。模型、文档范围等都沿用前面的，不能再传
+    conversation_id: int | None = None
+
+    @model_validator(mode="after")
+    def follow_up_only_takes_a_question(self) -> Self:
+        if self.conversation_id is not None:
+            extra = self.model_fields_set - {"conversation_id", "question"}
+            if extra:
+                raise ValueError(f"追问沿用前面的设置，不能再传 {'、'.join(sorted(extra))}")
+        return self
+
+
+class ChecklistItem(BaseModel):
+    """调研清单的一项。模板里有的只传名字；用户自己加的可以写明要查什么。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: DbText = Field(min_length=1, max_length=30)
+    question: DbText | None = Field(default=None, min_length=1, max_length=300)
+
+
+class ChecklistBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    attempt_no: int = Field(ge=1)  # 页面上看到的是第几次执行，防止旧标签页确认到新的执行上
+    items: list[ChecklistItem] = Field(min_length=1, max_length=10)
+    document_ids: list[int] = Field(min_length=1, max_length=20)
 
 
 class LoginBody(BaseModel):
@@ -236,6 +275,7 @@ class StepOut(BaseModel):
 
 class LLMCallOut(BaseModel):
     id: int
+    item_no: int
     lease_epoch: int
     purpose: str
     step_no: int | None
@@ -245,7 +285,7 @@ class LLMCallOut(BaseModel):
     started_at: datetime
     wait_ms: int
     first_token_ms: int | None
-    duration_ms: int
+    duration_ms: int | None  # 还没有结果时为空
     prompt_tokens: int | None
     completion_tokens: int | None
     status: str
@@ -268,11 +308,20 @@ class AttemptOut(BaseModel):
 
 
 class RunSummary(BaseModel):
+    """左栏的一行是一个对话：编号、问题、标题是第一轮的，状态是最后一轮的。"""
+
     id: int
+    kind: str
     question: str
     title: str | None  # 理解题目后得到的标题；还没理解完时为空，前端显示问题原句
     status: str
     created_at: datetime
+
+
+class RoundOut(BaseModel):
+    run_id: int
+    question: str
+    status: str
 
 
 class RunDetail(BaseModel):
@@ -284,6 +333,12 @@ class RunDetail(BaseModel):
     answer_format: str | None  # 调用方给定的格式；产品里的题为空
     guessed_format: str | None  # 理解题目猜的格式
     model: str
+    kind: str
+    checklist: dict[str, Any] | None  # 只有深度调研有
+    document_ids: list[int] | None  # 只查这些文档；空 = 全部公共文档
+    turn_no: int  # 这是对话的第几轮
+    rounds: list[RoundOut]  # 这个对话的全部轮次，按先后排
+    can_follow_up: bool  # 这一轮跑完了，可以接着追问
     status: str
     created_at: datetime
     attempts: list[AttemptOut]
@@ -321,6 +376,28 @@ def idempotency_conflict(request: Request, exc: IdempotencyConflict) -> JSONResp
 @app.exception_handler(RunBusy)
 def run_busy(request: Request, exc: RunBusy) -> JSONResponse:
     return JSONResponse({"detail": "这道题还在执行中"}, status_code=409)
+
+
+@app.exception_handler(ConversationBusy)
+def conversation_busy(request: Request, exc: ConversationBusy) -> JSONResponse:
+    return JSONResponse({"detail": str(exc)}, status_code=409)
+
+
+@app.exception_handler(ResearchBusy)
+def research_busy(request: Request, exc: ResearchBusy) -> JSONResponse:
+    return JSONResponse({"detail": "已经有一个深度调研没有结束，请先等它完成或停止它"},
+                        status_code=409)
+
+
+@app.exception_handler(ChecklistConflict)
+def checklist_conflict(request: Request, exc: ChecklistConflict) -> JSONResponse:
+    return JSONResponse({"detail": "这份清单已经不能确认了，请刷新页面查看最新状态"},
+                        status_code=409)
+
+
+@app.exception_handler(DocumentsUnavailable)
+def documents_unavailable(request: Request, exc: DocumentsUnavailable) -> JSONResponse:
+    return JSONResponse({"detail": "选的文档里有不能用的，请重新选择"}, status_code=422)
 
 
 @app.exception_handler(QuotaExceeded)
@@ -415,9 +492,15 @@ def create_run(
     请求头写作 Idempotency-Key，FastAPI 会把参数名 idempotency_key 自动对应过去。
     """
     settings = get_settings()
+    if body.conversation_id is not None:
+        run_id, _ = runs.follow_up(db, user.id, idempotency_key, body.conversation_id,
+                                   body.question, hourly_limit=settings.hourly_submission_limit)
+        return RunAccepted(run_id=run_id)
     chosen_model = settings.llm_model.strip() if body.model is None else body.model
     if chosen_model not in settings.allowed_models():
         raise HTTPException(422, f"模型不在允许列表中：{chosen_model}")
+    if body.kind == "research" and chosen_model in settings.local_models:
+        raise HTTPException(422, "深度调研的主流程要用通用大模型，自训模型只负责查资料")
     run_id, _ = runs.create_run(
         db,
         user.id,
@@ -426,6 +509,8 @@ def create_run(
         body.options,
         body.answer_format,
         chosen_model,
+        kind=body.kind,
+        document_ids=body.document_ids,
         require_citation=body.require_citation,
         hourly_limit=settings.hourly_submission_limit,
     )
@@ -447,6 +532,13 @@ def get_run(
 ) -> RunDetail:
     """题目详情；?include_steps=false 跳过步骤查询（steps 返回空数组），保留状态与调用账本。"""
     return RunDetail.model_validate(runs.get_run(db, user.id, run_id, include_steps=include_steps))
+
+
+@app.post("/runs/{run_id}/checklist", status_code=204)
+def confirm_checklist(run_id: int, body: ChecklistBody, db: DB, user: User) -> None:
+    """确认深度调研的清单和文档范围，任务重新排队。重复确认同样的内容也返回 204。"""
+    items = [item.model_dump(exclude_none=True) for item in body.items]
+    runs.confirm_checklist(db, user.id, run_id, body.attempt_no, items, body.document_ids)
 
 
 @app.post("/runs/{run_id}/regenerate", status_code=202)

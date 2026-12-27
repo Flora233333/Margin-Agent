@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from sqlalchemy import ColumnElement, Engine, or_, select
+from sqlalchemy import ColumnElement, Engine, func, or_, select
 
 from .models import Document
 from .settings import Settings
@@ -17,6 +17,13 @@ class DocumentNotFound(Exception):
 def visible_to(user_id: int) -> ColumnElement[bool]:
     """查询条件：公共文档，或者这个用户自己上传的。"""
     return or_(Document.owner_id.is_(None), Document.owner_id == user_id)
+
+
+def searchable() -> ColumnElement[bool]:
+    """查询条件：现在能搜到。公共文档看是不是当前版本；上传的，关键词能搜了就算（向量可以还在补）。"""
+    uploaded = Document.owner_id.is_not(None) & Document.status.in_(["embedding", "ready"])
+    return or_(Document.is_active, uploaded & or_(
+        Document.expires_at.is_(None), Document.expires_at > func.now()))
 
 
 def pdf_path(engine: Engine, settings: Settings, user_id: int, document_id: int) -> Path:

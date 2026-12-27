@@ -151,6 +151,9 @@ def test_cleanup_removes_checkpoints_of_finished_attempts_only(db):
         if attempt_id == 1:
             runs.cancel_run(db, OWNER, 1, live_redis=None)
 
+    # 第 2 次在等用户确认清单：可能要等一天，断点删了就接不上了
+    with db.begin() as conn:
+        conn.execute(text("UPDATE attempts SET status = 'waiting' WHERE id = 2"))
     assert delete_finished(db) == 1
     with db.connect() as conn:
         assert conn.execute(text("SELECT thread_id FROM langgraph.checkpoints")).scalars().all() \

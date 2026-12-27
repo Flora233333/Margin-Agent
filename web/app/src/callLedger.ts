@@ -3,10 +3,18 @@
  * 与组件文件拆开存放，既方便单测直接覆盖边界，又保持 Vite React Fast Refresh 零警告。
  */
 
-import type { LLMCallOut } from './api'
+import type { AttemptOut, LLMCallOut } from './api'
 import { type StepEvent, turnOf } from './timeline'
 
 export const WRITE_NOTE_BADGE = 'Write Note'
+
+/** 一次执行从 worker 领取到结束用了多少秒；还没结束（或没取到时间）为 null */
+export function secondsOf(attempt: AttemptOut | undefined): number | null {
+  if (!attempt?.started_at || !attempt.finished_at) {
+    return null
+  }
+  return (Date.parse(attempt.finished_at) - Date.parse(attempt.started_at)) / 1000
+}
 
 export interface TokenTotals {
   prompt: number
@@ -99,7 +107,8 @@ export function formatCallStage(
     badges.push(`重试 #${call.http_retry}`)
   }
   if (call.lease_epoch > 1) {
-    badges.push(`接管 e${call.lease_epoch}`)
+    // 不说“接管”：用户确认清单后重新领取，编号也会加 1
+    badges.push(`第 ${call.lease_epoch} 次领取`)
   }
   return { label, badges }
 }

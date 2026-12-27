@@ -19,6 +19,7 @@ BM25 只认字面，"营收增长" 和 "营业收入同比增加" 字面重合�
 
 from __future__ import annotations
 
+import copy
 import math
 import time
 
@@ -88,6 +89,12 @@ class DenseSearcher:
         # 只在内存语料加载的这些文档里找（见 Corpus.document_ids）；查到的编号换回文档名
         self.doc_keys = {document_id: key for key, document_id in document_ids.items()}
         self.timeout = timeout
+
+    def scoped(self, doc_ids: set[str]) -> DenseSearcher:
+        """只在这些文档里找。"""
+        view = copy.copy(self)
+        view.doc_keys = {id_: key for id_, key in self.doc_keys.items() if key in doc_ids}
+        return view
 
     def search(self, query: str, limit: int) -> list[tuple[str, str, float]]:
         """返回 [(doc_id, block_id, 相似度), ...]，按相似度从高到低。

@@ -66,7 +66,7 @@ describe('CallLedger Token 汇总', () => {
 })
 
 describe('CallLedger 单行格式化', () => {
-  test('阶段名称与单轮重做、HTTP 退避重试、断点接管角标对齐后端字段', () => {
+  test('阶段名称与单轮重做、HTTP 退避重试、重新领取的角标对齐后端字段', () => {
     expect(formatCallStage(makeCall({ purpose: 'understand', step_no: null }))).toEqual({
       label: '理解题目',
       badges: [],
@@ -87,7 +87,7 @@ describe('CallLedger 单行格式化', () => {
       ),
     ).toEqual({
       label: '第 3 轮',
-      badges: ['单轮重做', '重试 #2', '接管 e2'],
+      badges: ['单轮重做', '重试 #2', '第 2 次领取'],
     })
   })
 

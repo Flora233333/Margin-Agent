@@ -3,14 +3,13 @@
 #   退出：docker compose up -d --remove-orphans
 #
 # 原理：在同一内网新增真实工具协议假网关 mock-llm（复用 margin-app 镜像、只读挂载 ./scripts），
-# 并通过环境变量覆盖把 api / worker / dispatcher 的主模型（DeepSeek）与备用模型（GLM）统一指向它。
+# 并通过环境变量覆盖把 api / worker / dispatcher 的模型统一指向它。
 # 检索（BM25 + 别名 + pgvector）、引文逐字核验、上下文笔记压缩、Redis 信号量、Outbox 与 SSE 全走真实生产代码。
 
 x-loadtest-llm-env: &loadtest-llm-env
   MARGIN_LLM_BASE_URL: http://mock-llm:8090/v1
   MARGIN_LLM_API_KEY: mock-loadtest-key
   MARGIN_LLM_MODEL: DeepSeek
-  MARGIN_LLM_FALLBACK_MODEL: GLM
   MARGIN_LOCAL_MODELS: "{}"
   MARGIN_MODEL_CONCURRENCY_OVERRIDES: "{}"
   MARGIN_MODEL_MAX_CONCURRENCY: ${LOADTEST_MODEL_CONCURRENCY:-4}

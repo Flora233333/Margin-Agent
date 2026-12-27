@@ -256,8 +256,8 @@ def test_post_runs_validates_model_allowlist_and_get_run_supports_include_steps_
     custom = base.model_copy(
         update={
             "llm_model": "DeepSeek",
-            "llm_fallback_model": "GLM",
-            "local_models": {"C3": ["http://127.0.0.1:18080/v1"]},
+            "local_models": {"C3": ["http://127.0.0.1:18080/v1"],
+                             "GLM": ["http://127.0.0.1:18081/v1"]},
         }
     )
     monkeypatch.setattr(api, "get_settings", lambda: custom)

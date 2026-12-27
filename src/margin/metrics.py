@@ -420,7 +420,7 @@ def _collect_pg_snapshot(engine: Engine, settings: Settings) -> PgSnapshot:
             text(
                 "SELECT "
                 "  count(*) FILTER ("
-                "    WHERE type = 'attempt_started' AND COALESCE((payload->>'epoch')::int, 0) > 1"
+                "    WHERE type = 'attempt_started' AND (payload->>'is_takeover')::boolean"
                 "  ), "
                 "  count(*) FILTER ("
                 "    WHERE type = 'run_understood' "
@@ -741,7 +741,7 @@ class ClusterSnapshotCollector:
 
             yield GaugeMetricFamily(
                 "margin_defense_l4_takeovers_5m",
-                "L4 防线：最近 5 分钟实际发生的新 Worker 断点接管次数（attempt_started epoch > 1）",
+                "L4 防线：最近 5 分钟实际发生的新 Worker 断点接管次数",
                 value=pg.l4_takeovers_5m,
             )
 

@@ -116,7 +116,7 @@ def test_lease_expired_before_unavailable_broker_is_probed(db, monkeypatch):
         )
         conn.execute(
             text(
-                "UPDATE attempts SET lease_epoch = 4, lease_until = now() - interval '10 seconds' "
+                "UPDATE attempts SET takeovers = 3, lease_until = now() - interval '10 seconds' "
                 "WHERE id = 2"
             )
         )
