@@ -20,7 +20,7 @@ export default defineConfig({
   timeout: 90_000, // 半死连接那条要等前端 25 秒的心跳超时
   fullyParallel: true, // 每个测试提交自己的题（假 API 里各是一道新题），互不影响
   workers: 3,
-  reporter: 'list',
+  reporter: process.env.CI ? [['list'], ['github']] : 'list', // github：失败的测试直接标在 Actions 页面上
   use: {
     baseURL: `http://localhost:${WEB_PORT}`,
     channel: process.env.CI ? undefined : 'chrome',
