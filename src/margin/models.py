@@ -8,7 +8,6 @@
       ├──< sessions（登录状态，M3a）
       └─── user_dispatch（最近一次派单时间，M3b）
     documents ─< blocks（文档和它的段落，检索用，迁移 0013）
-    block_vectors（旧的向量表，内容已搬进 blocks，新版稳定后删除）
 
     run      = 用户提交的一道题
     attempt  = 这道题的一次执行；用户点“重新生成”就新建一条，旧的保留
@@ -170,9 +169,6 @@ class Attempt(Base):
     # ---- 深度调研的 token 预算还剩多少（budget.py）；普通问答为空 ----
     search_tokens_left: Mapped[int | None]  # 查找
     write_tokens_left: Mapped[int | None]  # 整理证据、写初稿、审核
-    # 以前自己写的断点。改由 LangGraph 存以后（graph/）不再读写，等新版稳定后随迁移 0016 删除
-    last_step: Mapped[int | None]
-    checkpoint: Mapped[dict[str, Any] | None]
     # ---- 结果 ----
     final: Mapped[dict[str, Any] | None]  # finalize / escalate 的结果
     violation: Mapped[str | None] = mapped_column(Text)  # Harness 的停止原因，正常提交为空
@@ -373,14 +369,3 @@ class Block(Base):
     from_scan: Mapped[bool] = mapped_column(server_default=false())  # 来自扫描页，数字没核对一致
     # 可以为空：上传的文件先能用关键词搜，向量后补
     embedding: Mapped[Any | None] = mapped_column(Vector(EMBEDDING_DIM))
-
-
-class BlockVector(Base):
-    """旧的向量表：检索已改读 blocks，这张表留到新版稳定后删除（迁移 0016）。"""
-
-    __tablename__ = "block_vectors"
-
-    block_id: Mapped[str] = mapped_column(Text, primary_key=True)
-    doc_id: Mapped[str] = mapped_column(Text)
-    # vector(1024)：pgvector 的列类型，维度写进类型里，维度不对的数据插不进去
-    embedding: Mapped[Any] = mapped_column(Vector(EMBEDDING_DIM))

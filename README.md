@@ -162,13 +162,13 @@ flowchart LR
 ### 2. 一键构建并启动全栈容器
 
 ```bash
-# 构建前后端镜像，自动跑完 Alembic 0001~0013 迁移（migrate 0 退出），并拉起 10 个常驻服务（其中配置健康探针的 9 个服务全部 healthy）
+# 构建前后端镜像，自动跑完 Alembic 0001~0016 迁移（migrate 0 退出），并拉起 10 个常驻服务（其中配置健康探针的 9 个服务全部 healthy）
 # （注：若在 Windows + WSL2 环境下开发，docker compose 在 WSL 内执行，下方 conda 脚本在安装了 margin 环境的终端执行）
 docker compose up -d --build --wait
 
-# 首次启动后导入一次语料：先导入向量，再导入文档和段落（同时建好 BM25 索引缓存，约几分钟）
-conda run -n margin --no-capture-output python scripts/import_vectors.py .cache/chroma/rc6-local-qwen3emb06b-q8_0-v2/chroma
+# 首次启动后导入一次语料：先导入文档和段落（同时建好 BM25 索引缓存，约几分钟），再补上向量
 conda run -n margin --no-capture-output python scripts/import_corpus.py <blocks.jsonl> <manifest.json>
+conda run -n margin --no-capture-output python scripts/import_vectors.py .cache/chroma/rc6-local-qwen3emb06b-q8_0-v2/chroma
 # 给预置账号 dev 设置登录密码（至少 8 位，终端不回显）
 conda run -n margin --no-capture-output python scripts/create_user.py dev
 ```

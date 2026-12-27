@@ -237,3 +237,25 @@ def test_upgrade_0012_adds_sliding_window_metrics_indexes_and_passes_alembic_che
         for sql, idx_name in checks:
             plan = "\n".join(r[0] for r in conn.execute(text(f"EXPLAIN {sql}")).all())
             assert idx_name in plan, plan
+
+
+def test_upgrade_0016_refuses_to_drop_vectors_that_were_never_copied(db):
+    """迁移 0016 会删掉旧的向量表：还有向量没搬进 blocks 时必须停下，删了就要重新算几十个小时。"""
+    config = alembic_config(db)
+    command.downgrade(config, "0015")
+    with db.begin() as conn:
+        conn.execute(text(
+            "INSERT INTO block_vectors (block_id, doc_id, embedding)"
+            " VALUES ('jia_b0001', 'jia', array_fill(1, ARRAY[1024])::vector)"))
+    with pytest.raises(RuntimeError, match="还有 1 条向量没有搬进 blocks"):
+        command.upgrade(config, "head")
+
+    with db.begin() as conn:
+        document_id = conn.scalar(text(
+            "INSERT INTO documents (doc_key, title, scope, status, is_active)"
+            " VALUES ('jia', '甲', 'public', 'ready', true) RETURNING id"))
+        conn.execute(text(
+            "INSERT INTO blocks (document_id, block_id, ordinal, text, embedding)"
+            " SELECT :d, block_id, 0, '原文', embedding FROM block_vectors"), {"d": document_id})
+    command.upgrade(config, "head")
+    command.check(config)

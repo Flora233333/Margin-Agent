@@ -1,10 +1,9 @@
 r"""把公共语料（段落 JSONL + 文档清单）导入 PostgreSQL 的 documents 和 blocks 表。
 
-用法（先执行迁移，再导入向量 scripts/import_vectors.py）：
+用法（先执行迁移；导入完再运行 scripts/import_vectors.py 补上向量）：
     conda run -n margin --no-capture-output python scripts/import_corpus.py \
         <blocks.jsonl> <manifest.json>
 
-向量不重新计算，按段落编号从旧表 block_vectors 拷贝过来。
 库里已有的文档直接跳过，所以可以重复运行；也绝不清空整张表，否则会把用户上传的文件一起删掉。
 导入完顺便建好 BM25 索引的缓存（几分钟），worker 启动时直接加载。
 """
@@ -25,7 +24,7 @@ from margin.settings import get_settings
 
 
 def import_corpus(engine: Engine, blocks_path: Path, manifest_path: Path) -> dict[str, int]:
-    """返回新导入了几份文档 documents、几段 blocks，以及库里还有几段没有向量 without_vector。"""
+    """返回新导入了几份文档 documents、几段 blocks。"""
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))["documents"]["items"]
     # 标题 = 原文件名（不含扩展名）。它参与 BM25 打分，要和自训模型训练时的语料一致
     titles = {doc_key: Path(item["path"]).stem for doc_key, item in manifest.items()}
@@ -71,16 +70,7 @@ def import_corpus(engine: Engine, blocks_path: Path, manifest_path: Path) -> dic
             " FROM incoming i JOIN fresh USING (doc_key)"
             " JOIN documents d ON d.doc_key = i.doc_key AND d.owner_id IS NULL"
         )).rowcount
-        # 旧表的向量是按第 1 版的段落算的，只能补给第 1 版。
-        # 先导入文档、后导入向量也没关系：重跑一次就补上
-        old_public = "d.id = b.document_id AND d.owner_id IS NULL AND d.version = 1"
-        conn.execute(text(
-            "UPDATE blocks b SET embedding = v.embedding FROM documents d, block_vectors v"
-            f" WHERE {old_public} AND b.embedding IS NULL AND v.block_id = b.block_id"))
-        without_vector = conn.scalar(text(
-            "SELECT count(*) FROM blocks b, documents d"
-            f" WHERE {old_public} AND b.embedding IS NULL"))
-    return {"documents": documents, "blocks": blocks, "without_vector": without_vector}
+    return {"documents": documents, "blocks": blocks}
 
 
 def main() -> None:
@@ -93,8 +83,6 @@ def main() -> None:
     counts = import_corpus(get_engine(), args.blocks_path, args.manifest_path)
     print(f"导入 {counts['documents']} 份文档、{counts['blocks']} 段，"
           f"耗时 {time.monotonic() - started:.1f}s")
-    if counts["without_vector"]:
-        print(f"注意：{counts['without_vector']} 段没有向量，只能用关键词搜到")
     started = time.monotonic()
     build_retriever(get_settings())
     print(f"BM25 索引缓存就绪，耗时 {time.monotonic() - started:.1f}s")

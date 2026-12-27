@@ -5,19 +5,28 @@ import json
 from pathlib import Path
 
 import numpy as np
+import psycopg
 import pytest
 from conftest import BLOCKS, TITLES
-from sqlalchemy import insert, select, text, update
+from sqlalchemy import insert, select, update
 
-from margin.models import Block, BlockVector, Document, User
+from margin.models import Block, Document, User
 from margin.retrieval import Corpus
 
 pytestmark = pytest.mark.integration
 
-_spec = importlib.util.spec_from_file_location(
-    "import_corpus", Path(__file__).parents[1] / "scripts" / "import_corpus.py")
-import_corpus = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(import_corpus)
+
+def load_script(name: str):
+    """scripts/ 不是包，按文件路径加载。"""
+    spec = importlib.util.spec_from_file_location(
+        name, Path(__file__).parents[1] / "scripts" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+import_corpus = load_script("import_corpus")
+import_vectors = load_script("import_vectors")
 
 
 @pytest.fixture
@@ -34,26 +43,28 @@ def corpus_files(tmp_path):
     return blocks, manifest
 
 
-def test_import_again_keeps_uploads_and_copies_vectors(db, corpus_files):
-    """重复运行导入脚本：公共文档不会多出一份，缺的向量会补上，用户上传的文件不会被清掉。"""
+def test_import_again_keeps_uploads_and_vectors(db, corpus_files):
+    """重复运行导入脚本：公共文档不会多出一份，向量还在，用户上传的文件不会被清掉、
+    也不会被写上公共文档的向量。"""
     vector = np.eye(1024, dtype=np.float32)[0]
     with db.begin() as conn:
-        conn.execute(text("DELETE FROM block_vectors"))
-        conn.execute(insert(BlockVector), [
-            {"block_id": b["block_id"], "doc_id": b["doc_id"], "embedding": vector}
-            for b in BLOCKS[1:]])
-        conn.execute(insert(Document).values(
-            owner_id=1, doc_key="u1", title="我的文件", scope="library", status="ready"))
+        upload_id = conn.scalar(insert(Document).values(
+            owner_id=1, doc_key="u1", title="我的文件", scope="library", status="ready",
+        ).returning(Document.id))
+        conn.execute(insert(Block).values(document_id=upload_id, ordinal=0, text="私人内容",
+                                          block_id=BLOCKS[0]["block_id"]))
 
     first = import_corpus.import_corpus(db, *corpus_files)
-    with db.begin() as conn:  # 第一次导入时缺的那条向量，后来补上了
-        conn.execute(insert(BlockVector).values(
-            block_id=BLOCKS[0]["block_id"], doc_id=BLOCKS[0]["doc_id"], embedding=vector))
+    url = db.url.set(drivername="postgresql").render_as_string(hide_password=False)
+    with psycopg.connect(url) as conn:
+        written = import_vectors.import_vectors(conn, [(b["block_id"], vector) for b in BLOCKS])
     second = import_corpus.import_corpus(db, *corpus_files)
 
-    assert first == {"documents": 3, "blocks": 4, "without_vector": 1}
-    assert second == {"documents": 0, "blocks": 0, "without_vector": 0}
+    assert (first, written) == ({"documents": 3, "blocks": 4}, 4)
+    assert second == {"documents": 0, "blocks": 0}
     with db.connect() as conn:
+        without_vector = select(Block.document_id).where(Block.embedding.is_(None))
+        assert conn.scalars(without_vector).all() == [upload_id]
         assert conn.scalar(select(Document.title).where(Document.owner_id == 1)) == "我的文件"
 
 
