@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from .db import get_engine
+from .harness.prompt import HarnessVersion
 from .llm import OpenAICompatibleClient
 from .retrieval import Corpus, HybridRetriever
 from .retrieval.alias import AliasCatalog
@@ -42,5 +43,10 @@ def build_llm(settings: Settings, model: str, replica: int = 0) -> OpenAICompati
     if urls:
         return OpenAICompatibleClient(urls[replica % len(urls)], model, extra_body=LOCAL_SAMPLING)
     return OpenAICompatibleClient(
-        settings.llm_base_url, model, settings.llm_api_key.get_secret_value()
+        settings.llm_base_url, model, settings.llm_api_key.get_secret_value(), parallel_tools=True
     )
+
+
+def harness_version_of(settings: Settings, model: str) -> HarnessVersion:
+    """自训模型用训练时的提示词（一轮一个工具）；通用大模型一轮可以调用多个工具。"""
+    return settings.harness_version if model in settings.local_models else "multi_tool"

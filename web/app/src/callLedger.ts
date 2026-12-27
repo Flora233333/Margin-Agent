@@ -4,7 +4,7 @@
  */
 
 import type { LLMCallOut } from './api'
-import type { StepEvent } from './timeline'
+import { type StepEvent, turnOf } from './timeline'
 
 export const WRITE_NOTE_BADGE = 'Write Note'
 
@@ -43,18 +43,19 @@ export function formatTokenSummary(calls: LLMCallOut[]): string | null {
 /**
  * 找出实际触发了笔记压缩（write_note 成功）的那几笔模型调用 id。
  *
- * 为什么按“同一步最后一条成功（ok）的主循环调用”匹配，而不是只看 step_no：
- *   同一步（step_no）在落库前可能先经历过 HTTP 429/断连重试、流式超时单轮重做，
- *   或旧 worker 崩溃前未提交步骤的孤儿调用；只有该步最后那笔成功的调用真正产出了 write_note。
+ * 账目里的 step_no 记的是第几轮模型调用，对应步骤的 turn。
+ * 为什么按“同一轮最后一条成功（ok）的主循环调用”匹配，而不是只看轮次：
+ *   同一轮在落库前可能先经历过 HTTP 429/断连重试、流式超时单轮重做，
+ *   或旧 worker 崩溃前未提交步骤的孤儿调用；只有该轮最后那笔成功的调用真正产出了 write_note。
  */
 export function findWriteNoteCallIds(
   calls: readonly LLMCallOut[],
-  steps: readonly Pick<StepEvent, 'step_no' | 'tool_name' | 'result'>[] = [],
+  steps: readonly Pick<StepEvent, 'step_no' | 'turn' | 'tool_name' | 'result'>[] = [],
 ): Set<number> {
   const noteSteps = new Set<number>()
   for (const step of steps) {
     if (step.tool_name === 'write_note' && step.result.ok === true) {
-      noteSteps.add(step.step_no)
+      noteSteps.add(turnOf(step))
     }
   }
   if (noteSteps.size === 0) {
@@ -74,7 +75,7 @@ export function findWriteNoteCallIds(
   return new Set(lastOkByStep.values())
 }
 
-/** 调用所属阶段与笔记压缩 / 重试 / 接管角标；步骤序号与右侧来源卡片“第 k 步引用”保持同一编号起点 */
+/** 调用所属阶段与笔记压缩 / 重试 / 接管角标 */
 export function formatCallStage(
   call: LLMCallOut,
   options: { wroteNote?: boolean } = {},
@@ -85,7 +86,7 @@ export function formatCallStage(
   } else if (call.purpose === 'compose') {
     label = '撰写回答'
   } else if (call.purpose === 'harness') {
-    label = call.step_no !== null ? `第 ${call.step_no} 步` : '主循环'
+    label = call.step_no !== null ? `第 ${call.step_no} 轮` : '主循环'
   }
   const badges: string[] = []
   if (options.wroteNote) {

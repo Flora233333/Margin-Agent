@@ -19,7 +19,6 @@ import argparse
 import copy
 import json
 import time
-from collections import Counter
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -32,15 +31,10 @@ from margin.eval import (
     score_attempt,
     select_eval_attempts,
 )
+from margin.graph import Trace
 from margin.harness import TOOLS, build_registry
-from margin.harness.loop import (
-    MAX_FORMAT_RETRIES,
-    Step,
-    Trace,
-    _call_turn_with_retry,
-    _canonical_args,
-)
 from margin.harness.prompt import PROTOCOL_REPAIR_MESSAGE, HarnessVersion, initial_messages
+from margin.harness.turn import Step, call_turn, count_result, new_counters, standard_calls
 from margin.llm import ChatModel
 from margin.settings import get_settings
 
@@ -185,7 +179,8 @@ def analyze_batch_compaction_and_speed(
                     continue
                 task_ok_notes += 1
                 note_calls_ok += 1
-                ok_note_step_nos.append(int(step.get("step_no", idx)))
+                # llm_calls.step_no 记的是轮次；旧的回放记录没有 turn，那时步骤号就是轮次
+                ok_note_step_nos.append(int(step.get("turn", step.get("step_no", idx))))
                 note_text = str(data.get("note") or "")
                 note_char_lengths.append(float(len(note_text)))
 
@@ -415,54 +410,34 @@ def run_episode_without_compaction(
     max_note_updates: int = 20,
     max_tokens: int = 8192,
 ) -> tuple[Trace, float]:
-    """AB-5 对照实验专用的“不丢弃历史”主循环（保持正式 `loop.py` 零污染）。
+    """AB-5 对照实验专用的“不丢弃历史”主循环（不改正式的执行图）。
 
     与正式 `run_episode` 唯一的单变量区别：
     模型调用 `write_note` 成功后，不再把 `trace.messages` 重置为 `[system, 题目, 最新笔记]`，
     而是像普通工具一样把 `role="tool"` 结果追加在上下文末尾，保留此前全部思考、检索与原文块；
-    单轮流式断流/超时重做 1 次（`_call_turn_with_retry`）与正式主循环完全一致。
+    单轮流式断流/超时重做 1 次（`call_turn`）与正式主循环完全一致。
     """
     initial = initial_messages(task, harness_version=harness_version)
     trace = Trace(task=task, messages=copy.deepcopy(initial))
     total_limit = max_turns + max_note_updates
     tool_choice = "auto"
-    non_note_turns = 0
+    counters = new_counters()
     no_tool_rounds = 0
-    format_errors = 0
-    last_key: str | None = None
-    same_key_count = 0
-    error_counts: Counter[str] = Counter()
     total_llm_seconds = 0.0
 
     for turn in range(total_limit):
-        if non_note_turns >= max_turns:
+        if counters["non_note_turns"] >= max_turns:
             trace.violation = "max_turns"
             break
 
-        response, llm_seconds = _call_turn_with_retry(
-            llm,
-            trace.messages,
-            registry.schemas,
-            max_tokens,
-            tool_choice,
-            turn,
-            lambda *_: None,
-            None,
+        response, llm_seconds = call_turn(
+            llm, trace.messages, registry.schemas, max_tokens, tool_choice, turn,
+            lambda *_: None, None,
         )
         total_llm_seconds += llm_seconds
         trace.usage.append(response.usage)
 
-        calls = [
-            {
-                "id": c.get("id") or f"call_{turn}",
-                "type": "function",
-                "function": {
-                    "name": c["function"]["name"],
-                    "arguments": c["function"].get("arguments") or "{}",
-                },
-            }
-            for c in response.tool_calls
-        ]
+        calls = standard_calls(response, turn)
         assistant: dict[str, Any] = {
             "role": "assistant",
             "content": response.content,
@@ -490,9 +465,6 @@ def run_episode_without_compaction(
         raw_args = call["function"]["arguments"]
         result = registry.execute(name, raw_args)
 
-        if name != "write_note":
-            non_note_turns += 1
-
         # 关键对照点：即使 write_note 成功也不清空历史，保留全量上下文继续累积
         trace.messages.append(
             {
@@ -502,28 +474,15 @@ def run_episode_without_compaction(
                 "content": json.dumps(result, ensure_ascii=False, separators=(",", ":")),
             }
         )
-
-        if name == "finalize" and result.get("error") in {"answer_format_invalid", "bad_args"}:
-            format_errors += 1
-            last_key, same_key_count = None, 0
-            if format_errors >= MAX_FORMAT_RETRIES:
-                trace.violation = "answer_format_retry_exhausted"
-        else:
-            call_key = name + _canonical_args(raw_args)
-            result_key = call_key + json.dumps(result, ensure_ascii=False, sort_keys=True)
-            same_key_count = same_key_count + 1 if result_key == last_key else 1
-            last_key = result_key
-            if same_key_count >= 3:
-                trace.violation = "duplicate_no_progress"
-            elif not result["ok"]:
-                error_counts[result["error"] + call_key] += 1
-                if error_counts[result["error"] + call_key] >= 3:
-                    trace.violation = "repeated_tool_error"
-            elif name in {"finalize", "escalate"}:
-                trace.final = {"name": name, **result["data"]}
+        counters, trace.violation = count_result(counters, name, raw_args, result)
+        if name != "write_note":
+            counters["non_note_turns"] += 1
+        if name in {"finalize", "escalate"} and result["ok"] and trace.violation is None:
+            trace.final = {"name": name, **result["data"]}
 
         trace.steps.append(
-            Step(turn, response.reasoning, name, raw_args, result, llm_seconds, response.usage)
+            Step(len(trace.steps), turn, response.reasoning, name, raw_args, result, llm_seconds,
+                 response.usage)
         )
         if trace.final is not None or trace.violation is not None:
             break

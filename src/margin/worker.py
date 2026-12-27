@@ -1,4 +1,4 @@
-"""后台 worker：从 RabbitMQ 队列收到 attempt_id，领取执行权，运行 Harness，每一步写进数据库。
+"""后台 worker：从 RabbitMQ 队列收到 attempt_id，领取执行权，运行 LangGraph 图，每一步写进数据库。
 
 启动（Linux / 容器里；Celery 的多进程模式不支持 Windows）：
     celery -A margin.worker worker --concurrency 4 --loglevel INFO
@@ -20,7 +20,7 @@ import time
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from datetime import UTC, datetime
-from functools import cache
+from functools import cache, partial
 from typing import Any
 
 import redis
@@ -28,11 +28,13 @@ from celery import Celery
 from sqlalchemy import Engine
 
 from . import lease
-from .assembly import build_llm, build_retriever
+from .assembly import build_llm, build_retriever, harness_version_of
 from .citations import CitationNumbers
-from .compose import compose
 from .db import get_engine
-from .harness import TOOLS, build_registry, run_episode
+from .graph.build import run_qa
+from .graph.nodes import EpisodeNodes
+from .graph.saver import FencedSaver
+from .harness import TOOLS, Step, build_registry
 from .harness.prompt import HarnessVersion
 from .harness.tools.base import ToolError, ToolRegistry
 from .live import DeltaPublisher, make_redis
@@ -355,6 +357,19 @@ def _tools_with_guessed_format(guess: Callable[[], Guess]) -> dict[str, Any]:
     return {**TOOLS, "finalize": (finalize_with_guess, args_model)}
 
 
+def _citation_no(nodes: EpisodeNodes, step: Step) -> int | None:
+    """这一步的引用编号：从第一步数起（citations.py）。
+
+    每次重新数，不留一个一直累加的计数器：接管后重做同一步时，累加的计数器会把它当成重复引用，不给编号。
+    """
+    numbers = CitationNumbers()
+    number = None
+    for earlier in nodes.ordered_steps():
+        if earlier.step_no <= step.step_no:
+            number = numbers.number(earlier.tool_name, earlier.result)
+    return number
+
+
 def execute(
     engine: Engine,
     load: Callable[[], tuple[Corpus, HybridRetriever]],
@@ -366,7 +381,7 @@ def execute(
     semaphore: ModelSemaphore | None = None,
     on_stuck_kill: Callable[[], None] | None = None,
     fallback_model: str = "",
-    harness_version: HarnessVersion = "rc6c",
+    harness_version_of: Callable[[str], HarnessVersion] = lambda _model: "rc6c",
 ) -> None:
     """执行一个 attempt。拆成普通函数（而不是直接写在 Celery 任务里），测试可以直接调用。
 
@@ -383,11 +398,6 @@ def execute(
         log.info("attempt %s 已被领取或已结束，跳过（重复投递）", attempt_id)
         return
 
-    # 引用编号按这次执行里的步骤顺序累计（citations.py）：
-    # 接管续跑时先回放库里已落定的步骤，保证接管前后的 [1] [2] 连续且重复引用同一段原文不重编
-    numbers = CitationNumbers()
-    for prior in held.prior_steps:
-        numbers.number(prior.tool_name, prior.result)
     publish = DeltaPublisher(live_redis, held.run_id, held.attempt_id, held.epoch)
     stop_waiting = threading.Event()
     keeper = lease.LeaseKeeper(
@@ -450,54 +460,43 @@ def execute(
                 build_registry(held.task, corpus, retriever, tools), keeper
             )
 
-            def commit_with_budget(step: Any) -> None:
+            def commit_with_budget(step: Step) -> None:
                 if step.tool_name == "cite" and step.result["ok"]:
                     # 只写库、发给前端（点引用翻到原页），不进模型的上下文
                     data = step.result["data"]
                     source = corpus.source_of(data["doc_id"], data["block_id"])
                     step.result = {**step.result, "source": source}
                 with keeper.phase("db", lease.FINISH_BUDGET_SECONDS):
-                    lease.commit_step(
-                        engine, held, step, numbers.number(step.tool_name, step.result)
-                    )
+                    lease.commit_step(engine, held, step, _citation_no(nodes, step))
 
-            trace = run_episode(
+            nodes = EpisodeNodes(
                 held.task,
                 llm,
                 registry,
-                harness_version=harness_version,
-                checkpoint=held.checkpoint,
-                prior_steps=held.prior_steps,
+                harness_version_of(held.model),
                 # 走流式调用：思考片段一到就 publish 到 Redis，前端逐字显示（live.py）；
                 # 流式下“60 秒收不到数据就放弃”也才能对每一块生效
                 on_delta=publish,
                 on_step=commit_with_budget,
                 should_stop=keeper.check_stop,
+                steps={step.step_no: step for step in held.prior_steps},
             )
-            written = None
-            # 交了答案或放弃作答才写回答；触发停止条件（violation）时没有可写的结论
-            if trace.final is not None:
-                # 取最后一步的 step_no + 1（而不是 len(steps)），避免前面有协议修复空洞时撞号
-                turn = (trace.steps[-1].turn + 1) if trace.steps else 0
-                with llm_call_scope("compose"):
-                    written = compose(
-                        llm,
-                        held.task["question"],
-                        trace.final,
-                        trace.steps,
-                        on_text=lambda text: publish(turn, "answer", text),
-                    )
+            saver = FencedSaver(engine, held)
+            # 有断点就从断点接着跑；写回答也在图里（graph/build.py）
+            result = run_qa(nodes, saver, str(attempt_id))
             if understood is not None:
                 # 让 run_understood 事件排在 attempt_finished 前面；取消/失权时不再死等
                 _wait_understood(understood, keeper)
             with keeper.phase("finish", lease.FINISH_BUDGET_SECONDS):
-                lease.finish(engine, held, trace.final, trace.violation, written)
+                lease.finish(
+                    engine, held, result["final"], result["violation"], result["written"]
+                )
         except lease.LeaseLost:
             # 执行权已被取代或单阶段卡死停租等待接管：什么都不再写，直接退出
             log.warning("attempt %s 执行权已交出或失效，停止执行", attempt_id)
             return
         except Exception as exc:
-            # 若抛异常时监督者已判定失权或单阶段超时停租，直接退出留给接管，不调 fail 清空断点；
+            # 若抛异常时监督者已判定失权或单阶段超时停租，直接退出留给接管，不调 fail 判失败；
             # 若已满 20 分钟整题上限，则统一按 deadline_exceeded 落库失败。
             stop_waiting.set()
             if keeper.stop_reason in ("lease_lost", "phase_timeout"):
@@ -539,7 +538,9 @@ def execute(
         finally:
             # 无论正常跑完还是中途抛错跳出，离开前叫醒可能仍在排队或读流的后台理解线程
             stop_waiting.set()
-    log.info("attempt %s 完成：%s", attempt_id, trace.violation or trace.final)
+    # 最终结果已经写进库，断点没用了。在这之前崩溃的话，由 dispatcher 定时清理
+    saver.delete_thread(str(attempt_id))
+    log.info("attempt %s 完成：%s", attempt_id, result["violation"] or result["final"])
 
 
 @celery_app.task(name="margin.execute_attempt")
@@ -554,5 +555,5 @@ def execute_attempt(attempt_id: int) -> None:
         worker_id(),
         semaphore=_semaphore(),
         fallback_model=settings.llm_fallback_model,
-        harness_version=settings.harness_version,
+        harness_version_of=partial(harness_version_of, settings),
     )

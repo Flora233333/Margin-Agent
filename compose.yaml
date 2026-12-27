@@ -126,8 +126,9 @@ services:
 
   migrate:
     <<: *app
-    # 一次性任务：把数据库结构升级到最新版本后退出；api / worker / dispatcher 等它成功再启动
-    command: alembic upgrade head
+    # 一次性任务：把数据库结构升级到最新版本、建好 LangGraph 存断点的表后退出；
+    # api / worker / dispatcher 等它成功再启动
+    command: sh -c "alembic upgrade head && python -m margin.graph.setup"
     restart: "no"
     depends_on:
       postgres:

@@ -145,7 +145,7 @@ async function play(run, segment) {
         if (run.playToken !== token) {
           return
         }
-        broadcast(run, delta(event.data.step_no, 'reasoning', text))
+        broadcast(run, delta(event.data.turn ?? event.data.step_no, 'reasoning', text))
         await sleep(GAP.chunk)
         if (run.playToken !== token) {
           return

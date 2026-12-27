@@ -224,7 +224,9 @@ class CancelResult(BaseModel):
 
 
 class StepOut(BaseModel):
-    step_no: int
+    item_no: int  # 第几项；0 = 主流程
+    step_no: int  # 这一项里的第几次工具调用
+    turn: int  # 来自第几轮模型调用，对应 LLMCallOut.step_no
     tool_name: str
     arguments: str
     result: dict[str, Any]

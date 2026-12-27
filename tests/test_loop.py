@@ -1,18 +1,20 @@
-"""主循环测试：RC6-C 的笔记压缩、思考回灌和各种停止条件。"""
-
-import json
+"""主循环测试：RC6-C 的笔记压缩、思考回灌、各种停止条件，以及崩溃后从断点接着跑。"""
 
 import httpx
 import pytest
 from fakes import FakeLLM, call, say
+from langgraph.checkpoint.memory import InMemorySaver
 
-from margin.harness import EpisodeStopped, run_episode
+from margin.graph import run_episode
+from margin.graph.build import run_qa
+from margin.graph.nodes import EpisodeNodes
+from margin.harness import EpisodeStopped
 from margin.harness.prompt import (
     PROTOCOL_REPAIR_MESSAGE,
     SYSTEM_PROMPTS,
     format_compacted_status_line,
 )
-from margin.llm import LLMIncompleteStream, LLMTimeout
+from margin.llm import LLMIncompleteStream, LLMResponse, LLMTimeout
 from margin.semaphore import SlotWaitTimeout
 
 TASK = {"question": "甲公司2023年营业收入是多少亿元？", "answer_format": "num"}
@@ -158,157 +160,122 @@ def test_on_step_error_stops_episode_without_more_model_calls(make_registry):
     assert len(llm.requests) == 1
 
 
-# ---- M4-1：断点保存 / 恢复与单轮超时重做 1 次 ----
+# ---- 崩溃后从断点接着跑，以及单轮超时重做 1 次 ----
 
 
-def test_checkpoint_resume_matches_uninterrupted_run_across_compaction_and_gates(make_registry):
-    """经历协议修复轮（step_no 空洞）、检索、读块、写笔记压缩、未引用提醒、格式报错后崩溃：
-    从 JSONB 往返后的 checkpoint 在全新 registry 上续跑，发给模型的每轮上下文、工具门控
-    （已读原文可 cite、笔记修订号递增、累计协议修复计数）与一气呵成跑完逐字一致。"""
+class WorkerKilled(Exception):
+    """步骤写完、断点还没存时进程死了。"""
+
+
+def kill_at(turn):
+    def on_step(step):
+        if step.turn == turn:
+            raise WorkerKilled
+    return on_step
+
+
+def resume(saver, task, llm, registry, prior_steps, **options):
+    """换一个 Worker 接着跑：全新的工具集，只有断点和已经写下的步骤是上一个 Worker 留下的。"""
+    nodes = EpisodeNodes(task, llm, registry, steps=dict(prior_steps), **options)
+    return run_qa(nodes, saver, write_answer=False), nodes
+
+
+def run_until_killed(saver, task, script, registry, turn, **options):
+    llm = FakeLLM(script)
+    nodes = EpisodeNodes(task, llm, registry, on_step=kill_at(turn), **options)
+    with pytest.raises(WorkerKilled):
+        run_qa(nodes, saver, write_answer=False)
+    return llm, nodes
+
+
+def test_resume_matches_uninterrupted_run_across_compaction_and_gates(make_registry):
+    """经历协议修复轮、检索、读块、写笔记压缩、未引用提醒后崩溃：换 Worker 接着跑，
+    发给模型的每轮上下文、工具的前置条件（已读原文可 cite、笔记修订号）和一口气跑完逐字一致。"""
     cited_task = {**TASK, "require_citation": True}
-
-    def build_script():
-        return [
-            say("我先想想不调工具"),  # turn 0：协议修复，不落 step，但累计 no_tool_rounds=1
-            call("search_docs", reasoning="检索甲公司", query="甲公司 2023 营业收入"),  # turn 1
-            call(
-                "read_section",
-                reasoning="读利润段",
-                doc_id="jia_2023",
-                block_id="jia_2023_b0001",
-            ),  # turn 2：写入 visible_texts
-            # turn 3：笔记压缩 + note_allowed=False
-            call("write_note", note="甲公司2023营业收入120.5亿元"),
-            # turn 4：触发 citation_required 提醒（只提醒一次）
-            call("finalize", answers=["120.5"]),
-            # ---- 假设 worker A 在 turn 4 落库后被强杀，worker B 从此处接管 ----
-            # turn 5：前一步 finalize 失败，note_allowed 仍为 False，连写笔记应被门控拦下
-            call("write_note", note="连写两次笔记应被门控拦下"),
-            call(
-                "cite",
-                doc_id="jia_2023",
-                block_id="jia_2023_b0001",
-                quote="甲公司实现营业收入120.5亿元",
-            ),  # turn 6：依赖断点还原的 visible_texts 才能通过引用校验，并重新打开 note_allowed
-            call("write_note", note="已引用原文，准备交卷"),  # turn 7：revision 应升到 2
-            call("finalize", answers=["约120亿"]),  # turn 8：格式报错 format_errors=1
-            call("finalize", answers=["120.5"]),  # turn 9：正常提交
-        ]
-
-    # 对照组：一气呵成跑完
-    baseline_llm = FakeLLM(build_script())
+    script = [
+        say("我先想想不调工具"),  # turn 0：协议修复，没有步骤，但累计 no_tool_rounds=1
+        call("search_docs", reasoning="检索甲公司", query="甲公司 2023 营业收入"),  # turn 1
+        call("read_section", doc_id="jia_2023", block_id="jia_2023_b0001"),  # turn 2
+        call("write_note", note="甲公司2023营业收入120.5亿元"),  # turn 3：压缩
+        call("finalize", answers=["120.5"]),  # turn 4：没有引用，提醒一次（只提醒一次）
+        # ---- worker A 写完 turn 4 的步骤后死了，worker B 接管：重做这一个工具，不重新调模型 ----
+        call("write_note", note="连写两次笔记应被拦下"),  # turn 5
+        call("cite", doc_id="jia_2023", block_id="jia_2023_b0001",
+             quote="甲公司实现营业收入120.5亿元"),  # turn 6：要求这段原文以前读过
+        call("write_note", note="已引用原文，准备交卷"),  # turn 7：revision 应是 2
+        call("finalize", answers=["约120亿"]),  # turn 8：格式不对
+        call("finalize", answers=["120.5"]),  # turn 9
+    ]
+    baseline_llm = FakeLLM(script)
     baseline = run_episode(cited_task, baseline_llm, make_registry(cited_task))
 
-    # 实验组：在 turn 4 的 on_step 提交后模拟进程崩溃，断点经 JSON 序列化模拟 PG JSONB 存取
-    full_script = build_script()
-    first_llm = FakeLLM(full_script[:5])
-    saved_steps = []
-
-    class WorkerKilled(Exception):
-        pass
-
-    def crash_after_turn_4(step):
-        saved_steps.append(step)
-        if step.turn == 4:
-            raise WorkerKilled
-
-    with pytest.raises(WorkerKilled):
-        run_episode(cited_task, first_llm, make_registry(cited_task), on_step=crash_after_turn_4)
-
-    persisted_checkpoint = json.loads(json.dumps(saved_steps[-1].checkpoint, ensure_ascii=False))
-    resumed_llm = FakeLLM(full_script[5:])
-    resumed = run_episode(
-        cited_task,
-        resumed_llm,
-        make_registry(cited_task),  # 全新进程里的全新空 registry
-        checkpoint=persisted_checkpoint,
-        prior_steps=saved_steps,
-    )
+    saver = InMemorySaver()
+    first_llm, first = run_until_killed(saver, cited_task, script[:5], make_registry(cited_task), 4)
+    resumed_llm = FakeLLM(script[5:])
+    state, nodes = resume(saver, cited_task, resumed_llm, make_registry(cited_task), first.steps)
 
     assert first_llm.requests + resumed_llm.requests == baseline_llm.requests
-    assert [(s.turn, s.tool_name, s.result) for s in resumed.steps] == [
-        (s.turn, s.tool_name, s.result) for s in baseline.steps
-    ]
-    assert resumed.final == baseline.final
-    assert resumed.violation is None
+    assert [(s.step_no, s.turn, s.tool_name, s.result) for s in nodes.ordered_steps()] == [
+        (s.step_no, s.turn, s.tool_name, s.result) for s in baseline.steps]
+    assert (state["final"], state["violation"]) == (baseline.final, None)
 
 
-def test_checkpoint_resume_preserves_cumulative_stop_counters(make_registry):
-    """崩溃前的协议违规次数（no_tool_rounds）、累计工具错误次数（error_counts）
-    与答案格式错误次数（format_errors）不会因为换 worker 接管而被洗白。"""
-    bad_read = call("read_section", doc_id="jia_2023", block_id="jia_2023_b0001")  # 未检索就读
-    saved = []
-    llm_a = FakeLLM([
-        say("第一次忘调工具"),  # no_tool_rounds = 1
-        bad_read,  # error_counts[bad_read] = 1
-        call("search_docs", query="甲公司"),
-        bad_read,  # jia_2023_b0001 已可读；改用一个未定位块继续攒同种错误
-    ])
-    # 用一个始终不在 located_pairs 里的块测 error_counts，同时连续交 5 次错误格式攒 format_errors=5
+@pytest.mark.parametrize(("mistake", "violation"), [
+    (say("接管后又忘调工具"), "provider_protocol_retry_exhausted"),
+    (call("read_section", doc_id="jia_2023", block_id="jia_2023_b9999"), "repeated_tool_error"),
+    (call("finalize", answers=["约120亿"]), "answer_format_retry_exhausted"),
+])
+def test_resume_keeps_counting_mistakes_made_before_the_crash(make_registry, mistake, violation):
+    """崩溃前已经犯过的错要接着数：不能换一个 Worker 就从头给机会。"""
     unlocated = call("read_section", doc_id="jia_2023", block_id="jia_2023_b9999")
-    saved = []
-    llm_a = FakeLLM([
-        say("第一次忘调工具"),  # turn 0：no_tool_rounds = 1
-        call("search_docs", query="甲公司"),  # turn 1
-        unlocated,  # turn 2：error_counts = 1
-        call("compute", expression="1+1"),  # turn 3
-        unlocated,  # turn 4：error_counts = 2
-        *[call("finalize", answers=["约120亿"]) for _ in range(5)],  # turn 5..9：format_errors = 5
-    ])
+    script = [
+        say("第一次忘调工具"),  # turn 0：再忘一次就停
+        call("search_docs", query="甲公司"),
+        unlocated,
+        call("compute", expression="1+1"),
+        unlocated,  # turn 4：同一个错误第 2 次，再来一次就停
+        *[call("finalize", answers=["约120亿"]) for _ in range(5)],  # turn 5..9：再错一次就停
+    ]
+    saver = InMemorySaver()
+    _, first = run_until_killed(saver, TASK, script, make_registry(TASK), 9)
+    state, _ = resume(saver, TASK, FakeLLM([mistake]), make_registry(TASK), first.steps)
+    assert state["violation"] == violation
 
-    class WorkerKilled(Exception):
-        pass
 
-    def save_and_crash_at_turn_9(step):
-        saved.append(step)
-        if step.turn == 9:
+def test_killed_right_after_the_question_was_saved_starts_over(make_registry):
+    """只存下“收到题目”这一个断点就死了：断点存在，但里面还没有任何进度，接管后要能从头跑。"""
+    class DiesAfterFirstPut(InMemorySaver):
+        dead = False
+
+        def put(self, *args):
+            if self.dead:
+                raise WorkerKilled
+            self.dead = True
+            return super().put(*args)
+
+        def put_writes(self, *_args, **_kwargs):
             raise WorkerKilled
 
+    saver = DiesAfterFirstPut()
     with pytest.raises(WorkerKilled):
-        run_episode(TASK, llm_a, make_registry(TASK), on_step=save_and_crash_at_turn_9)
-    cp = json.loads(json.dumps(saved[-1].checkpoint))
+        resume(saver, TASK, FakeLLM([]), make_registry(TASK), {})
 
-    # 场景 A：接管后再忘调工具 1 次，累计满 2 次立即以 provider_protocol_retry_exhausted 停止
-    llm_b1 = FakeLLM([say("接管后又忘调工具")])
-    t1 = run_episode(TASK, llm_b1, make_registry(TASK), checkpoint=cp, prior_steps=saved)
-    assert t1.violation == "provider_protocol_retry_exhausted"
-
-    # 场景 B：接管后再犯同一种错误 1 次，累计满 3 次立即以 repeated_tool_error 停止
-    llm_b2 = FakeLLM([unlocated])
-    t2 = run_episode(TASK, llm_b2, make_registry(TASK), checkpoint=cp, prior_steps=saved)
-    assert t2.violation == "repeated_tool_error"
-
-    # 场景 C：接管后再交第 6 次格式错误答案，累计满 6 次立即以 answer_format_retry_exhausted 停止
-    llm_b3 = FakeLLM([call("finalize", answers=["约120亿"])])
-    t3 = run_episode(TASK, llm_b3, make_registry(TASK), checkpoint=cp, prior_steps=saved)
-    assert t3.violation == "answer_format_retry_exhausted"
+    saver.__class__ = InMemorySaver
+    llm = FakeLLM([call("search_docs", query="甲公司"), call("finalize", answers=["120.5"])])
+    state, _ = resume(saver, TASK, llm, make_registry(TASK), {})
+    assert state["final"]["submitted"] == ["120.50"]
+    assert [m["role"] for m in llm.requests[0]["messages"]] == ["system", "user"]
 
 
-def test_checkpoint_resume_after_finalize_makes_zero_llm_calls(make_registry):
-    """worker 在 finalize 落库之后、撰写回答（compose）阶段崩溃：
-    接管恢复时断点里已带 final，主循环零次调用模型，直接把已完成步骤和答案交回给 worker。"""
-    saved = []
-    llm_a = FakeLLM([
-        call("search_docs", query="甲公司"),
-        call("finalize", answers=["120.5"]),
-    ])
-    first = run_episode(TASK, llm_a, make_registry(TASK), on_step=saved.append)
-    cp = json.loads(json.dumps(saved[-1].checkpoint))
+def test_resume_after_the_graph_finished_returns_the_result_without_model_calls(make_registry):
+    """图已经跑完、最终结果还没写进库时崩溃：接管后直接拿到结果，不重新调模型。"""
+    saver = InMemorySaver()
+    llm = FakeLLM([call("search_docs", query="甲公司"), call("finalize", answers=["120.5"])])
+    first, nodes = resume(saver, TASK, llm, make_registry(TASK), {})
 
-    llm_b = FakeLLM([])  # 若多调一次模型会直接 IndexError
-    resumed = run_episode(
-        TASK,
-        llm_b,
-        make_registry(TASK),
-        checkpoint=cp,
-        prior_steps=saved,
-        max_turns=2,
-        max_note_updates=0,  # 即使恰好在最后一轮交卷，也不能误触发 for-else 的 provider_call_limit
-    )
-    assert len(llm_b.requests) == 0
-    assert resumed.final == first.final
-    assert resumed.violation is None
-    assert [s.turn for s in resumed.steps] == [0, 1]
+    llm_b = FakeLLM([])  # 多调一次模型会直接 IndexError
+    again, _ = resume(saver, TASK, llm_b, make_registry(TASK), nodes.steps)
+    assert again["final"] == first["final"]
 
 
 @pytest.mark.parametrize(
@@ -434,92 +401,108 @@ def test_should_stop_aborts_stream_and_prevents_turn_retry(make_registry):
     assert reg.state.note_allowed is False
 
 
-def test_rc6c_v2_uses_v2_prompt_and_compacted_status_line_across_checkpoint_takeover(make_registry):
-    """M5-6a 双协议对照：
-    1. 默认 rc6c 完全不变；切到 rc6c_v2 后首条 system 提示词切换为紧凑四段式 v2 版本；
-    2. rc6c_v2 在 write_note 压缩成功后附加只读系统状态行（含已读 block 列表与已成功 cite 条数，
-       超过 30 个 block 时截断加 `, ...`）；
-    3. checkpoint 持久化记录该次执行的 harness_version，崩溃换 worker 接管时不会发生协议漂移。"""
+def test_rc6c_v2_prompt_and_status_line_survive_takeover(make_registry):
+    """rc6c_v2 换用自己的提示词，压缩后附一行已读段落和引用条数。
+    执行到一半换 Worker 时，即使新 Worker 配置成 rc6c，也沿用开始时的版本。"""
     many_blocks = [f"doc_b{i:04d}" for i in range(32)]
     trunc_line = format_compacted_status_line(many_blocks, 2)
     assert "doc_b0029, ...]" in trunc_line
     assert "（共 32 个）, 已成功 cite=2 条" in trunc_line
 
-    saved_steps = []
-
-    class SimulatedCrash(Exception):
-        pass
-
-    def crash_after_first_note(step):
-        saved_steps.append(step)
-        if step.tool_name == "write_note":
-            raise SimulatedCrash
-
-    llm_first = FakeLLM([
+    saver = InMemorySaver()
+    llm_first, first = run_until_killed(saver, TASK, [
         call("search_docs", query="甲公司 2023 营业收入"),
         call("read_section", doc_id="jia_2023", block_id="jia_2023_b0001"),
-        call(
-            "cite",
-            doc_id="jia_2023",
-            block_id="jia_2023_b0001",
-            quote="甲公司实现营业收入120.5亿元",
-        ),
+        call("cite", doc_id="jia_2023", block_id="jia_2023_b0001",
+             quote="甲公司实现营业收入120.5亿元"),
         call("write_note", note="① 已核实结论：jia_2023_b0001 营收 120.5 亿元"),
-    ])
-    with pytest.raises(SimulatedCrash):
-        run_episode(
-            TASK,
-            llm_first,
-            make_registry(TASK),
-            harness_version="rc6c_v2",
-            on_step=crash_after_first_note,
-        )
-
+    ], make_registry(TASK), 3, harness_version="rc6c_v2")
     assert llm_first.requests[0]["messages"][0]["content"] == SYSTEM_PROMPTS["rc6c_v2"]
-    cp = json.loads(json.dumps(saved_steps[-1].checkpoint, ensure_ascii=False))
-    assert cp["harness_version"] == "rc6c_v2"
 
-    # 模拟接管的新 worker 即使默认传 rc6c，也会按 checkpoint 里的 rc6c_v2 继续执行后续压缩
-    llm_resumed = FakeLLM([
+    llm = FakeLLM([
         call("compute", expression="120.5 + 0"),
         call("write_note", note="① 已核实结论：计算核对无误 120.5 亿元"),
         call("finalize", answers=["120.5"]),
     ])
-    resumed = run_episode(
-        TASK,
-        llm_resumed,
-        make_registry(TASK),
-        harness_version="rc6c",
-        checkpoint=cp,
-        prior_steps=saved_steps,
-    )
-    assert resumed.final["submitted"] == ["120.50"]
+    resume(saver, TASK, llm, make_registry(TASK), first.steps, harness_version="rc6c")
 
     expected_status = (
         "系统状态：已读 block=[jia_2023_b0001]（共 1 个）, "
         "已成功 cite=1 条（压缩不会清除已读与引用记录，无需为保留引用而重读）"
     )
-    first_compacted_msg = llm_resumed.requests[0]["messages"][-1]["content"]
-    second_compacted_msg = llm_resumed.requests[2]["messages"][-1]["content"]
-    assert first_compacted_msg.endswith("\n" + expected_status)
-    assert second_compacted_msg.endswith("\n" + expected_status)
-    assert llm_resumed.requests[2]["messages"][0]["content"] == SYSTEM_PROMPTS["rc6c_v2"]
+    assert llm.requests[0]["messages"][-1]["content"].endswith("\n" + expected_status)
+    assert llm.requests[2]["messages"][-1]["content"].endswith("\n" + expected_status)
+    assert llm.requests[2]["messages"][0]["content"] == SYSTEM_PROMPTS["rc6c_v2"]
 
-    # 升级前的历史旧断点（无 harness_version 键）被新切到 rc6c_v2 的 worker 接管时，仍锁死原版 rc6c
-    legacy_cp = {k: v for k, v in cp.items() if k != "harness_version"}
-    legacy_cp["messages"][0]["content"] = SYSTEM_PROMPTS["rc6c"]
-    llm_legacy = FakeLLM([
-        call("compute", expression="1+1"),
-        call("write_note", note="旧任务接管后再写一次笔记"),
+
+# ---- 一轮多个工具（multi_tool：给 DeepSeek 等通用大模型用） ----
+
+
+def calls(*replies, reasoning=None):
+    """把几条单工具回复合成一轮：模型一次给出好几个工具调用。编号按顺序重新起，和真实接口一样不重名。"""
+    merged = [{**r.tool_calls[0], "id": f"c{i}"} for i, r in enumerate(replies)]
+    return LLMResponse(content=None, reasoning=reasoning, tool_calls=merged)
+
+
+def check_every_call_has_a_result(messages):
+    """OpenAI 接口的规矩：历史里每个工具调用后面都要有它的结果，缺一个就返回 400，这道题就断了。"""
+    asked = [c["id"] for m in messages if m["role"] == "assistant" for c in m["tool_calls"]]
+    answered = [m["tool_call_id"] for m in messages if m["role"] == "tool"]
+    assert asked == answered
+
+
+def test_several_tools_in_one_turn_run_in_order_and_go_back_together(make_registry):
+    """一轮三个工具：依次执行，后一个能用前一个的结果；思考和 token 只记在第一步上。"""
+    first = calls(call("search_docs", query="甲公司 2023 营业收入"),
+                  call("read_section", doc_id="jia_2023", block_id="jia_2023_b0001"),
+                  call("cite", doc_id="jia_2023", block_id="jia_2023_b0001",
+                       quote="实现营业收入120.5亿元"), reasoning="一起查")
+    first.usage = {"prompt_tokens": 900}
+    llm = FakeLLM([first, call("finalize", answers=["120.5"])])
+    trace = run_episode(TASK, llm, make_registry(TASK), harness_version="multi_tool", max_turns=2)
+
+    assert trace.final["submitted"] == ["120.50"]
+    assert [(s.step_no, s.turn, s.result["ok"]) for s in trace.steps] == [
+        (0, 0, True), (1, 0, True), (2, 0, True), (3, 1, True)]
+    assert [(s.reasoning, s.usage) for s in trace.steps[:2]] == [
+        ("一起查", {"prompt_tokens": 900}), (None, {})]
+    assert len(llm.requests) == 2
+    check_every_call_has_a_result(llm.requests[1]["messages"])
+
+
+def test_note_written_in_the_middle_of_a_turn_keeps_later_results(make_registry):
+    """一轮里先写笔记再搜索：压缩要等整轮做完，而且搜索结果要留下——笔记里没有它。"""
+    llm = FakeLLM([
+        call("search_docs", query="甲公司"),
+        calls(call("read_section", doc_id="jia_2023", block_id="jia_2023_b0001"),
+              call("write_note", note="营业收入120.5亿元"),
+              call("search_docs", query="乙公司 票面利率")),
         call("finalize", answers=["120.5"]),
     ])
-    run_episode(
-        TASK,
-        llm_legacy,
-        make_registry(TASK),
-        harness_version="rc6c_v2",
-        checkpoint=legacy_cp,
-        prior_steps=saved_steps,
-    )
-    assert llm_legacy.requests[2]["messages"][0]["content"] == SYSTEM_PROMPTS["rc6c"]
-    assert "系统状态：" not in llm_legacy.requests[2]["messages"][-1]["content"]
+    run_episode(TASK, llm, make_registry(TASK), harness_version="multi_tool")
+
+    after = llm.requests[2]["messages"]
+    assert [m["role"] for m in after] == ["system", "user", "user", "assistant", "tool"]
+    assert "yi_bond" in after[-1]["content"]
+    check_every_call_has_a_result(after)
+
+
+def test_tools_after_finalize_in_the_same_turn_are_not_executed(make_registry):
+    """finalize 被退回时，同一轮排在它后面的工具不执行，但要告诉模型，否则下次请求会报错。"""
+    llm = FakeLLM([
+        call("search_docs", query="甲公司"),
+        calls(call("finalize", answers=["约120亿"]), call("compute", expression="1+1")),
+        call("finalize", answers=["120.5"]),
+    ])
+    trace = run_episode(TASK, llm, make_registry(TASK), harness_version="multi_tool")
+
+    assert [s.tool_name for s in trace.steps] == ["search_docs", "finalize", "finalize"]
+    assert "not_executed" in llm.requests[2]["messages"][-1]["content"]
+    check_every_call_has_a_result(llm.requests[2]["messages"])
+
+
+def test_self_trained_model_still_stops_on_two_tools(make_registry):
+    """自训模型按一轮一个工具训练：给出两个说明它跑偏了，照旧停下。"""
+    llm = FakeLLM([calls(call("search_docs", query="甲公司"), call("compute", expression="1+1"))])
+    trace = run_episode(TASK, llm, make_registry(TASK))
+    assert (trace.violation, trace.steps) == ("multiple_tool_calls", [])

@@ -30,16 +30,16 @@ def count(db, model) -> int:
         return conn.scalar(select(func.count()).select_from(model))
 
 
-def make_step(turn=0) -> Step:
+def make_step(step_no=0) -> Step:
     return Step(
-        turn,
+        step_no,
+        step_no,
         "先检索",
         "search_docs",
         '{"query": "甲公司"}',
         {"ok": True, "data": {}},
         1.5,
         {"prompt_tokens": 900, "completion_tokens": 40},
-        {"messages": [], "episode_state": {}, "loop_counters": {"next_turn": turn + 1}},
     )
 
 

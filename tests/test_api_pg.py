@@ -82,7 +82,7 @@ def test_sse_resumes_after_last_event_id_and_closes_when_finished(client, db):
     """断线重连带 Last-Event-ID：只补发之后的事件；执行结束后服务端关闭流。"""
     submit(client)
     held = lease.claim(db, 1, "worker-a")
-    step = Step(0, "先检索", "search_docs", '{"query": "甲公司"}', {"ok": True, "data": {}}, 1.0)
+    step = Step(0, 0, "先检索", "search_docs", '{"query": "甲公司"}', {"ok": True, "data": {}}, 1.0)
     lease.commit_step(db, held, step)
     lease.finish(db, held, {"name": "finalize", "submitted": ["120.50"]}, None)
 
@@ -99,7 +99,7 @@ def test_sse_pushes_new_events_on_notify_without_waiting_for_fallback(client, db
     """执行中有新步骤提交：SSE 被 PG 通知叫醒立刻推出去，不用等 10 秒一次的兜底查询；结束后关闭。"""
     submit(client)
     held = lease.claim(db, 1, "worker-a")
-    step = Step(0, "先检索", "search_docs", '{"query": "甲公司"}', {"ok": True, "data": {}}, 1.0)
+    step = Step(0, 0, "先检索", "search_docs", '{"query": "甲公司"}', {"ok": True, "data": {}}, 1.0)
 
     def worker_progress():  # 模拟 worker：连接建立后 0.5 秒提交一步，再过 0.5 秒结束
         time.sleep(0.5)
@@ -273,7 +273,7 @@ def test_post_runs_validates_model_allowlist_and_get_run_supports_include_steps_
 
     held = lease.claim(db, 1, "worker-c3")
     assert held is not None and held.model == "C3"
-    step = Step(0, "检索", "search_docs", '{"query": "甲公司"}', {"ok": True, "data": {}}, 0.8)
+    step = Step(0, 0, "检索", "search_docs", '{"query": "甲公司"}', {"ok": True, "data": {}}, 0.8)
     lease.commit_step(db, held, step)
     lease.record_llm_call(
         db,

@@ -178,7 +178,7 @@ def classify_run_records(
     for att in attempts:
         aid = int(att["id"])
         all_calls.extend(calls_by_attempt.get(aid, []))
-        att_step_nos = [int(st["step_no"]) for st in steps_by_attempt.get(aid, [])]
+        att_step_nos = [(st["item_no"], st["step_no"]) for st in steps_by_attempt.get(aid, [])]
         if len(att_step_nos) != len(set(att_step_nos)):
             inv_errors.append(f"attempt {aid} steps.step_no 存在重复：{att_step_nos}")
 
@@ -196,13 +196,11 @@ def classify_run_records(
         and int((ev.get("payload") or {}).get("epoch") or 0) > 1
     )
 
-    # 已收口终态的 attempt 必须存在 outbox，且不应残留 checkpoint 或未结清的 pending/sent outbox
+    # 已收口终态的 attempt 必须存在 outbox，且不应残留未结清的 pending/sent outbox
     for att in attempts:
         aid = int(att["id"])
         st = str(att["status"])
         if st in ("completed", "failed", "cancelled"):
-            if att.get("checkpoint") is not None:
-                inv_errors.append(f"attempt {aid} 已结束但 checkpoint 未清空")
             obs = outbox_by_attempt.get(aid, [])
             if not obs:
                 inv_errors.append(f"attempt {aid} 缺少 outbox 记录")
@@ -361,7 +359,6 @@ def verify_runs_in_db(
                 "trigger": a.trigger,
                 "model": a.model,
                 "status": a.status,
-                "checkpoint": a.checkpoint,
                 "final": a.final,
                 "violation": a.violation,
                 "error": a.error,
@@ -371,7 +368,12 @@ def verify_runs_in_db(
     steps_by_att: dict[int, list[dict[str, Any]]] = {}
     for st in step_rows:
         steps_by_att.setdefault(st.attempt_id, []).append(
-            {"step_no": st.step_no, "tool_name": st.tool_name, "result": st.result}
+            {
+                "item_no": st.item_no,
+                "step_no": st.step_no,
+                "tool_name": st.tool_name,
+                "result": st.result,
+            }
         )
 
     calls_by_att: dict[int, list[dict[str, Any]]] = {}

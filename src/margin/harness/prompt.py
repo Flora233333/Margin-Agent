@@ -2,7 +2,8 @@
 
 system 提示词原样复制自训练侧冻结文件（不要改动措辞，改一个字都可能改变自训模型行为）：
 - `prompts/system_rc6c.txt`：线上默认协议（与 C2 / C3 训练完全一致）；
-- `prompts/system_rc6c_v2.txt`：G4 笔记专项 RL 协议（紧凑四段式笔记规则 + 压缩后一行只读已读状态）。
+- `prompts/system_rc6c_v2.txt`：G4 笔记专项 RL 协议（紧凑四段式笔记规则 + 压缩后一行只读已读状态）；
+- `prompts/system_multi_tool.txt`：给 DeepSeek 等通用模型用，和 rc6c 只差一句：一轮可以调多个工具。
 """
 
 from __future__ import annotations
@@ -11,7 +12,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Literal
 
-HarnessVersion = Literal["rc6c", "rc6c_v2"]
+HarnessVersion = Literal["rc6c", "rc6c_v2", "multi_tool"]
 COMPACTED_STATUS_MAX_BLOCKS = 30
 
 _PROMPTS_DIR = Path(__file__).parent / "prompts"
@@ -19,6 +20,7 @@ SYSTEM_PROMPT = (_PROMPTS_DIR / "system_rc6c.txt").read_text(encoding="utf-8")
 SYSTEM_PROMPTS: dict[str, str] = {
     "rc6c": SYSTEM_PROMPT,
     "rc6c_v2": (_PROMPTS_DIR / "system_rc6c_v2.txt").read_text(encoding="utf-8"),
+    "multi_tool": (_PROMPTS_DIR / "system_multi_tool.txt").read_text(encoding="utf-8"),
 }
 
 

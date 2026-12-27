@@ -31,6 +31,12 @@ describe('持久事件', () => {
     expect(after.lastSeq).toBe(4)
   })
 
+  test('worker 崩溃后重做了一步、结果和上次不同：替换那一步，不多出一条', () => {
+    const redone = step(5, 7, 1, '重做的那一次')
+    const t = play([queued(1, 7), started(2, 7), step(3, 7, 0), step(4, 7, 1), redone])
+    expect(t.attempts[0].steps.map((s) => s.reasoning)).toEqual(['完整思考 0', '重做的那一次'])
+  })
+
   test('回放一道重新生成过的题：第一次执行结束后还有第二次，不能当成已结束而断开推流', () => {
     const replay = play([queued(1, 7), started(2, 7), finished(3, 7), queued(4, 8, 2)])
     expect(isSettled(replay)).toBe(false)
@@ -51,6 +57,15 @@ describe('实时片段', () => {
     ])
     expect(t.attempts[0].live).toBeNull()
     expect(t.attempts[0].steps[0].reasoning).toBe('先找年报。')
+  })
+
+  test('有一轮没调用工具，步骤号比轮次小：下一轮的片段照常显示', () => {
+    const late = step(3, 7, 0) as Extract<StreamEvent, { type: 'step' }>
+    const t = play([
+      queued(1, 7), started(2, 7), { ...late, data: { ...late.data, turn: 1 } },
+      delta(7, 1, 1, '迟到的片段'), delta(7, 1, 2, '新一轮'),
+    ])
+    expect(t.attempts[0].live?.reasoning).toBe('新一轮')
   })
 
   test('重新生成后，旧执行还在路上的片段不显示', () => {

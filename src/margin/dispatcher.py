@@ -39,6 +39,7 @@ from sqlalchemy.orm import Session
 
 from . import lease, metrics
 from .db import get_engine
+from .graph.saver import delete_finished
 from .models import Attempt, Outbox, Run, UserDispatch
 from .runs import OUTBOX_CHANNEL, add_event, notify_outbox
 from .settings import get_settings
@@ -57,6 +58,7 @@ PROBE_TIMEOUT_SECONDS = 3.0  # 巡检探测队列状态时单次建连 / socket 
 # ---- 重发（resend_lost）----
 RESEND_AFTER = timedelta(minutes=1)  # 发出 1 分钟还没 claim 就重发；之后每次间隔翻倍
 MAX_REDELIVERIES = 3  # 最多重发 3 次，之后再等一个间隔还没 claim 就把 attempt 判为失败
+CLEAN_EVERY_SECONDS = 600  # 每 10 分钟清理一次已结束执行留下的断点
 BACKLOG_WARN_SECONDS = 120  # RabbitMQ 里就绪数连续 2 分钟不为 0：记 warning（M6 接告警）
 TASK_QUEUE = "celery"  # Celery 默认的任务队列名；worker 和 dispatcher 都没改过它
 DEFAULT_USER_MAX_ACTIVE = 3  # 每个用户最多同时有几道题在途（配置项 user_max_active_runs）
@@ -397,7 +399,6 @@ def _fail_undelivered(session: Session, attempt: Attempt, outbox: Outbox, now: d
     attempt.status = "failed"
     attempt.error = "delivery_lost"
     attempt.lease_epoch = attempt.lease_epoch + 1
-    attempt.checkpoint = None
     attempt.finished_at = now
     session.execute(update(Run).where(Run.id == attempt.run_id).values(status="failed"))
     add_event(
@@ -515,6 +516,7 @@ def main() -> None:
     # 先 LISTEN 再进循环：启动前就已经在 outbox 里的记录由第一轮扫描处理，之后的靠通知
     listener = listen(settings.database_url)
     last_inspect = 0.0
+    last_clean = 0.0
     queue: QueueState | None = None  # 最近一次巡检读到的队列状态；读不到时是 None
     backlog_since: float | None = None  # RabbitMQ 里的就绪数从什么时候起一直不为 0
     backlog_warned = False  # 这一段积压记过 warning 了没有
@@ -541,6 +543,11 @@ def main() -> None:
             else:
                 backlog_since, backlog_warned = None, False
             last_inspect = time.monotonic()
+        if time.monotonic() - last_clean >= CLEAN_EVERY_SECONDS:
+            cleaned = delete_finished(engine)
+            if cleaned:
+                log.info("清理了 %s 次已结束执行的断点", cleaned)
+            last_clean = time.monotonic()
         # 总位子数用最近一次巡检的消费者数（最多 10 秒前），不在每次投递时都连一次 RabbitMQ
         capacity = queue.consumers * settings.worker_concurrency if queue else 0
         max_active = settings.user_max_active_runs

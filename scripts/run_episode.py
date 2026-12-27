@@ -24,7 +24,8 @@ import time
 from pathlib import Path
 
 from margin.assembly import build_llm, build_retriever
-from margin.harness import build_registry, run_episode
+from margin.graph import run_episode
+from margin.harness import build_registry
 from margin.settings import get_settings
 
 

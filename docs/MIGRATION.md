@@ -13,9 +13,9 @@
 | system 提示词 | `harness/prompts/system_rc6c.txt` | 自训模型在这份提示词下训练 |
 | 十个工具的 schema（名称、顺序、描述、参数约束） | `harness/tool_schemas.json`（从原版导出） | 同上；测试保证 Pydantic 参数模型与它一致 |
 | 题目渲染格式 | `harness/prompt.py` | 同上 |
-| 写笔记即压缩：成功 write_note 后上下文 = [system, 题目, 笔记] | `harness/loop.py` | RC6-C 的核心行为 |
-| 思考回灌：assistant 消息带 reasoning_content | `harness/loop.py` | 同上 |
-| 笔记门控、无工具调用修复提醒、格式重试 6 次、原地打转 3 次停止 | `harness/loop.py`、`tools/base.py` | 停止条件与原版一致 |
+| 写笔记即压缩：成功 write_note 后上下文 = [system, 题目, 笔记] | `harness/turn.py`、`graph/nodes.py` | RC6-C 的核心行为 |
+| 思考回灌：assistant 消息带 reasoning_content | `harness/turn.py`、`graph/nodes.py` | 同上 |
+| 笔记门控、无工具调用修复提醒、格式重试 6 次、原地打转 3 次停止 | `harness/turn.py`、`tools/base.py` | 停止条件与原版一致 |
 | 工具结果外层格式（含 response_version 字段） | `tools/base.py` | 与训练时看到的格式一致 |
 | compute v2（分数次方、函数、result_exact）、date_calc、答案规范化 | `harness/calc.py`、`harness/answers.py` | 计算与评分口径一致 |
 | BM25 分词（jieba + 两字切片）、参数 k1=1.5 / b=0.75、RRF k=60 / 窗口 8 | `retrieval/` | 检索效果的主要来源 |

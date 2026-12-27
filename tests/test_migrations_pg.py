@@ -9,11 +9,12 @@ from pathlib import Path
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import text, update
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from margin import runs
-from margin.models import Attempt, LLMCall
+from margin.models import LLMCall
 
 pytestmark = pytest.mark.integration
 
@@ -83,53 +84,34 @@ def test_upgrade_moves_guessed_format_out_of_answer_format(db):
     assert [tuple(r) for r in rows] == [("old", "num", None), ("new", None, "date")]
 
 
-def test_upgrade_0010_adds_nullable_checkpoint_column_preserving_existing_attempts(db):
-    """迁移 0010：attempts 新增可空 JSONB 列 checkpoint，已有历史执行的 checkpoint 为 NULL。"""
+def test_upgrade_0014_keeps_old_steps_readable_and_allows_two_items(db):
+    """迁移 0014：旧步骤的轮次等于步骤号；同一个步骤号可以出现在不同的项里，同一项里仍不能重复。"""
     config = alembic_config(db)
-    command.downgrade(config, "0009")
+    command.downgrade(config, "0013")
     with db.begin() as conn:
-        run_id = conn.execute(
-            text(
-                "INSERT INTO runs (owner_id, idempotency_key, question, model) "
-                "VALUES (1, 'pre-0010', '甲公司营业收入？', 'DeepSeek') RETURNING id"
-            )
-        ).scalar_one()
-        attempt_id = conn.execute(
-            text(
-                "INSERT INTO attempts (run_id, attempt_no, trigger, model) "
-                "VALUES (:run_id, 1, 'submit', 'DeepSeek') RETURNING id"
-            ),
-            {"run_id": run_id},
-        ).scalar_one()
+        run_id = conn.execute(text(
+            "INSERT INTO runs (owner_id, idempotency_key, question, model) "
+            "VALUES (1, 'pre-0014', '甲公司营业收入？', 'DeepSeek') RETURNING id")).scalar_one()
+        attempt_id = conn.execute(text(
+            "INSERT INTO attempts (run_id, attempt_no, trigger, model) "
+            "VALUES (:run_id, 1, 'submit', 'DeepSeek') RETURNING id"),
+            {"run_id": run_id}).scalar_one()
+        conn.execute(text(
+            "INSERT INTO steps (attempt_id, step_no, tool_name, arguments, result, llm_ms,"
+            " prompt_tokens, completion_tokens) VALUES (:a, 2, 'cite', '{}', '{}', 0, 0, 0)"),
+            {"a": attempt_id})
 
     command.upgrade(config, "head")
-    command.check(config)  # ORM 模型与迁移 0010 完全一致，无任何遗漏差异
+    command.check(config)  # ORM 模型和数据库结构一致
 
     with db.begin() as conn:
-        before = conn.execute(
-            text("SELECT checkpoint FROM attempts WHERE id = :id"), {"id": attempt_id}
-        ).scalar_one()
-        assert before is None
-        conn.execute(
-            text(
-                "UPDATE attempts SET checkpoint = '{\"loop_counters\": {\"next_turn\": 2}}'::jsonb "
-                "WHERE id = :id"
-            ),
-            {"id": attempt_id},
-        )
-        after = conn.execute(
-            text("SELECT checkpoint FROM attempts WHERE id = :id"), {"id": attempt_id}
-        ).scalar_one()
-    assert after == {"loop_counters": {"next_turn": 2}}
-
-    # ORM 赋 None 清空断点时必须落成真正的 SQL NULL，不能写成 JSON 'null'
-    with Session(db) as session, session.begin():
-        session.execute(update(Attempt).where(Attempt.id == attempt_id).values(checkpoint=None))
-    with db.connect() as conn:
-        is_sql_null = conn.execute(
-            text("SELECT checkpoint IS NULL FROM attempts WHERE id = :id"), {"id": attempt_id}
-        ).scalar_one()
-    assert is_sql_null is True
+        assert conn.execute(text("SELECT item_no, step_no, turn FROM steps")).one() == (0, 2, 2)
+        again = "INSERT INTO steps (attempt_id, item_no, step_no, turn, tool_name, arguments,"\
+            " result, llm_ms, prompt_tokens, completion_tokens)"\
+            " VALUES (:a, :item, 2, 0, 'cite', '{}', '{}', 0, 0, 0)"
+        conn.execute(text(again), {"a": attempt_id, "item": 1})
+        with pytest.raises(IntegrityError):
+            conn.execute(text(again), {"a": attempt_id, "item": 1})
 
 
 def test_upgrade_0011_creates_llm_calls_table_and_passes_alembic_check(db):

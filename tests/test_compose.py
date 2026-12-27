@@ -31,9 +31,9 @@ def test_cited_table_row_comes_with_its_header():
              "| 不良贷款率 | 0.94 | 0.95 | 下降0.01个百分点 | 0.95 |")
     block = {"doc_id": "cmb_2025", "block_id": "cmb_2025_b0018"}
     steps = [
-        Step(turn=0, reasoning=None, tool_name="read_section", arguments="{}",
+        Step(step_no=0, turn=0, reasoning=None, tool_name="read_section", arguments="{}",
              result={"ok": True, "data": {**block, "text": table}}),
-        Step(turn=1, reasoning=None, tool_name="cite", arguments="{}",
+        Step(step_no=1, turn=1, reasoning=None, tool_name="cite", arguments="{}",
              result={"ok": True, "data": {**block, "grounded": True,
                                            "matched_text": "| 不良贷款率 | 0.94 | 0.95 |"}}),
     ]

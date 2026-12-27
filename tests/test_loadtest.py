@@ -22,7 +22,8 @@ from loadtest.verify_run_batch import (  # noqa: E402
 )
 
 from margin.compose import compose  # noqa: E402
-from margin.harness import build_registry, run_episode  # noqa: E402
+from margin.graph import run_episode  # noqa: E402
+from margin.harness import build_registry  # noqa: E402
 from margin.llm.client import LLMIncompleteStream, OpenAICompatibleClient  # noqa: E402
 from margin.understand import understand  # noqa: E402
 
@@ -236,11 +237,13 @@ def test_verify_run_batch_strictly_distinguishes_four_outcomes_and_sse_will_retr
     valid_steps = {
         1: [
             {
+                "item_no": 0,
                 "step_no": 0,
                 "tool_name": "cite",
                 "result": {"ok": True, "data": {"grounded": True}},
             },
             {
+                "item_no": 0,
                 "step_no": 1,
                 "tool_name": "finalize",
                 "result": {"ok": True, "data": {"submitted": ["120.5"]}},
@@ -268,7 +271,6 @@ def test_verify_run_batch_strictly_distinguishes_four_outcomes_and_sse_will_retr
                 "trigger": "submit",
                 "model": "DeepSeek",
                 "status": "completed",
-                "checkpoint": None,
                 "final": None,
                 "violation": "repeated_tool_error",
                 "error": None,
@@ -294,7 +296,6 @@ def test_verify_run_batch_strictly_distinguishes_four_outcomes_and_sse_will_retr
                 "trigger": "submit",
                 "model": "DeepSeek",
                 "status": "completed",
-                "checkpoint": None,
                 "final": {
                     "name": "finalize",
                     "submitted": ["120.5"],
@@ -323,7 +324,6 @@ def test_verify_run_batch_strictly_distinguishes_four_outcomes_and_sse_will_retr
                 "trigger": "submit",
                 "model": "GLM",
                 "status": "completed",
-                "checkpoint": None,
                 "final": {
                     "name": "finalize",
                     "submitted": ["120.5"],
@@ -355,7 +355,6 @@ def test_verify_run_batch_strictly_distinguishes_four_outcomes_and_sse_will_retr
                 "trigger": "submit",
                 "model": "DeepSeek",
                 "status": "cancelled",
-                "checkpoint": None,
                 "final": None,
                 "violation": None,
                 "error": None,
@@ -384,7 +383,6 @@ def test_verify_run_batch_strictly_distinguishes_four_outcomes_and_sse_will_retr
                 "trigger": "submit",
                 "model": "DeepSeek",
                 "status": "running",
-                "checkpoint": None,
                 "final": None,
                 "violation": None,
                 "error": None,
@@ -395,7 +393,6 @@ def test_verify_run_batch_strictly_distinguishes_four_outcomes_and_sse_will_retr
                 "trigger": "retry",
                 "model": "GLM",
                 "status": "completed",
-                "checkpoint": None,
                 "final": {
                     "name": "finalize",
                     "submitted": ["120.5"],
@@ -432,7 +429,6 @@ def test_verify_run_batch_strictly_distinguishes_four_outcomes_and_sse_will_retr
                 "trigger": "submit",
                 "model": "GLM",
                 "status": "completed",
-                "checkpoint": None,
                 "final": {
                     "name": "finalize",
                     "submitted": ["120.5"],

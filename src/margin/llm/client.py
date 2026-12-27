@@ -716,8 +716,10 @@ def _delta_has_output(delta: dict[str, Any]) -> bool:
 class OpenAICompatibleClient:
     def __init__(self, base_url: str, model: str, api_key: str = "", *,
                  total_timeout: float = TOTAL_TIMEOUT,
-                 extra_body: dict[str, Any] | None = None) -> None:
+                 extra_body: dict[str, Any] | None = None,
+                 parallel_tools: bool = False) -> None:
         self.model = model
+        self.parallel_tools = parallel_tools  # 允许一轮给出多个工具调用
         self.total_timeout = total_timeout
         # extra_body 用来传各家特有参数，例如 vLLM 的
         # {"chat_template_kwargs": {"enable_thinking": true}}
@@ -737,7 +739,7 @@ class OpenAICompatibleClient:
             "messages": messages,
             "tools": tools,
             "tool_choice": tool_choice,
-            "parallel_tool_calls": False,  # Harness 约定每轮只调用一个工具
+            "parallel_tool_calls": self.parallel_tools,
             "max_tokens": max_tokens,
             **self.extra_body,
         }

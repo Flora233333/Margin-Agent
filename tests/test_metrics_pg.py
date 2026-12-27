@@ -183,6 +183,7 @@ def test_api_metrics_aggregates_five_defenses_merges_l3_chains_and_ignores_expir
                 Step(
                     attempt_id=a2,
                     step_no=0,
+                    turn=0,
                     tool_name="search_docs",
                     arguments="{}",
                     result={"ok": False, "error": "tool_timeout"},

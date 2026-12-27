@@ -19,7 +19,7 @@ from typing import Any
 import httpx
 
 from margin.assembly import build_llm, build_retriever
-from margin.harness import run_episode
+from margin.graph import run_episode
 from margin.harness.state import EpisodeState
 from margin.harness.tools import TOOLS, ToolRegistry
 from margin.harness.tools.base import ToolContext

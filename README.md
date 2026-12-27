@@ -130,14 +130,14 @@ flowchart LR
 <summary><b>展开五层容错的一致性机制、监控指标与告警</b></summary>
 <br>
 
-> **状态一致性边界说明**：这五层防线不是“串行盲目重试五次”，而是分别守护 **单次网络调用（L1/L2）→ 整次模型可用性（L3）→ Worker 进程生命周期（L4）→ 外围步骤与队列投递对账（L5）** 的正交防线。系统严格保证 **已落库步骤与业务账本的状态一致性（`lease_epoch` 围栏挡住旧进程脏写，已提交步骤绝不重复落库）**；而在 Worker 崩溃瞬间尚未落库的在途外部模型 HTTP 调用属于“至少一次”，由新代次从最新 `attempts.checkpoint` 接续重做。
+> **状态一致性边界说明**：这五层防线不是“串行盲目重试五次”，而是分别守护 **单次网络调用（L1/L2）→ 整次模型可用性（L3）→ Worker 进程生命周期（L4）→ 外围步骤与队列投递对账（L5）** 的正交防线。系统严格保证 **已落库步骤与业务账本的状态一致性（`lease_epoch` 围栏挡住旧进程脏写，已提交步骤绝不重复落库）**；而在 Worker 崩溃瞬间尚未落库的在途外部模型 HTTP 调用属于“至少一次”，由新代次从 LangGraph 的最新断点接续重做。
 
 | 防线层级 | 守护故障边界 | 核心兜底动作与一致性机制 | 对应监控指标与 Prometheus 告警 |
 |---|---|---|---|
 | **L1 网关前退牌重试** | 单次调用在跨过 HTTP `200` 正文前遇 `429 / 502 / 503` 或建连失败 | **第一顺位退还 Redis 并发令牌** → 按 `Retry-After` 或指数退避 + 抖动睡眠 → 重新借牌复核租约再试（最多 3 次，防占牌死等） | `margin_defense_l1_http_retries_5m`<br/>`MarginLLMUpstreamDegraded` |
 | **L2 单轮流中断重做** | 已进 `200` 流后遇静默读超时、`RemoteProtocolError / ReadError` 或缺 `[DONE]` EOF | 当前轮原地重做 1 次；Redis 实时流携带 `retry=1` 让前端自动丢弃半截思考残片，此前已落库步骤毫发无损 | `margin_defense_l2_turn_retries_5m`<br/>`MarginLLMUpstreamDegraded` |
 | **L3 整题免费切备用模型** | 主循环仍因可重试上游故障失败（首次交题或手动重新生成轮） | `lease.fail` 同事务免费新建 `trigger='retry'` 执行（免扣每小时配额）并自动切换 `MARGIN_LLM_FALLBACK_MODEL`（如 `GLM`），SSE 带 `will_retry=true` 无缝续流 | `margin_defense_l3_attempt_retries_5m`<br/>`MarginAttemptFailureRateHigh`（warning） vs `MarginFinalDeliveryFailureRateHigh`（critical） |
-| **L4 租约监督与断点接管** | Worker 被 `SIGKILL` / OOM，或主线程死锁超阶段预算（`LeaseKeeper` 停租后冻满 `60s` 执行 `os._exit(1)` 自杀） | `90s` 租约到期后巡检重置 `Outbox`（保留规则 3a 自愈窗口）；新 Worker `claim` 推进 `lease_epoch + 1` 从 `attempts.checkpoint` 续跑（满 3 次接管封顶判 `worker_lost`），死令牌由 Redis `210s` TTL 自动收回 | `margin_lease_expired_requeues_total`<br/>`margin_defense_l4_takeovers_5m`<br/>`MarginWorkerTakeoverOccurred` |
+| **L4 租约监督与断点接管** | Worker 被 `SIGKILL` / OOM，或主线程死锁超阶段预算（`LeaseKeeper` 停租后冻满 `60s` 执行 `os._exit(1)` 自杀） | `90s` 租约到期后巡检重置 `Outbox`（保留规则 3a 自愈窗口）；新 Worker `claim` 推进 `lease_epoch + 1` 从 LangGraph 断点续跑（满 3 次接管封顶判 `worker_lost`），死令牌由 Redis `210s` TTL 自动收回 | `margin_lease_expired_requeues_total`<br/>`margin_defense_l4_takeovers_5m`<br/>`MarginWorkerTakeoverOccurred` |
 | **L5 外围局部降级 & 队列对账** | ① `understand` 异常；② 向量检索超 `30s`；③ `compose` 报错；④ 无引文二次交卷；⑤ MQ 丢消息 | ① 退回题干前 20 字（记 `degraded=true`）；② 事务级 `statement_timeout` 转可修正 `tool_timeout`；③ 落库 `written.error` 退回短结论 + 引文卡；④ 标 `uncited` 放行；⑤ `60s` 指数退避 `resend_lost` 补发 | `margin_defense_l5_degradations_5m`<br/>`margin_outbox_redeliveries_total`<br/>`MarginOutboxRedelivery` / `MarginDispatchNoProgress` |
 
 ![Grafana 四行十六面板全景监控大盘实拍](docs/assets/grafana-m6-overview.png)

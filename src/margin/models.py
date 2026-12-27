@@ -145,10 +145,9 @@ class Attempt(Base):
     lease_owner: Mapped[str | None] = mapped_column(Text)  # 哪个 worker 进程，如 "host:1234"
     lease_epoch: Mapped[int] = mapped_column(server_default="0")  # 第几代执行权，每次领取 +1
     lease_until: Mapped[datetime | None]  # 租约到期时间，worker 不断续租往后推
-    last_step: Mapped[int | None]  # 最后一个已提交步骤的序号
-    # 最新一步提交后的 Harness 断点（messages + episode_state + loop_counters，迁移 0010）：
-    # 崩溃接管时据此从下一步续跑；none_as_null=True 确保赋 None 时写 SQL NULL 而不是 JSON 'null'
-    checkpoint: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    # 以前自己写的断点。改由 LangGraph 存以后（graph/）不再读写，等新版稳定后随迁移 0016 删除
+    last_step: Mapped[int | None]
+    checkpoint: Mapped[dict[str, Any] | None]
     # ---- 结果 ----
     final: Mapped[dict[str, Any] | None]  # finalize / escalate 的结果
     violation: Mapped[str | None] = mapped_column(Text)  # Harness 的停止原因，正常提交为空
@@ -160,15 +159,17 @@ class Attempt(Base):
 
 class Step(Base):
     __tablename__ = "steps"
-    # 同一个 attempt 的同一步只能写一次；created_at 供 5m 滑窗检索超时统计走索引（迁移 0012）
+    # 同一次执行、同一项的同一步只能有一行；created_at 供 5m 滑窗检索超时统计走索引（迁移 0012）
     __table_args__ = (
-        UniqueConstraint("attempt_id", "step_no"),
+        UniqueConstraint("attempt_id", "item_no", "step_no", name="uq_steps_item_step"),
         Index("ix_steps_created_at", "created_at"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     attempt_id: Mapped[int] = mapped_column(ForeignKey("attempts.id"))
-    step_no: Mapped[int]  # = Harness 的轮次 turn
+    item_no: Mapped[int] = mapped_column(server_default="0")  # 第几项；0 = 主流程（迁移 0014）
+    step_no: Mapped[int]  # 这一项里的第几次工具调用，从 0 开始
+    turn: Mapped[int]  # 来自第几轮模型调用，对应 llm_calls.step_no
     tool_name: Mapped[str] = mapped_column(Text)
     arguments: Mapped[str] = mapped_column(Text)  # 模型给出的原始 JSON 字符串，原样保存
     result: Mapped[dict[str, Any]]

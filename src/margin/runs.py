@@ -13,7 +13,7 @@ from typing import Any
 
 import redis
 from sqlalchemy import Engine, func, select, text, update
-from sqlalchemy.orm import Session, defer
+from sqlalchemy.orm import Session
 
 from . import live
 from .models import Attempt, Event, LLMCall, Outbox, Run, Step
@@ -322,7 +322,6 @@ def cancel_run(
         assert now is not None
         latest.status = "cancelled"
         latest.lease_epoch = latest.lease_epoch + 1
-        latest.checkpoint = None
         latest.finished_at = now
 
         session.execute(update(Run).where(Run.id == run_id).values(status="cancelled"))
@@ -354,10 +353,9 @@ def get_run(
 ) -> dict[str, Any]:
     """一道题的完整记录：题目、状态、每次执行及其调用账本（可选省去大体积的 steps）。
 
-    三个查询细节（M5-3）：
+    两个查询细节（M5-3）：
         1. 用 REPEATABLE READ 只读快照让 Run、Attempt、Step、LLMCall 与事件计数看到同一时刻状态；
-        2. defer(Attempt.checkpoint) 不把可能几十 KB 的断点 JSONB 从 PG 读进 API 内存；
-        3. include_steps=False 时跳过 steps 表查询，steps 返回空列表（保持响应结构统一）。
+        2. include_steps=False 时跳过 steps 表查询，steps 返回空列表（保持响应结构统一）。
     """
     with Session(engine) as session:
         session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
@@ -368,7 +366,7 @@ def get_run(
             raise RunNotFound
         attempts = session.execute(
             select(Attempt)
-            .options(defer(Attempt.checkpoint))
+
             .where(Attempt.run_id == run_id)
             .order_by(Attempt.attempt_no)
         ).scalars().all()
@@ -379,12 +377,14 @@ def get_run(
             steps = session.execute(
                 select(Step)
                 .where(Step.attempt_id.in_(attempt_ids))
-                .order_by(Step.attempt_id, Step.step_no)
+                .order_by(Step.attempt_id, Step.item_no, Step.step_no)
             ).scalars().all()
             for s in steps:
                 steps_by_attempt[s.attempt_id].append(
                     {
+                        "item_no": s.item_no,
                         "step_no": s.step_no,
+                        "turn": s.turn,
                         "tool_name": s.tool_name,
                         "arguments": s.arguments,
                         "result": s.result,

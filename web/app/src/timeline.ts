@@ -18,7 +18,8 @@ export type AttemptStatus = 'queued' | 'running' | 'completed' | 'failed' | 'can
 
 export interface StepEvent {
   attempt_id: number
-  step_no: number
+  step_no: number // 第几次工具调用
+  turn?: number // 来自第几轮模型调用；2026-12 以前的事件没有这一项，那时步骤号就是轮次
   tool_name: string
   arguments: string
   result: Record<string, unknown>
@@ -120,6 +121,18 @@ function updateAttempt(timeline: Timeline, id: number, change: (a: Attempt) => A
   return changed ? { ...timeline, attempts } : timeline
 }
 
+/** 这一步来自第几轮模型调用（实时片段、调用账目都按轮次编号） */
+export function turnOf(step: Pick<StepEvent, 'step_no' | 'turn'>): number {
+  return step.turn ?? step.step_no
+}
+
+/** 放进步骤列表：同一个步骤号再来一次就替换（worker 崩溃后重做了这一步，结果和上次不同） */
+function putStep(steps: StepEvent[], step: StepEvent): StepEvent[] {
+  return steps.some((s) => s.step_no === step.step_no)
+    ? steps.map((s) => (s.step_no === step.step_no ? step : s))
+    : [...steps, step]
+}
+
 function applyDelta(timeline: Timeline, delta: Delta): Timeline {
   const { current } = timeline
   if (current?.attemptId !== delta.attempt_id || current.epoch !== delta.epoch) {
@@ -136,7 +149,7 @@ function applyDelta(timeline: Timeline, delta: Delta): Timeline {
         : a
     }
     const lastStep = a.steps.at(-1)
-    if (a.status !== 'running' || (lastStep && delta.turn <= lastStep.step_no)) {
+    if (a.status !== 'running' || (lastStep && delta.turn <= turnOf(lastStep))) {
       return a // 规则 3：这一轮已经有完整的 step 了，迟到的片段不再显示
     }
     const retry = delta.retry ?? 0
@@ -213,8 +226,8 @@ export function applyEvent(timeline: Timeline, event: StreamEvent): Timeline {
       const step = event.data
       return updateAttempt(next, step.attempt_id, (a) => ({
         ...a,
-        steps: [...a.steps, step],
-        live: a.live && a.live.turn > step.step_no ? a.live : null,
+        steps: putStep(a.steps, step),
+        live: a.live && a.live.turn > turnOf(step) ? a.live : null,
         waiting: false,
       }))
     }

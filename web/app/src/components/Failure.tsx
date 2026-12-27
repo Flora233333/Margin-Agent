@@ -21,6 +21,9 @@ function failureMessage(error: string | null): string {
   if (error === 'delivery_lost') {
     return '任务没能交给 worker：多次重新投递后仍没有 worker 领取。'
   }
+  if (error === 'documents_updated') {
+    return '文档已更新：执行到一半时文档换成了新版，前面读到的内容可能已经不对，这次执行已停止。'
+  }
   const http = /^llm_http_(\d+)$/.exec(error ?? '')
   if (http) {
     return `模型网关返回错误（HTTP ${http[1]}），这次执行没有完成。`

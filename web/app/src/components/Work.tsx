@@ -11,7 +11,7 @@
 import { type ReactNode, useEffect, useState } from 'react'
 import { type AnswerFormat, FORMAT_LABEL } from '../api'
 import { FOLD_DELAY_MS } from '../motion'
-import { type Attempt, hasEndedHarness, workLabel } from '../timeline'
+import { type Attempt, hasEndedHarness, turnOf, workLabel } from '../timeline'
 import { Icon } from './Icons'
 import { StageItem, ThoughtItem, ToolItem, UnderstandItem } from './StepItem'
 
@@ -92,7 +92,7 @@ export function Work({ attempt, watched, citeNos, understanding, atUserLimit = f
   attempt.steps.forEach((step, i) => {
     const last = running && !live && !composing && i === attempt.steps.length - 1
     if (step.reasoning) {
-      items.push(<ThoughtItem key={`t${step.step_no}`} text={step.reasoning} />)
+      items.push(<ThoughtItem key={`t${turnOf(step)}`} text={step.reasoning} />)
     }
     items.push(<ToolItem key={`s${step.step_no}`} step={step} current={last} citeNo={citeNos.get(step.step_no)} />)
   })

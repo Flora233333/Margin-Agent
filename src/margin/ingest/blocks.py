@@ -163,14 +163,14 @@ def _numbers(text: str) -> set[str]:
 def read_elements(pages: list[dict[str, Any]]) -> list[Element]:
     elements: list[Element] = []
     for page in pages:
-        for block in page["blocks"]:
+        for block in page.get("blocks", []):  # 空白页没有这个字段
             if block["type"] in SKIPPED:
                 continue
             region = {"page": page["page_idx"] + 1, "bbox": [round(v, 4) for v in block["bbox"]]}
             add = _add_table if block["type"] == "table" else _add_text
             element = add(elements, block, region)
             if element is not None and "second_reading" in page:
-                read = _numbers("\n".join(_plain(part["content"]) for part in block["content"]))
+                read = _numbers(_plain(block["content"]))
                 if not read <= _numbers(page["second_reading"]):
                     element.from_scan = True
     return elements
@@ -185,8 +185,10 @@ def _add_text(
         lines = [clean(_plain(item["content"])) for item in block["content"]]
         text = "" if _is_toc(lines) else "\n".join(line for line in lines if line)
     else:
-        text = clean("".join(_plain(part["content"]) for part in block["content"]
-                             if part["type"] not in SKIPPED))
+        parts = block["content"]
+        if not isinstance(parts, str):  # 公式是一个字符串，其他都是一串零件
+            parts = [part for part in parts if part["type"] not in SKIPPED]
+        text = clean(_plain(parts))
     if not text:
         return None
     if block.get("continues_prev") and elements and elements[-1].kind == "text":

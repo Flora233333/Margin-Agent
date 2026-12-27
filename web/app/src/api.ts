@@ -29,7 +29,9 @@ export interface RunSummary {
 }
 
 export interface StepOut {
+  item_no: number
   step_no: number
+  turn: number // 第几轮模型调用，对应 LLMCallOut.step_no
   tool_name: string
   arguments: string
   result: Record<string, unknown>

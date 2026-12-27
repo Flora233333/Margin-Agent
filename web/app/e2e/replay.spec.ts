@@ -226,7 +226,7 @@ test('详情接口按 include_steps=false 瘦身拉取，账目行展示 Token �
   await expect(table).toBeVisible()
   await expect(table.locator('tbody tr')).toHaveCount(4)
   await expect(table).toContainText('理解题目')
-  await expect(table).toContainText('第 0 步')
+  await expect(table).toContainText('第 0 轮')
   await expect(table).toContainText('重试 #1')
   await expect(table).toContainText('HTTP 429')
   await expect(table).toContainText('撰写回答')

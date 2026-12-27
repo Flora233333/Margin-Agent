@@ -23,6 +23,7 @@ from margin.api import app, get_db, get_hub, get_login_limiter
 from margin.auth import set_password
 from margin.db import make_engine
 from margin.event_hub import EventHub
+from margin.graph.setup import setup as setup_checkpoints
 from margin.harness import build_registry
 from margin.live import make_redis
 from margin.retrieval import Corpus, HybridRetriever
@@ -103,6 +104,7 @@ def engine():
     config.attributes["database_url"] = url  # migrations/env.py 读这里
     command.upgrade(config, "head")
     engine = make_engine(url)
+    setup_checkpoints(engine)
     yield engine
     engine.dispose()
 
@@ -127,7 +129,9 @@ def db(engine):
     """每个测试开始前清空业务表（保留迁移预置的开发用户，并把它恢复成没有密码），测试之间互不影响。"""
     with engine.begin() as conn:
         conn.execute(text(
-            "TRUNCATE runs, attempts, steps, llm_calls, events, outbox, documents, blocks, sessions"
+            "TRUNCATE runs, attempts, steps, llm_calls, events, outbox, documents, blocks,"
+            " sessions, langgraph.checkpoints, langgraph.checkpoint_blobs,"
+            " langgraph.checkpoint_writes"
             " RESTART IDENTITY"
         ))
         conn.execute(text("DELETE FROM users WHERE id <> 1"))

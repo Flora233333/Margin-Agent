@@ -3,10 +3,11 @@
 为什么需要：同一个 attempt 可能被投递不止一次（outbox 重复投递、消息重发），
 也可能执行它的 worker 崩溃、卡住失联。数据库是唯一的裁判（PLAN §5.2，review/03）：
     领取   一条条件 UPDATE：pending 或“running 但租约已过期（且接管未满 3 次、总耗时未满 20 分钟）”
-           的 attempt 才能领取，领到的人拿到新 epoch（首次为 1，最多到 4），并读出断点与已有步骤；
+           的 attempt 才能领取，领到的人拿到新 epoch（首次为 1，最多到 4），并读出已有步骤；
     续租   执行期间每 15 秒把 lease_until 往后推 90 秒；
-    提交   每一步写库时检查 epoch 仍是自己的（fencing token），同事务写入步骤、事件与 checkpoint；
+    提交   每一步写库时检查 epoch 仍是自己的（fencing token），同事务写入步骤和事件；
            若更新到 0 行说明执行权已被取代，整个事务回滚并停止执行；
+           断点由 LangGraph 另外存，同样先检查 epoch（graph/saver.py）；
     巡检   租约过期的 running attempt：未超限时保持 running 和原 epoch 不变（若原 worker 短暂卡顿、
            在新 worker 领取前恢复，仍可按规则 3a 继续），只把 outbox 重置回 pending 唤醒新 worker；
            若接管已满 3 次（epoch >= 4）再过期则判 worker_lost，超 20 分钟则判 deadline_exceeded。
@@ -17,6 +18,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import threading
@@ -88,8 +90,7 @@ class Lease:
     owner_id: int = 1
     trigger: str = "submit"
     remaining_seconds: float = ATTEMPT_DEADLINE.total_seconds()
-    checkpoint: dict[str, Any] | None = None
-    prior_steps: list[Step] = field(default_factory=list)
+    prior_steps: list[Step] = field(default_factory=list)  # 接管时：前面的 Worker 已经写进库的步骤
     needs_understanding: bool = False  # 这道题还没“理解”过（runs.title 为空），见 understand.py
     guessed_format: str | None = None  # 之前理解题目猜的格式（重新生成或接管时复用）
     answer_label: str | None = None  # 之前理解题目给的结论说明（取里面的单位）
@@ -120,14 +121,7 @@ def claim(engine: Engine, attempt_id: int, worker: str) -> Lease | None:
         within_deadline = (
             attempt.started_at is None or attempt.started_at >= now - ATTEMPT_DEADLINE
         )
-        # 升级 0010 前已有步骤却无 checkpoint 的历史残余行不能接管（防撞唯一约束），留给巡检收口
-        resumable = attempt.last_step is None or attempt.checkpoint is not None
-        if not (
-            claimable
-            and attempt.lease_epoch < MAX_LEASE_EPOCH
-            and within_deadline
-            and resumable
-        ):
+        if not (claimable and attempt.lease_epoch < MAX_LEASE_EPOCH and within_deadline):
             return None
 
         attempt.status = "running"
@@ -160,7 +154,8 @@ def claim(engine: Engine, attempt_id: int, worker: str) -> Lease | None:
         ).all()
         prior_steps = [
             Step(
-                turn=s.step_no,
+                step_no=s.step_no,
+                turn=s.turn,
                 reasoning=s.reasoning,
                 tool_name=s.tool_name,
                 arguments=s.arguments,
@@ -189,7 +184,6 @@ def claim(engine: Engine, attempt_id: int, worker: str) -> Lease | None:
             owner_id=run.owner_id,
             trigger=attempt.trigger,
             remaining_seconds=remaining,
-            checkpoint=attempt.checkpoint,
             prior_steps=prior_steps,
             needs_understanding=run.title is None,
             guessed_format=run.guessed_format,
@@ -227,39 +221,47 @@ def _absorb_requeued_outbox(session: Session, attempt_id: int, target_status: st
 def commit_step(
     engine: Engine, lease: Lease, step: Step, citation_no: int | None = None
 ) -> None:
-    """把一步写进数据库：校验 epoch + 续租 + 存断点 + 写步骤 + 写事件，在同一个事务里。
+    """把一步写进数据库：校验 epoch + 续租 + 写步骤 + 写事件，在同一个事务里。
 
     citation_no：这一步是通过校验的引用时的编号（citations.py），随 step 事件下发给前端；
     其他步骤为 None。
+
+    同一步可能写两次：步骤写进库以后、断点存好之前进程死了，接管的 Worker 会重做这一步。
+    结果和上次一样就不再发事件；不一样（例如上次搜索超时、这次成功）就覆盖，并发一条新事件，
+    页面按步骤号替换。
     """
+    result = json.loads(json.dumps(step.result))  # 变成从 JSONB 读回来的样子（元组变列表）再比较
     with Session(engine) as session, session.begin():
-        _fence(
-            session,
-            lease,
-            last_step=step.turn,
-            checkpoint=step.checkpoint,
-            lease_until=func.now() + LEASE,
-        )
-        session.add(
-            StepRow(
-                attempt_id=lease.attempt_id,
-                step_no=step.turn,
-                tool_name=step.tool_name,
-                arguments=step.arguments,
-                result=step.result,
-                reasoning=step.reasoning,
-                llm_ms=round(step.llm_seconds * 1000),
-                prompt_tokens=step.usage.get("prompt_tokens", 0),
-                completion_tokens=step.usage.get("completion_tokens", 0),
-            )
-        )
+        _fence(session, lease, lease_until=func.now() + LEASE)
+        row = session.execute(
+            select(StepRow).where(StepRow.attempt_id == lease.attempt_id, StepRow.item_no == 0,
+                                  StepRow.step_no == step.step_no)
+        ).scalar_one_or_none()
+        if row is None:
+            row = StepRow(attempt_id=lease.attempt_id, step_no=step.step_no)
+            session.add(row)
+        elif (row.tool_name, row.arguments, row.result) == (
+            step.tool_name, step.arguments, result
+        ):
+            _absorb_requeued_outbox(session, lease.attempt_id, "claimed")
+            return
+        row.turn = step.turn
+        row.tool_name = step.tool_name
+        row.arguments = step.arguments
+        row.result = result
+        row.reasoning = step.reasoning
+        row.llm_ms = round(step.llm_seconds * 1000)
+        row.prompt_tokens = step.usage.get("prompt_tokens", 0)
+        row.completion_tokens = step.usage.get("completion_tokens", 0)
         add_event(
             session,
             lease.run_id,
             "step",
             {
                 "attempt_id": lease.attempt_id,
-                "step_no": step.turn,
+                "item_no": 0,
+                "step_no": step.step_no,
+                "turn": step.turn,
                 "tool_name": step.tool_name,
                 "arguments": step.arguments,
                 "result": step.result,
@@ -274,7 +276,7 @@ def record_llm_call(engine: Engine, lease: Lease, call: LLMCallRecord) -> None:
     """追加写入一条已真实发生的模型 HTTP 调用账本记录（M5-2）。
 
     为什么这里不走 _fence 校验当前租约：
-        steps / checkpoint / final 改的是业务执行结果，失权的旧 worker 绝不能再碰；
+        steps / final 改的是业务执行结果，失权的旧 worker 绝不能再碰；
         而 llm_calls 只是只追加的观测账本，记录“刚才某代 worker 确实发出过一次外部模型请求”。
         例如用户点“停止”时 API 先把数据库的 lease_epoch 加 1，半秒后 worker 才断流退牌记账；
         或者旧 worker 被接管后刚退出正在读的流。允许用发起调用时的 lease.epoch 追加落库
@@ -339,7 +341,7 @@ def finish(
     violation: str | None,
     written: dict[str, Any] | None = None,
 ) -> None:
-    """Harness 正常结束（提交了答案，或触发了停止条件），同时清空中间断点。
+    """执行正常结束：提交了答案，或触发了停止条件。
 
     written：撰写的回答（compose.py），存进 final.written，并写 answer_written 事件：
     前端用它替换逐字显示的片段（片段里可能有被校验删掉的 [n]）。
@@ -353,7 +355,6 @@ def finish(
             status="completed",
             final=final,
             violation=violation,
-            checkpoint=None,
             finished_at=func.now(),
         )
         session.execute(update(Run).where(Run.id == lease.run_id).values(status="completed"))
@@ -382,7 +383,7 @@ def fail(
     *,
     retry_model: str | None = None,
 ) -> bool:
-    """执行出错（网关报错、超时……），清空中间断点；满足条件时在同一事务内免费发起 1 次自动重试。
+    """执行出错（网关报错、超时……）；满足条件时在同一事务内免费发起 1 次自动重试。
 
     返回 True 表示已在同一事务内新建了 trigger='retry' 的下一次执行（系统自动兜底不额外扣配额）；
     返回 False 表示不重试（非临时模型故障、已是自动重试轮、或已超 20 分钟整次上限）。
@@ -412,7 +413,6 @@ def fail(
 
         attempt.status = "failed"
         attempt.error = error
-        attempt.checkpoint = None
         attempt.finished_at = now
 
         add_event(
@@ -500,8 +500,6 @@ def requeue_expired_leases(engine: Engine) -> tuple[list[int], list[int]]:
             error: str | None = None
             if attempt.started_at is not None and attempt.started_at < now - ATTEMPT_DEADLINE:
                 error = "deadline_exceeded"
-            elif attempt.last_step is not None and attempt.checkpoint is None:
-                error = "lease_expired"
             elif attempt.lease_epoch >= MAX_LEASE_EPOCH:
                 error = "worker_lost"
 
@@ -509,7 +507,6 @@ def requeue_expired_leases(engine: Engine) -> tuple[list[int], list[int]]:
                 attempt.status = "failed"
                 attempt.error = error
                 attempt.lease_epoch = attempt.lease_epoch + 1
-                attempt.checkpoint = None
                 attempt.finished_at = now
                 session.execute(update(Run).where(Run.id == attempt.run_id).values(status="failed"))
                 add_event(

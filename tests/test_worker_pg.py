@@ -646,9 +646,9 @@ def test_worker_killed_after_step_3_is_taken_over_with_continuous_steps_and_cita
     db, load, live_redis
 ):
     """故障注入 #1：worker A 跑完前 3 步（含第 1 处 cite）后崩溃失联 ->
-    巡检补投 + dispatcher 派发 -> worker B 以 epoch=2 从 PG checkpoint 接管第 4 步续跑：
+    巡检补投 + dispatcher 派发 -> worker B 以 epoch=2 从断点接管第 4 步续跑：
     step_no 连续不重跑、重复引用不重编号、新引用编为 [2]、compose 拿到接管前后全部证据，
-    完成后 attempts.checkpoint 清空为 SQL NULL。"""
+    完成后断点删除。"""
     run_id = submit(db, require_citation=True)
     published: list[int] = []
     assert dispatch_once(db, published.append, CAPACITY) == 1
@@ -717,16 +717,15 @@ def test_worker_killed_after_step_3_is_taken_over_with_continuous_steps_and_cita
     assert started_epochs == [1, 2]
     assert step_cites == [(0, None), (1, None), (2, 1), (3, None), (4, None), (5, 2), (6, None)]
 
-    with Session(db) as session:
-        row = session.get(Attempt, 1)
-        assert row is not None and row.checkpoint is None
+    with db.connect() as conn:
+        assert conn.scalar(text("SELECT count(*) FROM langgraph.checkpoints")) == 0
 
 
-def test_worker_killed_during_compose_resumes_directly_into_compose_with_gap_safe_turn(
+def test_worker_killed_during_compose_resumes_directly_into_compose(
     db, load, live_redis
 ):
-    """含协议修复空洞（step_no 为 1、2）且在 finalize 落库后、compose 写回答中途被强杀：
-    接管 worker B 零次调用主循环 chat()，直接写回答，且回答片段 turn 取 last_step_no + 1 = 3。"""
+    """有一轮没调用工具，之后在写回答中途被强杀：接管的 worker B 不再调用主循环的模型，
+    直接写回答；回答片段的轮次接在最后一轮（第 2 轮）后面，是 3。"""
     run_id = submit(db, answer_format=None)
 
     class KillInCompose(BaseException):
@@ -740,9 +739,9 @@ def test_worker_killed_during_compose_resumes_directly_into_compose_with_gap_saf
 
     llm_a = CrashOnComposeLLM(
         [
-            say("先空想一轮触发协议修复"),  # turn 0 不落 step
-            call("search_docs", query="甲公司"),  # step_no = 1
-            call("finalize", answers=["120.5"]),  # step_no = 2
+            say("先空想一轮触发协议修复"),  # turn 0：没有步骤
+            call("search_docs", query="甲公司"),  # turn 1
+            call("finalize", answers=["120.5"]),  # turn 2
         ],
         understand=UNDERSTOOD,
     )
@@ -844,7 +843,7 @@ def test_hung_main_thread_stops_lease_renewal_fires_stuck_kill_and_allows_takeov
         entered_hang.set()
         unblock_hang.wait(timeout=4.0)
         # 即使被卡死的调用恢复后抛出普通 RuntimeError，监督者既已判定 phase_timeout 停租，
-        # worker 也绝不能误调 lease.fail 清空断点，必须直接退出把 checkpoint 留给 worker-b 接管！
+        # worker 也绝不能误调 lease.fail 判失败，必须直接退出，把断点留给 worker-b 接管！
         raise RuntimeError("hung call finally crashed")
 
     llm_a = FakeLLM([call("search_docs", query="甲公司"), hang_forever])
@@ -1579,7 +1578,7 @@ def test_poison_worker_crashing_across_four_epochs_settles_as_worker_lost_withou
                 fallback_model="GLM",
             )
         if gen >= 2:
-            # 确认第 2~4 代确实从第 0 步 checkpoint 续跑（最后一条消息是第 0 步工具结果）
+            # 确认第 2~4 代确实从第 0 步断点续跑（最后一条消息是第 0 步工具结果）
             assert poison_llm.requests[0]["messages"][-1]["role"] == "tool"
         with Session(db) as session, session.begin():
             session.execute(
@@ -1916,7 +1915,7 @@ def test_worker_persists_llm_calls_across_understand_protocol_repair_retries_and
 
         detail = runs.get_run(db, OWNER, run_id)
         assert detail["status"] == "completed"
-        assert [s["step_no"] for s in detail["attempts"][0]["steps"]] == [1, 2]
+        assert [s["turn"] for s in detail["attempts"][0]["steps"]] == [1, 2]
 
         with Session(db) as session:
             rows = session.scalars(
