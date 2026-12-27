@@ -3,9 +3,10 @@
 BM25 只认字面，"营收增长" 和 "营业收入同比增加" 字面重合少；向量检索能补上这类语义相近的情况。
 
 需要两样东西：
-    1. embedding 服务：llama.cpp llama-server 的 /v1/embeddings（OpenAI 兼容），只给“查询”算向量
-    2. PG 里 blocks 表的 embedding 列：每个 block 一个向量，和 RC6-C 的索引
-       rc6-local-qwen3emb06b-q8_0-v2 是同一份（文档向量不重新计算）
+    1. embedding 服务：llama.cpp llama-server 的 /v1/embeddings（OpenAI 兼容）。搜索时给查询算向量，
+       重建或上传文档时给段落算向量（embed_documents）
+    2. PG 里 blocks 表的 embedding 列：每个 block 一个向量。第 1 版语料直接用 RC6-C 的索引
+       rc6-local-qwen3emb06b-q8_0-v2，以后的版本用同一个模型现算
 查询向量必须和建索引时同一套配置：同一个 Q8_0 GGUF、last-token 池化、L2 归一化，
 查询格式见 embed_query。
 没有配置时，HybridRetriever 会自动跳过这一路。
@@ -61,11 +62,16 @@ class EmbeddingClient:
         _install_deadline_backend(self.http)
 
     def embed_query(self, query: str) -> list[float]:
-        response = self.http.post(
-            "/embeddings", json={"model": self.model, "input": [f"{QUERY_INSTRUCTION} {query}"]}
-        )
+        return self._embed([f"{QUERY_INSTRUCTION} {query}"])[0]
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        """给段落算向量（重建或上传文档时用）。段落只用正文，不带指令前缀，和旧索引一致。"""
+        return self._embed(texts)
+
+    def _embed(self, inputs: list[str]) -> list[list[float]]:
+        response = self.http.post("/embeddings", json={"model": self.model, "input": inputs})
         response.raise_for_status()
-        return response.json()["data"][0]["embedding"]
+        return [item["embedding"] for item in response.json()["data"]]
 
 
 class DenseSearcher:
