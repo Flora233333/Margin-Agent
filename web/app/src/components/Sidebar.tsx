@@ -15,6 +15,7 @@ import { Logo } from './Logo'
 const DOT: Record<RunStatus, string> = {
   queued: 'running',
   running: 'running',
+  waiting: 'waiting', // 等用户确认清单
   completed: 'ok',
   failed: 'failed',
   cancelled: 'cancelled',
@@ -50,7 +51,7 @@ function RunLink({ run, active, onHover }: LinkProps) {
         }
       }}
     >
-      <i className={`dot ${DOT[run.status]}`} />
+      <i className={`dot ${DOT[run.status]}`} title={run.status === 'waiting' ? '等你确认清单' : undefined} />
       <span className="run-text">{run.title ?? run.question}</span>
     </a>
   )

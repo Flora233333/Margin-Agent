@@ -8,11 +8,11 @@
 import { useEffect, useMemo, useState } from 'react'
 import { type AnswerFormat, getRun, type Round, type RunDetail } from '../api'
 import { secondsOf } from '../callLedger'
-import { type Citation, citationsOf, type SearchedDoc, searchedDocsOf } from '../citations'
-import { isSettled, type Timeline, understoodOf } from '../timeline'
+import { type Citation, citeNosOf, type SearchedDoc, searchedDocsOf, sourcesOf } from '../citations'
+import { type Attempt, isSettled, type Timeline, understoodOf } from '../timeline'
 import { useRunStream } from '../useRunStream'
 import { Answer } from './Answer'
-import { Work } from './Work'
+import { type Research, Work } from './Work'
 
 /** 一轮的完整内容：题目和它的全部执行 */
 export interface Finished {
@@ -23,7 +23,8 @@ export interface Finished {
 /** 右栏正在显示的是前面哪一轮的来源 */
 export interface ShownSources {
   runId: number
-  attemptId: number
+  attempt: Attempt
+  research: Research | null
   citations: Citation[]
   others: SearchedDoc[]
 }
@@ -80,14 +81,15 @@ function RoundContent({
   const attempt = timeline.attempts.findLast((a) => a.status === 'completed')!
   const meta = run.attempts.find((a) => a.attempt_no === attempt.no)
   const understood = understoodOf(timeline)
-  const citations = useMemo(() => citationsOf(attempt.steps), [attempt.steps])
-  const citeNos = useMemo(() => new Map(citations.map((c) => [c.stepNo, c.no])), [citations])
+  const citations = useMemo(() => sourcesOf(attempt), [attempt])
+  const citeNos = useMemo(() => citeNosOf(citations), [citations])
   const format = run.answer_format ?? understood?.answer_format ?? run.guessed_format ?? 'text'
+  const research = run.kind === 'research' ? timeline : null
   return (
     <section className={shown ? 'round is-shown' : 'round'}>
       <Ask question={run.question} at={run.created_at} first={first} />
       <div className="attempt">
-        <Work attempt={attempt} watched={false} citeNos={citeNos} understanding={false} />
+        <Work attempt={attempt} research={research} watched={false} citeNos={citeNos} understanding={false} />
         <Answer
           attempt={attempt}
           watched={false}
@@ -103,9 +105,10 @@ function RoundContent({
           onCiteClick={(no) =>
             onCiteClick(no, {
               runId: run.id,
-              attemptId: attempt.id,
+              attempt,
+              research,
               citations,
-              others: searchedDocsOf(attempt.steps, citations),
+              others: research ? [] : searchedDocsOf(attempt.steps, citations),
             })
           }
         />

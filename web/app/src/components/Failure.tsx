@@ -56,12 +56,12 @@ export function Failure({
 }
 
 /** 用户手动点击“停止”后的温和说明卡片（中性灰边框，不标成红色故障） */
-export function Cancelled({ steps }: { steps: number }) {
+export function Cancelled({ steps, error }: { steps: number; error: string | null }) {
   return (
     <div className="cancelled-note" role="status">
       <Icon name="stop" />
       <div>
-        <p>已停止这次执行。</p>
+        <p>{error === 'not_confirmed' ? '清单超过 24 小时没有确认，已经自动取消。' : '已停止这次执行。'}</p>
         <p className="failure-hint">
           {steps > 0 && '已完成的步骤保留在上面。'}可以点右上角“重新生成”从头再试一次。
         </p>

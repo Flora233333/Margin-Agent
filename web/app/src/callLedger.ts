@@ -58,29 +58,39 @@ export function formatTokenSummary(calls: LLMCallOut[]): string | null {
  */
 export function findWriteNoteCallIds(
   calls: readonly LLMCallOut[],
-  steps: readonly Pick<StepEvent, 'step_no' | 'turn' | 'tool_name' | 'result'>[] = [],
+  steps: readonly Pick<StepEvent, 'item_no' | 'step_no' | 'turn' | 'tool_name' | 'result'>[] = [],
 ): Set<number> {
-  const noteSteps = new Set<number>()
+  // 深度调研的每一项各自从第 0 轮数起，所以要连同第几项一起比
+  const noteSteps = new Set<string>()
   for (const step of steps) {
     if (step.tool_name === 'write_note' && step.result.ok === true) {
-      noteSteps.add(turnOf(step))
+      noteSteps.add(`${step.item_no ?? 0}:${turnOf(step)}`)
     }
   }
   if (noteSteps.size === 0) {
     return new Set()
   }
-  const lastOkByStep = new Map<number, number>()
+  const lastOkByStep = new Map<string, number>()
   for (const call of calls) {
+    const turn = `${call.item_no}:${call.step_no}`
     if (
       call.purpose === 'harness' &&
-      call.step_no !== null &&
       call.status === 'ok' &&
-      noteSteps.has(call.step_no)
+      noteSteps.has(turn)
     ) {
-      lastOkByStep.set(call.step_no, call.id)
+      lastOkByStep.set(turn, call.id)
     }
   }
   return new Set(lastOkByStep.values())
+}
+
+const PURPOSE: Record<string, string> = {
+  understand: '理解题目',
+  compose: '撰写回答',
+  plan: '列清单',
+  subject: '确认公司和报告期',
+  evidence: '整理证据',
+  write: '写初稿',
 }
 
 /** 调用所属阶段与笔记压缩 / 重试 / 接管角标 */
@@ -88,13 +98,12 @@ export function formatCallStage(
   call: LLMCallOut,
   options: { wroteNote?: boolean } = {},
 ): { label: string; badges: string[] } {
-  let label = call.purpose
-  if (call.purpose === 'understand') {
-    label = '理解题目'
-  } else if (call.purpose === 'compose') {
-    label = '撰写回答'
-  } else if (call.purpose === 'harness') {
+  let label = PURPOSE[call.purpose] ?? call.purpose
+  if (call.purpose === 'harness') {
     label = call.step_no !== null ? `第 ${call.step_no} 轮` : '主循环'
+  }
+  if (call.item_no > 0) {
+    label = `第 ${call.item_no} 项 · ${label}`
   }
   const badges: string[] = []
   if (options.wroteNote) {

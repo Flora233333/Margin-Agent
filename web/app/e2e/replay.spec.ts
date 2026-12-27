@@ -144,6 +144,7 @@ test('详情接口按 include_steps=false 瘦身拉取，账目行展示 Token �
     detail.attempts[0].llm_calls = [
       {
         id: 101,
+        item_no: 0,
         lease_epoch: 1,
         purpose: 'understand',
         step_no: null,
@@ -160,6 +161,7 @@ test('详情接口按 include_steps=false 瘦身拉取，账目行展示 Token �
       },
       {
         id: 102,
+        item_no: 0,
         lease_epoch: 1,
         purpose: 'harness',
         step_no: 0,
@@ -176,6 +178,7 @@ test('详情接口按 include_steps=false 瘦身拉取，账目行展示 Token �
       },
       {
         id: 103,
+        item_no: 0,
         lease_epoch: 1,
         purpose: 'harness',
         step_no: 0,
@@ -192,6 +195,7 @@ test('详情接口按 include_steps=false 瘦身拉取，账目行展示 Token �
       },
       {
         id: 104,
+        item_no: 0,
         lease_epoch: 1,
         purpose: 'compose',
         step_no: null,
@@ -251,6 +255,7 @@ test('失败卡片下方展示独立调用明细，点开时重新拉取兜住�
     const calls = [
       {
         id: 201,
+        item_no: 0,
         lease_epoch: 1,
         purpose: 'understand',
         step_no: null,
@@ -269,6 +274,7 @@ test('失败卡片下方展示独立调用明细，点开时重新拉取兜住�
     if (lateRowCommitted) {
       calls.push({
         id: 202,
+        item_no: 0,
         lease_epoch: 1,
         purpose: 'harness',
         step_no: 2,
@@ -312,6 +318,7 @@ test('调用明细在写笔记压缩那一步展示 Write Note 特殊角标（M5
     detail.attempts[0].llm_calls = [
       {
         id: 201,
+        item_no: 0,
         lease_epoch: 1,
         purpose: 'harness',
         step_no: 7,
@@ -328,6 +335,7 @@ test('调用明细在写笔记压缩那一步展示 Write Note 特殊角标（M5
       },
       {
         id: 202,
+        item_no: 0,
         lease_epoch: 1,
         purpose: 'harness',
         step_no: 7,
@@ -344,6 +352,7 @@ test('调用明细在写笔记压缩那一步展示 Write Note 特殊角标（M5
       },
       {
         id: 203,
+        item_no: 0,
         lease_epoch: 1,
         purpose: 'harness',
         step_no: 8,

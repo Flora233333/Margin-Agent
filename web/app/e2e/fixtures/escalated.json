@@ -837,7 +837,8 @@
    "data": {
     "label": "苹果公司 · 2024 财年大中华区营业收入（亿美元）",
     "title": "苹果 2024 财年大中华区营业收入",
-    "answer_format": "num"
+    "answer_format": "num",
+    "research": true
    }
   },
   {

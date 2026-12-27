@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 from sqlalchemy import ColumnElement, Engine, func, or_, select
 
@@ -24,6 +25,17 @@ def searchable() -> ColumnElement[bool]:
     uploaded = Document.owner_id.is_not(None) & Document.status.in_(["embedding", "ready"])
     return or_(Document.is_active, uploaded & or_(
         Document.expires_at.is_(None), Document.expires_at > func.now()))
+
+
+def list_named(engine: Engine, user_id: int) -> list[dict[str, Any]]:
+    """深度调研可以选的文档。库里的法规没有起名字，也不是哪家公司的文件，不列出来。"""
+    with engine.connect() as conn:
+        rows = conn.execute(
+            select(Document.id, Document.name.label("title"), Document.pages)
+            .where(visible_to(user_id), searchable(), Document.name.is_not(None))
+            .order_by(Document.name)
+        ).mappings().all()
+    return [dict(row) for row in rows]
 
 
 def pdf_path(engine: Engine, settings: Settings, user_id: int, document_id: int) -> Path:

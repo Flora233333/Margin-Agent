@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { citationsOf, searchedDocsOf } from './citations'
+import { citationsOf, searchedDocsOf, sourcesOf } from './citations'
 import type { StepEvent } from './timeline'
 
 function step(step_no: number, tool_name: string, data: Record<string, unknown>, citation_no: number | null = null): StepEvent {
@@ -50,4 +50,24 @@ test('原文里的 <sub> 标签和图片链接不直接显示在旁注里', () =
   })
   const [c] = citationsOf([raw, step(1, 'cite', { doc_id: 'cscec', block_id: 'b4', grounded: true, matched_text: '45,027 <sub>亿元</sub>' }, 1)])
   expect([c.before, c.match, c.after]).toEqual(['新签合同额', '45,027 亿元', '同比增长 4.1%\n〔图片〕\n## 二、经营情况'])
+})
+
+test('深度调研的来源从最终结果里取：写明是哪几项用的，能打开原页', () => {
+  const regions = [{ page: 173, bbox: [0.1, 0.2, 0.9, 0.3] }]
+  const [c] = sourcesOf({
+    steps: [],
+    final: {
+      name: 'research',
+      items: [
+        { name: '偿债能力', evidence: [{ no: 1 }] }, { name: '现金流', evidence: [] },
+        { name: '有息债务', evidence: [{ no: 1 }] },
+      ],
+      sources: [{
+        no: 1, doc_id: 'text06', block_id: 'b9', before: '| 项目 |', match: '| 流动比率 | 1.70 |', after: '',
+        source: { document_id: 625, name: '鼎捷数智募集说明书', regions },
+      }],
+    },
+  })
+  expect([c.no, c.title, c.usedIn, c.documentId, c.regions]).toEqual([
+    1, '鼎捷数智募集说明书', '偿债能力、有息债务', 625, regions])
 })

@@ -39,6 +39,8 @@ PARENTHESES = re.compile(r"\([^()]*\)")
 UNIT_LINE = re.compile(r"单位:?([^|)]+)")
 PLAIN_NUMBER = re.compile(r"-?\d+(\.\d+)?%?")
 EVIDENCE_ID = re.compile(r"E\d+")
+# 清单里给模型看的提醒，例如“净利润（不是归属于母公司股东的净利润）”
+REMINDER = re.compile(r"（不是[^）]*）")
 
 
 class Evidence(BaseModel):
@@ -66,10 +68,23 @@ class Derived(BaseModel):
     unit: str
 
 
+class NotUsable(BaseModel):
+    """看起来像、其实不是要找的原文，例如子公司的财务数据。"""
+
+    source: int
+    reason: str
+
+
 class EvidenceReply(BaseModel):
     # 先按普通字典收下、再逐条检查：一条写得不对，不连累其他的
     evidence: list[dict[str, Any]]
     derived: list[dict[str, Any]] = []
+    not_usable: list[dict[str, Any]] = []
+
+
+def shown(metric: str) -> str:
+    """指标名写给用户看的样子：去掉只给模型看的提醒。"""
+    return REMINDER.sub("", metric)
 
 
 def _norm(text: str) -> str:
@@ -213,7 +228,7 @@ def verify(evidence: Evidence, block: dict[str, Any]) -> str | None:
 def check_reply(
     reply: EvidenceReply, item: dict[str, Any], materials: list[dict[str, Any]], corpus: Corpus
 ) -> dict[str, Any]:
-    """核对模型整理的结果。返回 {evidence, derived, missing}；对不上的丢掉。"""
+    """核对模型整理的结果。返回 {evidence, derived, missing, not_usable}；对不上的丢掉。"""
     kept: list[dict[str, Any]] = []
     position: dict[str, int] = {}  # 证据的 id -> 留下来的第几条（从 0 开始）
     for no, raw in enumerate(reply.evidence, 1):
@@ -253,8 +268,26 @@ def check_reply(
     return {
         "evidence": kept,
         "derived": [d for raw in reply.derived if (d := _calculate(raw, kept, position))],
-        "missing": [metric for no, metric in enumerate(item["metrics"], 1) if no not in found],
+        "missing": [shown(metric) for no, metric in enumerate(item["metrics"], 1)
+                    if no not in found],
+        "not_usable": _not_usable(reply, materials),
     }
+
+
+def _not_usable(
+    reply: EvidenceReply, materials: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """模型指出的“看起来像、其实不是”的段落。写得不对的那条不要，不影响别的。"""
+    kept = []
+    for raw in reply.not_usable:
+        try:
+            wrong = NotUsable.model_validate(raw)
+        except ValidationError:
+            continue
+        if 1 <= wrong.source <= len(materials):
+            kept.append({"block_id": materials[wrong.source - 1]["block_id"],
+                         "reason": wrong.reason})
+    return kept
 
 
 def _calculate(
@@ -288,7 +321,8 @@ def extract(
     """
     share = min(MATERIAL_TOKENS_PER_ITEM, MATERIAL_TOKENS // (2 * items))
     materials = materials_of(episode, corpus, share)
-    nothing = {"evidence": [], "derived": [], "missing": list(item["metrics"])}
+    nothing = {"evidence": [], "derived": [], "missing": [shown(m) for m in item["metrics"]],
+               "not_usable": []}
     if not materials:
         return nothing
     try:

@@ -1,8 +1,9 @@
-"""理解题目（PLAN §5.8 ①）：用执行这道题的同一个模型、一份独立的提示词，从问题里得出三样东西：
+"""理解题目（PLAN §5.8 ①）：用执行这道题的同一个模型、一份独立的提示词，从问题里得出四样东西：
 
     title          左栏和标题栏显示的提纲（不再显示问题原句），例如“广晟控股 2022 年营业收入”
     label          结论旁边的一行说明，例如“广晟控股 · 2022 年营业收入（亿元）”
     answer_format  答案格式（num / pct / date / tf / text），finalize 按它规范化短答案；用户不再手选
+    research       这个问题是不是更适合做深度调研；是的话页面问一句，用户点了才启动
 
 提示词在 prompts/understand.txt，不放进 harness/prompts/
 （那里是自训模型训练时用的接口，不能随便改）。
@@ -39,6 +40,7 @@ class Understanding(BaseModel):
     title: str = Field(min_length=1, max_length=40)
     label: str | None = Field(default=None, max_length=80)
     answer_format: Literal["num", "pct", "date", "tf", "text"]
+    research: bool = False
     # 内部降级标记用 PrivateAttr 保存，不参与模型输出 JSON 的字段校验：
     # 即使模型在 JSON 里误输出了非布尔类型的 "degraded": "unknown"，也会被默认 extra="ignore" 忽略。
     _degraded: bool = PrivateAttr(default=False)

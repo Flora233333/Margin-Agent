@@ -6,6 +6,9 @@
     POST /runs/{run_id}/regenerate  重新生成：新建一次执行
     POST /runs/{run_id}/cancel      停止当前正在排队或执行中的题目
     GET  /runs/{run_id}/events      SSE 事件流，断线重连带 Last-Event-ID（或 ?after=）从断点补发
+    POST /runs/{run_id}/checklist   确认深度调研的清单和文档范围
+    GET  /research/checklist        深度调研的清单模板：有哪些项可以选
+    GET  /documents                 深度调研可以选的文档
     GET  /documents/{id}/file       打开 PDF 原文（支持分段读取），点引用跳到原页用
     POST /auth/login                登录：用户名 + 密码，成功后下发 session cookie
     POST /auth/logout               退出：删掉这个 session，清掉 cookie
@@ -42,6 +45,7 @@ from .auth import CurrentUser
 from .db import get_engine
 from .event_hub import NEW_EVENTS, EventHub
 from .ratelimit import SlidingWindowLimiter
+from .research.skill import CHECKLIST
 from .runs import (
     BudgetTooLarge,
     ChecklistConflict,
@@ -231,6 +235,17 @@ class ChecklistBody(BaseModel):
     attempt_no: int = Field(ge=1)  # 页面上看到的是第几次执行，防止旧标签页确认到新的执行上
     items: list[ChecklistItem] = Field(min_length=1, max_length=10)
     document_ids: list[int] = Field(min_length=1, max_length=20)
+
+
+class TemplateItem(BaseModel):
+    name: str
+    default: bool  # 默认就在清单里；其余的由用户勾选
+
+
+class DocumentOut(BaseModel):
+    id: int
+    title: str
+    pages: int | None
 
 
 class LoginBody(BaseModel):
@@ -564,6 +579,11 @@ def confirm_checklist(run_id: int, body: ChecklistBody, db: DB, user: User) -> N
                            daily_limit=get_settings().daily_token_limit)
 
 
+@app.get("/research/checklist")
+def checklist_template(user: User) -> list[TemplateItem]:
+    return [TemplateItem.model_validate(item) for item in CHECKLIST]
+
+
 @app.post("/runs/{run_id}/regenerate", status_code=202)
 def regenerate(run_id: int, db: DB, user: User) -> RegenerateAccepted:
     attempt_no = runs.regenerate(
@@ -590,6 +610,11 @@ def cancel_run(
         live_redis=_redis_client(redis_url),
     )
     return CancelResult(status=status, cancelled=cancelled)
+
+
+@app.get("/documents")
+def list_documents(db: DB, user: User) -> list[DocumentOut]:
+    return [DocumentOut.model_validate(row) for row in documents.list_named(db, user.id)]
 
 
 @app.get("/documents/{document_id}/file")

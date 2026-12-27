@@ -11,13 +11,14 @@ def test_reply_wrapped_in_code_block_is_parsed():
     """代码块包裹或误带非法 degraded 字段：照样取出标题和格式，且 degraded 为 False。"""
     llm = FakeLLM([], understand='好的。\n```json\n{"title": "广晟控股 2022 年营业收入", '
                                  '"label": "广晟控股 · 2022 年营业收入（亿元）", '
-                                 '"answer_format": "num", "degraded": "unknown"}\n```')
+                                 '"answer_format": "num", "research": true, '
+                                 '"degraded": "unknown"}\n```')
 
     understood = understand(llm, QUESTION)
 
     assert (understood.title, understood.answer_format) == ("广晟控股 2022 年营业收入", "num")
     assert understood.label == "广晟控股 · 2022 年营业收入（亿元）"
-    assert understood.degraded is False
+    assert (understood.research, understood.degraded) == (True, False)
 
 
 def test_unusable_reply_falls_back_instead_of_failing():

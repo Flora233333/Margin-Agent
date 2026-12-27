@@ -21,15 +21,17 @@ import {
   type RunSummary,
 } from '../api'
 import { secondsOf } from '../callLedger'
-import { citationsOf, searchedDocsOf } from '../citations'
+import { citeNosOf, searchedDocsOf, sourcesOf } from '../citations'
 import { Answer } from '../components/Answer'
 import { StandaloneCallLedger } from '../components/CallLedger'
 import { Composer } from '../components/Composer'
 import { Ask, EarlierRound, type Finished, type ShownSources } from '../components/EarlierRound'
 import { Cancelled, Failure } from '../components/Failure'
 import { Icon } from '../components/Icons'
+import { ResearchHint } from '../components/ResearchHint'
+import { ResearchPanel } from '../components/ResearchPanel'
 import { Sources } from '../components/Sources'
-import { Work } from '../components/Work'
+import { type Research, Work } from '../components/Work'
 import { FOLD_DELAY_MS, FOLD_MS } from '../motion'
 import { navigate } from '../router'
 import { type Attempt, understoodOf, USER_ACTIVE_LIMIT } from '../timeline'
@@ -167,7 +169,7 @@ function RunView({
   const [actionError, setActionError] = useState('') // 重新生成 / 停止失败（409 等）的提示
   const [cancelling, setCancelling] = useState(false)
   // 打开页面时题目还在执行：等它结束要刷新左侧列表的状态点。打开时已结束的题不用（列表本来就是对的）
-  const watching = useRef(run.status === 'queued' || run.status === 'running')
+  const watching = useRef(run.status === 'queued' || run.status === 'running' || run.status === 'waiting')
   // 每次执行的起止时间与模型调用账单（llm_calls）：事件流里不带它们，走瘦身版 GET /runs/{id}?include_steps=false。
   // 用已成功应用的请求序号防止旧响应倒灌覆盖新结果（后发补刷失败时不丢弃先发成功响应），
   // 并在刚进入终态时延迟 650ms 补刷一次，兜住取消/失败后 worker 迟到落库的最后一笔账单。
@@ -348,7 +350,7 @@ function RunView({
   // 标题会转圈、页面会跟着往下滚。以前看不出来，只是因为补发几乎同时到达、浏览器来不及画；
   // 网络慢、补发分几批到达时会闪一下（M2 review Q11）。等它的结束事件到了再整个显示，一开始就是收着的
   const attempts = useMemo(
-    () => timeline.attempts.filter((a) => !(settledEarly?.has(a.no) && (a.status === 'queued' || a.status === 'running'))),
+    () => timeline.attempts.filter((a) => !(settledEarly?.has(a.no) && isUnfinished(a.status))),
     [timeline.attempts, settledEarly],
   )
   // 有执行被上面藏着（补发还没到它的结束事件）：显示一行“加载中…”，慢网络下不是一片空白（M1.6 收尾，取舍 16）
@@ -374,13 +376,17 @@ function RunView({
           (latest?.trigger === 'regenerate' || (latest?.trigger !== 'retry' && r.id < run.id)))),
   ).length
   const atUserLimit = aheadActive >= USER_ACTIVE_LIMIT
-  const citations = useMemo(() => citationsOf(latest?.steps ?? []), [latest?.steps])
-  const others = useMemo(() => searchedDocsOf(latest?.steps ?? [], citations), [latest?.steps, citations])
-  const citeNos = useMemo(() => new Map(citations.map((c) => [c.stepNo, c.no])), [citations])
+  const citations = useMemo(() => (latest ? sourcesOf(latest) : []), [latest])
+  const others = useMemo(
+    // 深度调研只在选定的文档里查，不用再列“命中的其他文档”
+    () => (run.kind === 'research' ? [] : searchedDocsOf(latest?.steps ?? [], citations)),
+    [run.kind, latest?.steps, citations],
+  )
+  const citeNos = useMemo(() => citeNosOf(citations), [citations])
   useFollowBottom(latest?.status === 'running', thread)
 
   const understood = understoodOf(timeline)
-  const title = understood?.title ?? run.title ?? run.question
+  const title = understood?.title ?? timeline.checklist?.title ?? run.title ?? run.question
   // 给定的格式优先（评测回放）；页面上提交的题用理解题目猜的
   const format = (run.answer_format ?? understood?.answer_format ?? run.guessed_format ?? 'text') as AnswerFormat
   const label = understood?.label ?? run.answer_label
@@ -392,6 +398,13 @@ function RunView({
       onRunsChanged()
     }
   }, [understood, onRunsChanged])
+  // 清单列好了：左栏换成标题和“等你确认”的标记，用户去看别的题时也知道这里在等他
+  const waiting = latest?.status === 'waiting' && caughtUp && run.status !== 'waiting'
+  useEffect(() => {
+    if (waiting) {
+      onRunsChanged()
+    }
+  }, [waiting, onRunsChanged])
 
   const currentModel =
     (timeline.attempts.length >= run.attempts.length
@@ -403,18 +416,25 @@ function RunView({
     timeline.attempts.length >= run.attempts.length ? timeline.attempts.at(-1) : undefined
   const isActive =
     tailAttempt && !settledEarly?.has(tailAttempt.no)
-      ? tailAttempt.status === 'queued' || tailAttempt.status === 'running'
-      : run.status === 'queued' || run.status === 'running'
+      ? isUnfinished(tailAttempt.status)
+      : isUnfinished(run.status)
   // 刚结束时，能不能追问要等上面的 refreshMeta 取回来才知道。这一小会儿先不让提交，
   // 否则用户提前打好的“那母公司呢”会当成一道新题发出去
   const unknown = tailAttempt !== undefined &&
     times.find((t) => t.attempt_no === tailAttempt.no)?.status !== tailAttempt.status
 
+  const research: Research | null = run.kind === 'research' ? timeline : null
+  const shownAttempt = earlier?.attempt ?? latest
+  const shownResearch = earlier ? earlier.research : research
+
   // 输入框：这一轮跑完了是追问；还在跑就先等着；自训模型、第一轮就没跑完的，只能另问一道新题
-  const composer = canFollowUp
-    ? { conversationId, placeholder: '接着追问…' }
+  // 历史事件还没补发完时也先等着：追问会把这一轮的内容直接留在上面，不能是半截的
+  const replaying = !tailAttempt || isUnfinished(tailAttempt.status)
+  const followUp = canFollowUp && !isActive && !unknown && !replaying
+  const composer = canFollowUp && !isActive
+    ? { conversationId, placeholder: '接着追问…', disabled: !followUp }
     : isActive || unknown
-      ? { disabled: true, placeholder: '等这一轮结束后再接着问' }
+      ? { disabled: true, placeholder: latest?.status === 'waiting' ? '先确认清单；查完后可以接着问' : '等这一轮结束后再接着问' }
       : run.rounds.length > 1
         ? { disabled: true, placeholder: '这一轮没有跑完，重新生成后可以接着追问' }
         : {}
@@ -457,6 +477,9 @@ function RunView({
           ))}
           <section className={earlier ? 'round' : 'round is-shown'}>
             <Ask question={run.question} at={run.created_at} first={run.turn_no === 1} />
+            {understood?.research && run.turn_no === 1 && run.kind === 'qa' && (
+              <ResearchHint question={run.question} onCreated={onCreated} />
+            )}
             {attempts.map((attempt) => {
               const isLatest = attempt === latest
               const meta = times.find((t) => t.attempt_no === attempt.no)
@@ -478,9 +501,10 @@ function RunView({
                   )}
                   <Work
                     attempt={attempt}
+                    research={research}
                     watched={watched(attempt)}
                     citeNos={isLatest ? citeNos : NO_CITES}
-                    understanding={isLatest && attempt.status === 'running' && !understood && run.title === null}
+                    understanding={isLatest && attempt.status === 'running' && !understood && run.title === null && !research}
                     atUserLimit={isLatest && atUserLimit}
                   />
                   {attempt.status === 'failed' && (
@@ -499,7 +523,7 @@ function RunView({
                   )}
                   {attempt.status === 'cancelled' && (
                     <>
-                      <Cancelled steps={attempt.steps.length} />
+                      <Cancelled steps={attempt.steps.length} error={attempt.error} />
                       <StandaloneCallLedger
                         calls={meta?.llm_calls ?? []}
                         steps={attempt.steps}
@@ -541,13 +565,26 @@ function RunView({
         <Composer
           {...composer}
           onCreated={(id) =>
-            canFollowUp ? onFollowedUp(id, { run: { ...run, attempts: times }, timeline }) : onCreated(id)
+            followUp ? onFollowedUp(id, { run: { ...run, attempts: times }, timeline }) : onCreated(id)
           }
           onQuotaChanged={onQuotaChanged}
         />
       </main>
       <Sources
-        attemptId={earlier?.attemptId ?? latest?.id}
+        research={shownResearch && shownAttempt && (
+          <ResearchPanel
+            key={shownAttempt.id}
+            runId={earlier?.runId ?? run.id}
+            attempt={shownAttempt}
+            checklist={shownResearch.checklist}
+            confirmed={shownResearch.confirmed}
+            onConfirmed={() => {
+              onRunsChanged()
+              onQuotaChanged()
+            }}
+          />
+        )}
+        attemptId={shownAttempt?.id}
         citations={earlier?.citations ?? citations}
         others={earlier?.others ?? others}
         live={!earlier && (latest?.status === 'running' || latest?.status === 'queued')}
@@ -560,6 +597,10 @@ function RunView({
       />
     </>
   )
+}
+
+function isUnfinished(status: string): boolean {
+  return status === 'queued' || status === 'running' || status === 'waiting'
 }
 
 const NO_CITES = new Map<number, number>()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -14,6 +15,7 @@ from .skill import system_prompt
 log = logging.getLogger(__name__)
 
 MAX_TOKENS = 8000  # 思考 + 1500 字以内的正文
+ISO_DATE = re.compile(r"(\d{4})[-.](\d{1,2})[-.](\d{1,2})")
 
 
 def number_citations(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -103,6 +105,10 @@ def write_draft(
         log.warning("写初稿时模型没有输出正文（finish_reason=%s）", response.finish_reason)
     else:
         return {"error": "empty_reply"}
-    computations = [f"{d['formula']} = {d['result']} {d['unit']}"
-                    for item in summary for d in item["derived"]]
-    return check(text, question, {}, citations, computations)
+    # 除了原文，算出来的数、证据写明的期间也算有出处。“2025-06-30”要写成年月日：
+    # 只留下一个光秃秃的 30，初稿里编出来的“30 亿元”也会当成有出处
+    computed = [f"{d['formula']} = {d['result']} {d['unit']}"
+                for item in summary for d in item["derived"]]
+    periods = [ISO_DATE.sub(r"\1年\2月\3日", e["period"])
+               for item in summary for e in item["evidence"]]
+    return check(text, question, {}, citations, computed + periods)

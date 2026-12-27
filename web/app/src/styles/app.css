@@ -344,3 +344,86 @@
 
 /* 侧栏底部的两行额度：左边说明、右边数字 */
 .account-quota, .account-tokens { display: flex; justify-content: space-between; gap: var(--space-3); }
+
+/* ================================ 深度调研 ================================ */
+
+/* 输入框里的“深度调研”按钮：有它时输入框一直是展开的样子，不收成胶囊 */
+.composer.has-tools { border-radius: var(--radius-lg); padding: 14px 12px 8px 18px; }
+.chip { display: inline-flex; align-items: center; gap: 5px; padding: 3px 11px; cursor: pointer; transition: color 0.2s var(--ease), border-color 0.2s var(--ease), background-color 0.2s var(--ease); }
+.chip .icon { width: 14px; height: 14px; }
+.chip:hover { color: var(--ink); border-color: var(--ink-faint); }
+.chip[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); background: var(--accent-wash); }
+.composer-note { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-right: 40px; font-size: var(--text-xs); color: var(--ink-faint); }
+
+/* 问一句“要不要做深度调研” */
+.research-offer { display: grid; gap: var(--space-3); padding: var(--space-3) var(--space-4); border-left: 2px solid var(--accent); font-size: var(--text-sm); color: var(--ink-soft); animation: verdict-in 0.4s var(--ease) both; }
+.research-offer p { margin: 0; }
+.research-offer > div { display: flex; align-items: center; gap: var(--space-2); }
+.research-offer .research-start { width: auto; padding: 5px 14px; }
+
+.dot.waiting { background: none; border: 1.5px solid var(--accent); }
+.link-btn { font: inherit; color: var(--accent); background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+
+/* 过程区里的一项：一行标题 + 最近一步，点开是这一项的全部步骤 */
+.step-group { display: flex; align-items: baseline; gap: var(--space-2); width: 100%; font: inherit; text-align: left; background: none; border: 0; padding: 0; cursor: pointer; }
+.step-group .icon { width: 13px; height: 13px; align-self: center; color: var(--ink-faint); transition: transform 0.35s var(--ease); }
+.step-group[aria-expanded="true"] .icon { transform: rotate(90deg); }
+.step-latest { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.steps.is-nested { padding: var(--space-3) 0 0; }
+
+/* 初稿的小标题 */
+.answer h2 { margin: var(--space-5) 0 var(--space-2); font-size: 1.125rem; line-height: 1.5; font-weight: 600; scroll-margin-top: 64px; }
+
+/* 右栏的调研框。宽屏时整栏固定在屏幕上、自己滚动：来源常有几十张，跟着正文一起滚就找不到了 */
+:root[data-style="clean"] .panel-body.is-research { position: sticky; top: 0; max-height: 100vh; overflow-y: auto; scrollbar-width: thin; padding-bottom: var(--space-5); }
+.panel-title.is-sources { padding: var(--space-5) 0 var(--space-3); }
+.research { display: grid; gap: var(--space-4); padding: var(--space-3) var(--space-4) var(--space-4); border: 1px solid var(--rule); border-radius: 14px; background: var(--surface); font-size: var(--text-sm); }
+.research p { margin: 0; }
+.research-hint { font-size: var(--text-xs); line-height: 1.6; color: var(--ink-faint); }
+.research .skeleton { width: 70%; }
+
+.research-group { display: grid; gap: 2px; min-width: 0; margin: 0; padding: 0; border: 0; position: relative; }
+.research-group legend { padding: 0 0 var(--space-1); font-weight: 500; }
+.research-group legend .num { color: var(--ink-faint); font-weight: 400; }
+.research-choice { display: flex; gap: var(--space-2); padding: 4px 0; cursor: pointer; }
+.research-choice input { flex: none; width: 14px; height: 14px; margin: 4px 0 0; accent-color: var(--accent); cursor: pointer; }
+.research-choice:has(input:not(:checked)) { color: var(--ink-faint); }
+.research small { display: block; font-size: var(--text-xs); line-height: 1.5; color: var(--ink-faint); overflow-wrap: anywhere; }
+.research-input { width: 100%; min-width: 0; font: inherit; color: var(--ink); background: var(--paper); border: 1px solid var(--rule); border-radius: var(--radius-sm); padding: 5px 9px; }
+.research-input::placeholder { color: var(--ink-faint); }
+.research-input:focus { outline: none; border-color: var(--accent); }
+.research-add { display: flex; align-items: center; gap: var(--space-1); margin-top: var(--space-1); }
+.research-add .icon-btn { flex: none; }
+
+.research-docs, .research-matches, .research-items { list-style: none; margin: 0; padding: 0; }
+.research-docs li { display: flex; gap: var(--space-2); padding: 3px 0; }
+.research-docs li > span { flex: 1; min-width: 0; }
+.research-docs .icon { flex: none; width: 14px; height: 14px; margin-top: 4px; color: var(--ink-faint); }
+.research-docs button { flex: none; width: 22px; height: 22px; font: inherit; line-height: 1; color: var(--ink-faint); background: none; border: 0; border-radius: 50%; cursor: pointer; }
+.research-docs button:hover { color: var(--danger); background: var(--surface-2); }
+.research-matches { display: grid; border: 1px solid var(--rule); border-radius: var(--radius-sm); overflow: hidden; }
+.research-matches li.research-hint { padding: 6px 9px; }
+.research-matches button { display: flex; gap: var(--space-2); width: 100%; font: inherit; font-size: var(--text-xs); line-height: 1.5; text-align: left; color: var(--ink-soft); background: none; border: 0; padding: 6px 9px; cursor: pointer; }
+.research-matches button:hover, .research-matches button:focus-visible { background: var(--accent-wash); color: var(--ink); }
+.research-matches .icon { flex: none; width: 12px; height: 12px; margin-top: 3px; }
+
+.research-start { width: 100%; font: inherit; font-size: var(--text-sm); font-weight: 500; color: var(--paper); background: var(--accent); border: 0; border-radius: var(--radius-sm); padding: 8px 14px; cursor: pointer; transition: opacity 0.2s var(--ease); }
+.research-start:hover { opacity: 0.88; }
+.research-start:disabled { opacity: 0.45; cursor: default; }
+
+/* 每一项的进度：没开始是空圈，正在查是转动的弧，查完是勾，没查全是半实的圈 */
+.research-items li + li { border-top: 1px solid var(--rule); }
+.research-items button { display: flex; gap: 10px; width: 100%; font: inherit; color: inherit; text-align: left; background: none; border: 0; padding: 8px 0; cursor: pointer; }
+.research-items button:disabled { cursor: default; }
+.research-items button:not(:disabled):hover { color: var(--accent); }
+.research-mark { flex: none; display: grid; place-items: center; width: 16px; height: 16px; margin-top: 3px; border: 1.5px solid var(--rule); border-radius: 50%; }
+.research-mark .icon { width: 11px; height: 11px; opacity: 0; }
+[data-state="todo"] > button { color: var(--ink-faint); }
+[data-state="running"] .research-mark { border-color: var(--accent) transparent transparent; animation: target-spin 0.9s linear infinite; }
+[data-state="ok"] .research-mark { border-color: var(--accent); color: var(--accent); }
+[data-state="ok"] .research-mark .icon { opacity: 1; }
+[data-state="partial"] .research-mark { border-color: var(--warn); border-style: dashed; }
+
+@media (max-width: 1180px) {
+  :root[data-style="clean"] .panel-body.is-research { position: static; max-height: none; overflow: visible; }
+}

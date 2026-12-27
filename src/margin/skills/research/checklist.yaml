@@ -14,7 +14,7 @@
 - name: 盈利能力
   default: true
   report_lines: true
-  question: 根据{company}的{doc_type}，{period}、{last_year}合并口径的营业收入、净利润分别是多少？按“{period}营业收入、{period}净利润、{last_year}营业收入、{last_year}净利润”的顺序作答。
+  question: 根据{company}的{doc_type}，合并利润表里{period}、{last_year}的营业收入、净利润分别是多少？要公司合并口径的，不要子公司、参股公司的。按“{period}营业收入、{period}净利润、{last_year}营业收入、{last_year}净利润”的顺序作答。
   metrics:
     - "{period}的营业收入"
     - "{period}的净利润（不是归属于母公司股东的净利润）"
@@ -33,7 +33,7 @@
 - name: 现金流
   default: true
   report_lines: true
-  question: 根据{company}的{doc_type}，{period}、{last_year}、{year_before}合并口径的经营活动产生的现金流量净额分别是多少？
+  question: 根据{company}的{doc_type}，合并现金流量表里{period}、{last_year}、{year_before}的经营活动产生的现金流量净额分别是多少？
   metrics:
     - "{period}的经营活动产生的现金流量净额"
     - "{last_year}的经营活动产生的现金流量净额"
@@ -42,7 +42,7 @@
 - name: 有息债务
   default: true
   report_lines: true
-  question: 根据{company}的{doc_type}，{period_end}合并口径的短期借款、一年内到期的非流动负债、长期借款、应付债券分别是多少？没有的写“无”。
+  question: 根据{company}的{doc_type}，合并资产负债表里{period_end}的短期借款、一年内到期的非流动负债、长期借款、应付债券分别是多少？没有的写“无”。
   metrics:
     - "{period_end}的短期借款"
     - "{period_end}的一年内到期的非流动负债"

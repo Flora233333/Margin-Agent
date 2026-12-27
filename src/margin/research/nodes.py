@@ -26,7 +26,7 @@ from ..harness.tools import ToolRegistry
 from ..llm import ChatModel, LLMResponse, OnDelta, is_retryable_for_attempt, llm_call_scope
 from ..retrieval import Corpus, HybridRetriever
 from . import plan as planning
-from .evidence import extract
+from .evidence import extract, shown
 from .write import number_citations, summarize, write_draft
 
 ASK_AGAIN = 4  # 补查时一次最多问几个指标（finalize 最多交 4 个答案）
@@ -120,7 +120,7 @@ class ResearchNodes:
         checklist = self.read_checklist()
         # 不能记成 plan：确认以后预算已经换成正式的，plan 的调用不会往里退钱（budget.py）
         with llm_call_scope("subject"):
-            subject = planning.subject_of(self.main_llm, self.corpus, checklist, self.question,
+            subject = planning.subject_of(self.main_llm, self.corpus, self.question,
                                           list(self.retriever.doc_rows))
         return {"company": subject.company,
                 "items": planning.confirmed_items(checklist, subject)}
@@ -191,10 +191,13 @@ class ResearchNodes:
             result = by_no[item["no"]]
             if not result["missing"] or result["violation"] == "out_of_budget":
                 continue
-            metrics = result["missing"][:ASK_AGAIN]
+            metrics = [m for m in item["metrics"] if shown(m) in result["missing"]]
             question = (f"根据{state['company']}披露的文件，找出下面的内容，并引用原文："
-                        f"{'；'.join(metrics)}。\n原来的问题：{item['question']}")
-            jobs.append({"item": {**item, "question": question, "metrics": result["missing"]},
+                        f"{'；'.join(metrics[:ASK_AGAIN])}。\n原来的问题：{item['question']}")
+            # 同样的问题多半会搜到同一段：上次读错了的要点名避开
+            question += "".join(f"\n{n['block_id']} 已经看过，不能用：{n['reason']}。"
+                                for n in result["not_usable"])
+            jobs.append({"item": {**item, "question": question, "metrics": metrics},
                          "items": len(state["items"]), "round": 1,
                          "first_step": result["next_step"]})
         return jobs

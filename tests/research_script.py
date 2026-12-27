@@ -34,9 +34,9 @@ BLOCKS = [
       for n, body in ((3, "本公司、发行人指甲公司。"), (4, "保荐机构指乙证券。"))),
 ]
 ITEMS = [{"name": "偿债能力"}, {"name": "现金流"}]
-PLAN = {"title": "甲公司调研初稿", "company": "甲公司", "doc_type": "募集说明书",
-        "period": "2025 年 1-6 月", "period_end": "2025 年 6 月末", "last_year": 2024,
-        "documents": [1], "optional": [], "own": []}
+PLAN = {"title": "甲公司调研初稿", "documents": [1], "optional": [], "own": []}
+SUBJECT = {"company": "甲公司", "doc_type": "募集说明书", "period": "2025 年 1-6 月",
+           "period_end": "2025 年 6 月末", "last_year": 2024}
 
 
 def fact(source: int, metric_no: int | None, metric: str, value: str, unit: str | None,
@@ -71,6 +71,7 @@ class ResearchLLM:
 
     def __init__(self) -> None:
         self.requests: list[tuple[str, int]] = []
+        self.questions: list[str] = []
         self.completions: list[str] = []
         self.inputs: list[str] = []
 
@@ -80,6 +81,7 @@ class ResearchLLM:
         assert turn < 4, messages[-1]["content"]  # 交卷被退回了，看退回的原因
         item = "偿债能力" if "资产负债率" in question else "现金流"
         self.requests.append((item, turn))
+        self.questions.append(question)
         block = RATIOS if item == "偿债能力" else CASH
         quote = ("| 资产负债率(合并) | 32.72% | 31.34% |" if item == "偿债能力"
                  else "| 经营活动产生的现金流量净额 | -4,552.41 | 4,992.60 |")
@@ -91,7 +93,7 @@ class ResearchLLM:
         ][turn]
 
     def complete(self, messages, _max_tokens, on_delta=None) -> LLMResponse:
-        step = {system_prompt(name): name for name in ("plan", "evidence", "write")}[
+        step = {system_prompt(name): name for name in ("plan", "subject", "evidence", "write")}[
             messages[0]["content"]]
         content = messages[1]["content"]
         self.completions.append(step)
@@ -104,6 +106,8 @@ class ResearchLLM:
     def reply(self, step: str, content: str) -> str:
         if step == "plan":
             return json.dumps(PLAN)
+        if step == "subject":
+            return json.dumps(SUBJECT)
         if step == "write":
             return DRAFT
         if "清单里的这一项：偿债能力" in content:
@@ -113,7 +117,8 @@ class ResearchLLM:
         # 现金流：第一次漏了 2024 年度和 2023 年度，补查时找到 2024 年度
         facts = [{**CASH_FACTS[1], "metric_no": 1}] if "找出下面的内容" in content \
             else CASH_FACTS[:1]
-        return json.dumps({"evidence": facts})
+        wrong = [{"source": 1, "reason": "缺 2024 年度"}]
+        return json.dumps({"evidence": facts, "not_usable": wrong})
 
 
 def add_document(engine) -> int:

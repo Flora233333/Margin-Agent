@@ -8,23 +8,35 @@
  * 任何接口返回 401（没登录 / 登录过期）都交给 App 设置的处理函数（跳登录页），见 setUnauthorizedHandler。
  */
 
+import type { ChecklistItem, DocumentRef } from './timeline'
+
 export type AnswerFormat = 'num' | 'pct' | 'tf' | 'mcq' | 'multi' | 'date' | 'rank' | 'text'
 
 export const FORMAT_LABEL: Record<AnswerFormat, string> = {
   num: '数值', pct: '百分比', tf: '判断', mcq: '单选', multi: '多选', date: '日期', rank: '排序', text: '文本',
 }
-export type RunStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
+// waiting：深度调研列好了清单，等用户确认
+export type RunStatus = 'queued' | 'running' | 'waiting' | 'completed' | 'failed' | 'cancelled'
+export type RunKind = 'qa' | 'research' // 普通问答 / 深度调研
 
 /** 页面只提交问题：答案格式由后端理解题目后判断，选项只给评测回放用（PLAN §5.8） */
 export interface RunCreate {
   question: string
+  kind?: RunKind
   conversation_id?: number // 追问：这个对话第一轮的编号
+}
+
+/** 确认深度调研的清单 */
+export interface ChecklistBody {
+  attempt_no: number // 页面上看到的是第几次执行，防止旧标签页确认到新的执行上
+  items: ChecklistItem[]
+  document_ids: number[]
 }
 
 /** 左栏的一行是一个对话：编号、问题、标题是第一轮的，状态是最后一轮的 */
 export interface RunSummary {
   id: number
-  kind: string
+  kind: RunKind
   question: string
   title: string | null // 理解题目后的标题；还没理解完时为空，显示问题原句
   status: RunStatus
@@ -44,6 +56,7 @@ export interface StepOut {
 
 export interface LLMCallOut {
   id: number
+  item_no: number
   lease_epoch: number
   purpose: string
   step_no: number | null
@@ -53,7 +66,7 @@ export interface LLMCallOut {
   started_at: string
   wait_ms: number
   first_token_ms: number | null
-  duration_ms: number
+  duration_ms: number | null // 还没有结果时为空
   prompt_tokens: number | null
   completion_tokens: number | null
   status: string
@@ -83,6 +96,7 @@ export interface Round {
 
 export interface RunDetail {
   id: number
+  kind: RunKind
   question: string
   title: string | null
   answer_label: string | null // 结论旁边的一行说明
@@ -128,6 +142,8 @@ const FIELD_NAMES: Record<string, string> = {
   username: '用户名',
   password: '密码',
   question: '问题',
+  items: '清单',
+  document_ids: '文档',
   options: '选项',
   answer_format: '答案格式',
   'idempotency-key': '幂等键',
@@ -247,6 +263,24 @@ export function listRuns(): Promise<RunSummary[]> {
 export function getRun(runId: number, options?: { includeSteps?: boolean }): Promise<RunDetail> {
   const query = options?.includeSteps === false ? '?include_steps=false' : ''
   return request(`/runs/${runId}${query}`)
+}
+
+/** 深度调研可以选的文档 */
+export function listDocuments(): Promise<DocumentRef[]> {
+  return request('/documents')
+}
+
+/** 清单模板：有哪些项可以选 */
+export function getChecklistTemplate(): Promise<{ name: string; default: boolean }[]> {
+  return request('/research/checklist')
+}
+
+export function confirmChecklist(runId: number, body: ChecklistBody): Promise<void> {
+  return request(`/runs/${runId}/checklist`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
 }
 
 export function regenerate(runId: number): Promise<{ attempt_no: number }> {

@@ -16,7 +16,7 @@
  * 模型没有引用任何原文时（例如 run 31 直接算完就交答案），右栏至少能看到它查过、读过哪些文档。
  */
 
-import type { StepEvent } from './timeline'
+import type { Attempt, StepEvent } from './timeline'
 
 // 卡片里引文前后各带多少字。前文只带一行左右：卡片收起时只露 3 行，前文带 60 字的话
 // 在右栏的宽度下就占掉两行半，高亮的引文被折叠看不见（run 95）
@@ -31,8 +31,10 @@ export interface Region {
 
 export interface Citation {
   no: number
-  stepNo: number
+  stepNo: number | null // 哪一步引用的；深度调研的来源是整理证据时定的，不属于某一步
+  usedIn: string // 卡片上写的出处说明：“第 3 步引用”，或者深度调研里哪几项用了它
   docId: string
+  title: string // 给人看的文档名；旧题没有，显示文档编号
   blockId: string
   before: string // 引文前面的原文（可能为空）
   match: string
@@ -98,7 +100,9 @@ export function citationsOf(steps: StepEvent[]): Citation[] {
     citations.push({
       no: step.citation_no,
       stepNo: step.step_no,
+      usedIn: `第 ${step.step_no} 步引用`,
       docId: data.doc_id,
+      title: source?.name ?? data.doc_id,
       blockId: data.block_id,
       quote: data.matched_text,
       documentId: source?.document_id ?? null,
@@ -107,6 +111,32 @@ export function citationsOf(steps: StepEvent[]): Citation[] {
     })
   }
   return citations
+}
+
+/** 深度调研的来源：后端已经编好号、带着前后文，放在最终结果里（src/margin/research/write.py） */
+function draftSources(final: Json): Citation[] {
+  return final.sources.map((s: Json) => ({
+    no: s.no,
+    stepNo: null,
+    usedIn: final.items
+      .filter((item: Json) => item.evidence.some((e: Json) => e.no === s.no))
+      .map((item: Json) => item.name)
+      .join('、'),
+    docId: s.doc_id,
+    title: s.source.name ?? s.doc_id,
+    blockId: s.block_id,
+    before: readable(s.before),
+    match: readable(s.match),
+    after: readable(s.after),
+    quote: s.match,
+    documentId: s.source.document_id,
+    regions: s.source.regions ?? [],
+  }))
+}
+
+/** 一次执行的全部来源，普通问答和深度调研都用它 */
+export function sourcesOf(attempt: Pick<Attempt, 'steps' | 'final'>): Citation[] {
+  return attempt.final?.name === 'research' ? draftSources(attempt.final) : citationsOf(attempt.steps)
 }
 
 export interface SearchedDoc {
@@ -144,4 +174,9 @@ export function searchedDocsOf(steps: StepEvent[], citations: Citation[]): Searc
   }
   const cited = new Set(citations.map((c) => c.docId))
   return [...docs.values()].filter((doc) => !cited.has(doc.docId))
+}
+
+/** 步骤号 -> 引用编号，给过程区标出“这一步是 [n]” */
+export function citeNosOf(citations: Citation[]): Map<number, number> {
+  return new Map(citations.flatMap((c) => (c.stepNo === null ? [] : [[c.stepNo, c.no] as const])))
 }

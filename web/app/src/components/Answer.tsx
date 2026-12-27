@@ -12,6 +12,7 @@
  * 接着结论行淡入、数字滚动到答案，滚完正文才逐字出现（useTypewriter），最后是账目行。
  * 撰写中不显示逐字到来的正文：先出正文、写完再插进大字，大字就成了“突然插进来的”；撰写进度显示在过程区最后一项。
  * 打开一道已经结束的题不走这个顺序，全部直接显示。
+ * 深度调研没有短答案，不显示结论行，正文是分节的初稿。
  * 重新生成过的题，更早的执行只显示结论（citations 传 null）：引用编号和右侧旁注只属于最近一次执行。
  */
 
@@ -188,11 +189,11 @@ function CopyButton({ text }: { text: string }) {
   )
 }
 
-/** 复制的内容：回答正文（没有时是结论），后面列出每条引用（[n] 引文（文档）） */
+/** 复制的内容：回答正文（没有时是结论），后面列出每条引用（[n] 引文（文档名）） */
 function plainText(attempt: Attempt, format: AnswerFormat, citations: Citation[]): string {
   const lines = [attempt.written?.text ?? figureOf(attempt, format) ?? '没有答案', '']
   for (const c of citations) {
-    lines.push(`[${c.no}] ${c.match}（${c.docId}）`)
+    lines.push(`[${c.no}] ${c.match}（${c.title}）`)
   }
   return lines.join('\n').trim()
 }
@@ -223,8 +224,9 @@ export function Answer(props: Props) {
   const { attempt, format, citations, model } = props
   const fullText = attempt.written?.text ?? ''
   const figure = figureOf(attempt, format)
+  const research = attempt.final?.name === 'research'
   // 结构化答案和无答案状态用结论行。文本答案缺少撰写正文时，用提交的原文补上。
-  const showVerdict = format !== 'text' || figure === null
+  const showVerdict = !research && (format !== 'text' || figure === null)
   const counting = showVerdict && figure !== null && countableOf(figure, format) !== null
 
   // 只看挂载时：RunPage 在执行结束时才放这个组件，挂载那一刻就是“看着它结束”的那一刻
@@ -245,7 +247,7 @@ export function Answer(props: Props) {
   const verdict = showVerdict && phase !== 'folding' && (
     <Verdict attempt={attempt} format={format} label={props.label} options={props.options} />
   )
-  const fallback = phase === 'text' && !showVerdict && !fullText && (
+  const fallback = phase === 'text' && !showVerdict && !fullText && !research && (
     <p className="answer-fallback">{figure}</p>
   )
   if (citations === null) {
@@ -283,13 +285,14 @@ export function Answer(props: Props) {
         </p>
       )}
       {fullText
-        ? paragraphsOf(text, valid).map((p, i) => (
-            <p key={i} className={p.caveat ? 'caveat' : undefined}>
-              {p.parts.map((part, j) =>
-                typeof part === 'number' ? <Cite key={j} no={part} {...cite} /> : part,
-              )}
-            </p>
-          ))
+        ? paragraphsOf(text, valid).map((p, i) => {
+            const parts = p.parts.map((part, j) =>
+              typeof part === 'number' ? <Cite key={j} no={part} {...cite} /> : part,
+            )
+            return p.kind === 'heading'
+              ? <h2 key={i}>{parts}</h2>
+              : <p key={i} className={p.kind === 'caveat' ? 'caveat' : undefined}>{parts}</p>
+          })
         : citations.length > 0 && (
             <ol className="evidence">
               {citations.map((c) => (
@@ -300,7 +303,11 @@ export function Answer(props: Props) {
               ))}
             </ol>
           )}
-      {!writing && attempt.written?.error && <p className="answer-note">回答生成失败，上面是提交的答案和依据，可以重新生成。</p>}
+      {!writing && attempt.written?.error && (
+        <p className="answer-note">
+          {research ? '初稿没有写成，上面是查到的依据，可以重新生成。' : '回答生成失败，上面是提交的答案和依据，可以重新生成。'}
+        </p>
+      )}
       {!writing && unverified.length > 0 && (
         <p className="answer-note">有 {unverified.length} 个数字没能在引用的原文里核对到：{unverified.join('、')}</p>
       )}

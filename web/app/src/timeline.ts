@@ -4,6 +4,7 @@
  * 两层事件（PLAN §5.4，后端见 live.py）：
  *   持久事件  attempt_queued / attempt_started / run_understood / step / answer_written /
  *             attempt_finished / attempt_failed，带递增的 seq，断线重连、刷新页面时服务端从断点补发；
+ *             深度调研另有 checklist_proposed / attempt_waiting / checklist_confirmed / item_started / item_finished；
  *   实时片段  delta：模型逐字输出的思考和回答正文，不带 seq、不补发，只为“看着它在想、在写”。
  *
  * 三条规则：
@@ -14,11 +15,13 @@
  *      回答正文同理：answer_written 到了，逐字拼起来的正文换成校验后的（后端可能删掉了不存在的 [n]）。
  */
 
-export type AttemptStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
+// waiting：深度调研的清单列好了，等用户确认
+export type AttemptStatus = 'queued' | 'running' | 'waiting' | 'completed' | 'failed' | 'cancelled'
 
 export interface StepEvent {
   attempt_id: number
-  step_no: number // 第几次工具调用
+  item_no?: number // 深度调研的第几项；0 或没有 = 主流程
+  step_no: number // 这一项里的第几次工具调用
   turn?: number // 来自第几轮模型调用；2026-12 以前的事件没有这一项，那时步骤号就是轮次
   tool_name: string
   arguments: string
@@ -42,6 +45,7 @@ export interface Understood {
   title: string
   label: string | null
   answer_format: string
+  research?: boolean // 这个问题更适合做深度调研：页面问一句，用户点了才启动
 }
 
 /** 撰写的回答，后端校验过：text 里的 [n] 都有对应的来源；失败时只有 error，页面退回短答案 + 依据 */
@@ -52,7 +56,53 @@ export interface Written {
   error?: string
 }
 
+// ---- 深度调研
+
+export interface DocumentRef {
+  id: number
+  title: string
+}
+
+export interface ChecklistItem {
+  name: string
+  question?: string // 模板里有的项只有名字
+}
+
+/** 系统列出来的清单 */
+export interface Checklist {
+  title: string
+  proposed: ChecklistItem[]
+  documents: DocumentRef[] // 建议查的
+  candidates: DocumentRef[] // 按问题搜到的，最多 8 份
+}
+
+/** 用户确认的内容：第 1 项的编号是 1 */
+export interface Confirmed {
+  attempt_id: number // 在哪次执行里确认的
+  items: ChecklistItem[]
+  document_ids: number[]
+}
+
+/** 一项查到哪儿了 */
+export interface ItemProgress {
+  running: boolean
+  round: number // 0 第一次查，1 补查
+  evidence: number // 核对通过的证据有几条
+  missing: string[]
+  violation: string | null // 不是正常查完的，是什么原因
+}
+
+interface ItemFinished extends Omit<ItemProgress, 'running'> {
+  attempt_id: number
+  item_no: number
+}
+
 export type StreamEvent =
+  | { type: 'checklist_proposed'; seq: number; data: { attempt_id: number; checklist: Checklist } }
+  | { type: 'attempt_waiting'; seq: number; data: { attempt_id: number } }
+  | { type: 'checklist_confirmed'; seq: number; data: Confirmed }
+  | { type: 'item_started'; seq: number; data: { attempt_id: number; item_no: number; round: number } }
+  | { type: 'item_finished'; seq: number; data: ItemFinished }
   | {
       type: 'attempt_queued'
       seq: number
@@ -72,7 +122,7 @@ export type StreamEvent =
       seq: number
       data: { attempt_id: number; error: string; will_retry?: boolean }
     }
-  | { type: 'attempt_cancelled'; seq: number; data: { attempt_id: number } }
+  | { type: 'attempt_cancelled'; seq: number; data: { attempt_id: number; error?: string } }
   | { type: 'delta'; data: Delta }
   | { type: 'caught_up' }
 
@@ -92,6 +142,7 @@ export interface Attempt {
   status: AttemptStatus
   willRetry: boolean // 本次失败是否已在同事务排入第 2 层自动重试（为 true 时即使中间断网也不提前关 SSE）
   steps: StepEvent[]
+  items: Record<number, ItemProgress> // 深度调研每一项的进度，按编号
   live: LiveTurn | null
   waiting: boolean // 正在排队等模型名额（超过 2 秒置 true；收到实际输出或重连 caught_up 时清零）
   understood: Understood | null // 这次执行里理解了题目（只有第一次执行有；重新生成沿用标题）
@@ -106,9 +157,14 @@ export interface Timeline {
   lastSeq: number // 已收到的最后一个持久事件的 seq，重连时从它之后补发
   attempts: Attempt[]
   current: { attemptId: number; epoch: number } | null // 最近一次 attempt_started
+  // 清单跟着题走，不跟着某次执行走：确认过的，重新生成时直接沿用，不再发这两个事件
+  checklist: Checklist | null
+  confirmed: Confirmed | null
 }
 
-export const EMPTY_TIMELINE: Timeline = { lastSeq: 0, attempts: [], current: null }
+export const EMPTY_TIMELINE: Timeline = {
+  lastSeq: 0, attempts: [], current: null, checklist: null, confirmed: null,
+}
 
 function updateAttempt(timeline: Timeline, id: number, change: (a: Attempt) => Attempt): Timeline {
   let changed = false
@@ -126,11 +182,10 @@ export function turnOf(step: Pick<StepEvent, 'step_no' | 'turn'>): number {
   return step.turn ?? step.step_no
 }
 
-/** 放进步骤列表：同一个步骤号再来一次就替换（worker 崩溃后重做了这一步，结果和上次不同） */
+/** 放进步骤列表：同一个步骤再来一次就替换（worker 崩溃后重做了这一步，结果和上次不同）。每一项的步骤各自从 0 编号 */
 function putStep(steps: StepEvent[], step: StepEvent): StepEvent[] {
-  return steps.some((s) => s.step_no === step.step_no)
-    ? steps.map((s) => (s.step_no === step.step_no ? step : s))
-    : [...steps, step]
+  const same = (s: StepEvent) => s.step_no === step.step_no && (s.item_no ?? 0) === (step.item_no ?? 0)
+  return steps.some(same) ? steps.map((s) => (same(s) ? step : s)) : [...steps, step]
 }
 
 function applyDelta(timeline: Timeline, delta: Delta): Timeline {
@@ -193,6 +248,7 @@ export function applyEvent(timeline: Timeline, event: StreamEvent): Timeline {
         status: 'queued',
         willRetry: false,
         steps: [],
+        items: {},
         live: null,
         waiting: false,
         understood: null,
@@ -217,6 +273,35 @@ export function applyEvent(timeline: Timeline, event: StreamEvent): Timeline {
       // 持久事件里没有 attempt_id：理解题目发生在当时正在执行的那一次
       const attemptId = timeline.current?.attemptId ?? -1
       return updateAttempt(next, attemptId, (a) => ({ ...a, understood: event.data }))
+    }
+    case 'checklist_proposed':
+      return { ...next, checklist: event.data.checklist }
+    case 'attempt_waiting':
+      return updateAttempt(next, event.data.attempt_id, (a) => ({ ...a, status: 'waiting' }))
+    case 'checklist_confirmed': {
+      const confirmed = event.data
+      return updateAttempt({ ...next, confirmed }, confirmed.attempt_id, (a) => ({ ...a, status: 'queued' }))
+    }
+    case 'item_started': {
+      const { attempt_id, item_no, round } = event.data
+      return updateAttempt(next, attempt_id, (a) => {
+        const before = a.items[item_no] ?? { evidence: 0, missing: [], violation: null }
+        return { ...a, items: { ...a.items, [item_no]: { ...before, round, running: true } } }
+      })
+    }
+    case 'item_finished': {
+      const { attempt_id, item_no, round, evidence, missing, violation } = event.data
+      return updateAttempt(next, attempt_id, (a) => ({
+        ...a,
+        items: {
+          ...a.items,
+          // 补查只交新找到的证据，和第一次的加在一起；还缺什么以补查之后的为准
+          [item_no]: {
+            running: false, round, missing, violation,
+            evidence: evidence + (round === 1 ? a.items[item_no].evidence : 0),
+          },
+        },
+      }))
     }
     case 'answer_written': {
       const { attempt_id, ...written } = event.data
@@ -249,10 +334,11 @@ export function applyEvent(timeline: Timeline, event: StreamEvent): Timeline {
       }))
     }
     case 'attempt_cancelled': {
-      const { attempt_id } = event.data
+      const { attempt_id, error } = event.data
       return updateAttempt(next, attempt_id, (a) => ({
         ...a,
         status: 'cancelled',
+        error: error ?? null,
         willRetry: false,
         live: null,
         waiting: false,
@@ -293,6 +379,8 @@ export function workLabel(attempt: Attempt, atUserLimit = false): string {
       return atUserLimit
         ? `排队中 · 已达同时 ${USER_ACTIVE_LIMIT} 题上限，完成后自动开始`
         : '排队中，即将开始…'
+    case 'waiting':
+      return '清单列好了，等你确认'
     case 'running':
       if (attempt.live && (attempt.live.reasoning || attempt.live.content)) {
         return `正在思考 · 已完成 ${n} 步`
@@ -314,4 +402,36 @@ export function workLabel(attempt: Attempt, atUserLimit = false): string {
     case 'cancelled':
       return `思考与检索 · ${n} 步 · 已取消`
   }
+}
+
+/** 这一项还要接着查：正在查；或者第一次查完有缺的，马上要补查（额度用完的不补，同后端 missing_jobs） */
+function isPending(item: ItemProgress): boolean {
+  return item.running || (item.round === 0 && item.missing.length > 0 && item.violation !== 'out_of_budget')
+}
+
+/** 深度调研：每一项都查完了（补查也做完了），正在写初稿 */
+export function isDrafting(attempt: Attempt, itemCount: number): boolean {
+  const items = Object.values(attempt.items)
+  return attempt.status === 'running' && itemCount > 0 && items.length === itemCount && !items.some(isPending)
+}
+
+/** 深度调研的过程区标题。itemCount：清单确认了几项，0 = 还没确认 */
+export function researchLabel(attempt: Attempt, itemCount: number, atUserLimit = false): string {
+  if (attempt.status === 'completed') {
+    return `深度调研 · ${itemCount} 项 · ${attempt.steps.length} 步`
+  }
+  if (attempt.status !== 'running') {
+    return workLabel(attempt, atUserLimit)
+  }
+  if (itemCount === 0) {
+    return '正在列清单…'
+  }
+  if (isDrafting(attempt, itemCount)) {
+    return '正在写初稿…'
+  }
+  const items = Object.values(attempt.items)
+  if (items.length === itemCount && !items.some((i) => i.running && i.round === 0)) {
+    return '正在补查没找到的内容…'
+  }
+  return `正在查资料 · ${items.filter((i) => !i.running).length} / ${itemCount} 项`
 }

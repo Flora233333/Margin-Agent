@@ -1,24 +1,31 @@
-"""列清单：找出要查的文档，认出公司和报告期，决定查哪几项。
+"""列清单：找出要查的文档，决定查哪几项。清单存进 runs.checklist，等用户确认（或修改）。
 
-清单存进 runs.checklist，等用户确认（或修改）以后才开始查。
+确认以后再认公司和报告期，只看选定的那几份：列清单时一次看 8 份候选，会把别家的报告期安过来
+（鼎捷数智的 1-6 月认成了另一份的 1-9 月，后面每一项都查不到）。
 """
 
 from __future__ import annotations
 
 import re
+from collections import Counter
+from itertools import pairwise
 from typing import Any
 
 from pydantic import BaseModel, Field
 
+from ..compose import TABLE_RULE
 from ..llm import ChatModel
 from ..retrieval import Corpus, HybridRetriever
 from .skill import DEFAULT_ITEMS, TEMPLATE, Subject, ask_json, unknown_subject
 
 MAX_CANDIDATES = 8
 MAX_OWN_ITEMS = 2
-MAX_TOKENS = 2500  # 思考 + 一小段 JSON
+MAX_TOKENS = 4000  # 思考 + 一小段 JSON
 # 释义表里的“报告期、最近三年及一期 | 指 | 2022 年度……及 2025 年 1-6 月”
 REPORT_PERIOD = re.compile(r"[^\n]{0,30}报告期[^\n]{0,20}指[^\n]{0,80}")
+# 表头里的期间，去掉空格以后：2025年1-6月、2024年度、2025.6.30、2024年12月31日
+TABLE_PERIOD = re.compile(r"20\d\d(?:年(?:度|\d{1,2}[-—–~至]\d{1,2}月|\d{1,2}月(?:\d{1,2}日|末))?"
+                          r"|[-.]\d{1,2}[-.]\d{1,2})")
 
 
 class OwnItem(BaseModel):
@@ -31,17 +38,17 @@ class OwnItem(BaseModel):
 
 class PlanReply(BaseModel):
     title: str = Field(min_length=1, max_length=40)
+    documents: list[int]
+    optional: list[str] = []
+    own: list[OwnItem] = []
+
+
+class SubjectReply(BaseModel):
     company: str = Field(min_length=1)
     doc_type: str = Field(min_length=1)
     period: str = Field(min_length=1)
     period_end: str = Field(min_length=1)
     last_year: int
-    documents: list[int]
-    optional: list[str] = []
-    own: list[OwnItem] = []
-
-    def subject(self) -> Subject:
-        return Subject(self.company, self.doc_type, self.period, self.period_end, self.last_year)
 
 
 def candidates(
@@ -63,15 +70,26 @@ def _describe(corpus: Corpus, doc_ids: list[str]) -> str:
         period = next((m.group(0) for block in blocks
                        if (m := REPORT_PERIOD.search(block["text"]))), "（没有找到）")
         parts.append(f"候选 {no}：{corpus.name_of(doc_id)}\n开头：{blocks[0]['text'][:300]}\n"
-                     f"报告期的定义：{period}")
+                     f"报告期的定义：{period}\n"
+                     f"表格里最常见的期间：{'、'.join(_table_periods(blocks)) or '（没有）'}")
     return "\n\n".join(parts)
+
+
+def _table_periods(blocks: list[dict[str, Any]]) -> list[str]:
+    """表头里出现最多的几个期间。有的文档没写报告期的定义，只能看财务表格列了哪几期。"""
+    counts: Counter[str] = Counter()
+    for block in blocks:
+        lines = block["text"].split("\n")
+        for head, rule in pairwise(lines):
+            if TABLE_RULE.fullmatch(rule.strip()):
+                counts.update(set(TABLE_PERIOD.findall(re.sub(r"\s", "", head))))
+    return [period for period, _ in counts.most_common(6)]
 
 
 def make_plan(llm: ChatModel, corpus: Corpus, question: str, doc_ids: list[str]) -> dict[str, Any]:
     """列出清单。返回存进 runs.checklist 的内容，外加 title。
 
-    模型的回复不能用时退回默认清单：文档选搜索结果的第一份，公司和期间用笼统的说法，
-    用户可以在确认时改。
+    模型的回复不能用时退回默认清单，文档选搜索结果的第一份，用户可以在确认时改。
     """
     reply = ask_json(llm, "plan", f"用户的要求：{question}\n\n{_describe(corpus, doc_ids)}",
                      MAX_TOKENS, PlanReply)
@@ -89,7 +107,6 @@ def make_plan(llm: ChatModel, corpus: Corpus, question: str, doc_ids: list[str])
         "proposed": [{"name": name} for name in names] + [item.model_dump() for item in own],
         "documents": [_reference(corpus, doc_id) for doc_id in chosen],
         "candidates": [_reference(corpus, doc_id) for doc_id in doc_ids],
-        "subject": vars(reply.subject()) if reply else None,
     }
 
 
@@ -97,17 +114,15 @@ def _reference(corpus: Corpus, doc_id: str) -> dict[str, Any]:
     return {"id": corpus.document_ids[doc_id], "title": corpus.name_of(doc_id)}
 
 
-def subject_of(llm: ChatModel, corpus: Corpus, checklist: dict[str, Any], question: str,
-               doc_ids: list[str]) -> Subject:
-    """最后确认的这些文档是哪家公司的、报告期是什么。用户换了文档，就按换过的重新认一次。"""
-    proposed = {document["id"] for document in checklist["documents"]}
-    if checklist["subject"] and proposed == {corpus.document_ids[doc_id] for doc_id in doc_ids}:
-        return Subject(**checklist["subject"])
-    reply = ask_json(llm, "plan", f"用户的要求：{question}\n用户已经选定了下面这些文档，"
-                     f"按它们填写。\n\n{_describe(corpus, doc_ids)}", MAX_TOKENS, PlanReply)
+def subject_of(
+    llm: ChatModel, corpus: Corpus, question: str, doc_ids: list[str]
+) -> Subject:
+    """用户选定的这些文档是哪家公司的、报告期是什么。"""
+    reply = ask_json(llm, "subject", f"用户的要求：{question}\n\n{_describe(corpus, doc_ids)}",
+                     MAX_TOKENS, SubjectReply)
     if reply is None:
         return unknown_subject([corpus.name_of(doc_id) for doc_id in doc_ids])
-    return reply.subject()
+    return Subject(**reply.model_dump())
 
 
 def confirmed_items(checklist: dict[str, Any], subject: Subject) -> list[dict[str, Any]]:

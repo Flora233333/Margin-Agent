@@ -14,6 +14,7 @@ import {
 function makeCall(overrides: Partial<LLMCallOut> = {}): LLMCallOut {
   return {
     id: 1,
+    item_no: 0,
     lease_epoch: 1,
     purpose: 'harness',
     step_no: 0,
@@ -123,4 +124,11 @@ describe('CallLedger 单行格式化', () => {
     expect(formatCallStatus('LLMTimeout')).toEqual({ text: '调用超时', ok: false })
     expect(formatCallStatus('LLMCallAborted')).toEqual({ text: '已中止', ok: false })
   })
+})
+
+test('深度调研：几项的轮次各自从 0 数起，笔记角标不能标到别的项上', () => {
+  const calls = [makeCall({ id: 1, item_no: 1, step_no: 3 }), makeCall({ id: 2, item_no: 2, step_no: 3 })]
+  const note = { item_no: 2, step_no: 3, turn: 3, tool_name: 'write_note', result: { ok: true } }
+  expect([...findWriteNoteCallIds(calls, [note])]).toEqual([2])
+  expect(formatCallStage(calls[1]).label).toBe('第 2 项 · 第 3 轮')
 })

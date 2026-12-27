@@ -57,8 +57,8 @@ class Corpus:
         return block
 
     def source_of(self, doc_id: str, block_id: str) -> dict[str, Any]:
-        """这一段在哪份文件的哪几页（点引用时翻到原页）。旧版语料没有页码，regions 是空的。"""
-        return {"document_id": self.document_ids.get(doc_id),
+        """这一段在哪份文件的哪几页（点引用时翻到原页）。旧版语料没有名字和页码，都是空的。"""
+        return {"document_id": self.document_ids.get(doc_id), "name": self.names.get(doc_id),
                 "regions": self.by_id[block_id].get("regions")}
 
     @classmethod

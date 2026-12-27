@@ -13,10 +13,12 @@
  * 结束后鼠标停在回答里的 [n] 或卡片上，两边一起高亮，并从 [n] 画一条线到卡片（useLinkLine）。
  * 卡片下面是“检索命中的其他文档”（OtherDocs），可折叠，排在所有卡片之后；没有引用时右栏至少有它。
  * 整栏可以收起成一条竖排的“来源 n”标签（.app.is-sources-closed，列宽过渡见 base.css / clean.css），正文回到居中。
+ * 深度调研（research）：调研框在卡片上面，下面常有几十张卡片，比初稿长得多。整栏改成固定在屏幕上、自己滚动
+ * （.panel-body.is-research），点初稿里的 [n] 时只滚右栏，读到哪儿不会丢。
  * 算法来自设计稿 web/design/demo.js 第 4 部分。
  */
 
-import { lazy, type RefObject, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { lazy, type ReactNode, type RefObject, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { Citation, SearchedDoc } from '../citations'
 import { Icon } from './Icons'
 
@@ -76,7 +78,7 @@ function finalItemHeight(item: HTMLElement): number {
 }
 
 function useMarginLayout(thread: RefObject<HTMLElement | null>,
-  attemptId: number | undefined, count: number, hasGroup: boolean, live: boolean) {
+  attemptId: number | undefined, count: number, hasGroup: boolean, live: boolean, pinned: boolean) {
   const track = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const trackEl = track.current!
@@ -113,7 +115,7 @@ function useMarginLayout(thread: RefObject<HTMLElement | null>,
         switchMode()
       }
       // 起点：最近一次过程区的上沿，换算成轨道里的位置（lead）。卡片按 DOM 顺序（编号顺序，“其他文档”在最后）往下排
-      const start = startOf()
+      const start = pinned ? null : startOf() // 整栏自己滚动时，从轨道顶部排起
       const lead = start ? Math.max(0, start.getBoundingClientRect().top - mark.getBoundingClientRect().top + workShift(start)) : 0
       let floor = lead
       for (const item of items) {
@@ -175,7 +177,7 @@ function useMarginLayout(thread: RefObject<HTMLElement | null>,
       toggled.disconnect()
       window.removeEventListener('resize', schedule)
     }
-  }, [thread, attemptId, count, hasGroup, live])
+  }, [thread, attemptId, count, hasGroup, live, pinned])
   return track
 }
 
@@ -258,6 +260,11 @@ function useLinkLine(path: RefObject<SVGPathElement | null>, linked: number | nu
     if (!cite || !card || !isShown(card)) {
       return // 整栏收起时卡片看不见，不画
     }
+    const panel = card.closest('.panel-body')!.getBoundingClientRect()
+    const { top } = card.getBoundingClientRect()
+    if (top < panel.top || top > panel.bottom) {
+      return // 右栏自己滚动时，这张卡片滚到了外面
+    }
     const line = path.current!
     drawConnector(line, cite, card)
     return () => line.classList.remove('is-on')
@@ -337,11 +344,11 @@ function SourceCard({ citation, linked, flash, onHover, onOpen }: CardProps) {
     >
       <button className="source-head" type="button" aria-expanded={expanded} onClick={() => setToggled({ open: !expanded, flash })}>
         <span className="source-no">{citation.no}</span>
-        <span className="source-doc">{citation.docId}</span>
+        <span className="source-doc">{citation.title}</span>
         <Icon name="chev" className="source-chev" />
       </button>
       <div className="source-loc">
-        {citation.regions.length > 0 ? pagesOf(citation) : citation.blockId} · 第 {citation.stepNo} 步引用
+        {citation.regions.length > 0 ? pagesOf(citation) : citation.blockId} · {citation.usedIn}
       </div>
       {/* 收起时只露 3 行（base.css 的 max-height），展开时的高度由上面的 effect 量出来 */}
       <div className="source-text" ref={text}>
@@ -368,6 +375,7 @@ function pagesOf(citation: Citation): string {
 }
 
 interface Props {
+  research: ReactNode // 深度调研的调研框（ResearchPanel）；普通问答为空
   attemptId: number | undefined
   citations: Citation[]
   others: SearchedDoc[]
@@ -381,7 +389,7 @@ interface Props {
   onHover: (no: number | null) => void
 }
 
-export function Sources({ attemptId, citations, others, live, waiting, caughtUp, thread, linked, flash, onHover }: Props) {
+export function Sources({ research, attemptId, citations, others, live, waiting, caughtUp, thread, linked, flash, onHover }: Props) {
   const line = useRef<SVGPathElement>(null)
   const [closed, setClosed] = useState(false)
   const [opened, setOpened] = useState<Citation | null>(null) // 正在看哪条引用的原页
@@ -391,7 +399,7 @@ export function Sources({ attemptId, citations, others, live, waiting, caughtUp,
     app.classList.toggle('is-sources-closed', closed)
     return () => app.classList.remove('is-sources-closed')
   }, [closed])
-  const track = useMarginLayout(thread, attemptId, citations.length, others.length > 0, live)
+  const track = useMarginLayout(thread, attemptId, citations.length, others.length > 0, live && !research, !!research)
   useAnnounce(line, attemptId, citations.length, live, caughtUp)
   useLinkLine(line, linked, live)
   return (
@@ -399,21 +407,25 @@ export function Sources({ attemptId, citations, others, live, waiting, caughtUp,
       <aside className="side-panel" aria-label="来源">
         <button className="panel-tab" type="button" aria-label="展开来源" onClick={() => setClosed(false)}>
           <Icon name="chev-left" />
-          来源 <span className="num">{citations.length}</span>
+          {research && '深度调研 · '}来源 <span className="num">{citations.length}</span>
         </button>
         {/* is-live 类由 useMarginLayout 切换（要和卡片位置的调整在同一时刻发生），这里不写 */}
-        <div className="panel-body">
+        <div className={research ? 'panel-body is-research' : 'panel-body'}>
           <div className="panel-head">
             <h2 className="panel-title">
-              来源 <span className="num">{citations.length}</span>
+              {research ? '深度调研' : <>来源 <span className="num">{citations.length}</span></>}
             </h2>
             <button className="icon-btn panel-toggle" type="button" aria-expanded={!closed} onClick={() => setClosed(true)}>
               <Icon name="panel" />
               收起
             </button>
           </div>
+          {research}
+          {research && citations.length > 0 && (
+            <h2 className="panel-title is-sources">来源 <span className="num">{citations.length}</span></h2>
+          )}
           {/* 放在轨道外面：轨道里的卡片绝对定位、从顶部排起，放在里面会和“其他文档”叠在一起 */}
-          {citations.length === 0 && !waiting && (
+          {citations.length === 0 && !waiting && !research && (
             <p className="sources-empty">{live ? '模型引用原文后，来源会出现在这里。' : '这次执行没有引用原文。'}</p>
           )}
           <div className="margin-track-mark" />
@@ -443,7 +455,7 @@ export function Sources({ attemptId, citations, others, live, waiting, caughtUp,
         <Suspense>
           <PdfPage
             documentId={opened.documentId!}
-            title={opened.docId}
+            title={opened.title}
             quote={opened.quote}
             regions={opened.regions}
             onClose={() => setOpened(null)}

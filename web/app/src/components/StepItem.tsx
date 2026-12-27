@@ -6,7 +6,7 @@
 
 import { type ReactNode, useState } from 'react'
 import { type AnswerFormat, FORMAT_LABEL } from '../api'
-import type { StepEvent } from '../timeline'
+import type { ItemProgress, StepEvent } from '../timeline'
 import { Icon } from './Icons'
 
 // 工具结果的字段因工具而异，这里不给每种工具单独写类型，按工具名直接取字段
@@ -51,6 +51,10 @@ const CHECK = (
 function describe(step: StepEvent, citeNo?: number): Card {
   const args = parseArgs(step.arguments)
   const data: Json = (step.result.data as Json) ?? {}
+  if (step.result.error === 'bad_args') {
+    // 参数的形状不对（例如该给数组的给了字符串），下面按正常形状取字段会报错、整页白屏
+    return { icon: <Icon name="alert" />, title: `参数写错了，重新调用 ${step.tool_name}` }
+  }
   switch (step.tool_name) {
     case 'search_docs': {
       const results: Json[] = data.results ?? []
@@ -143,6 +147,14 @@ function describe(step: StepEvent, citeNo?: number): Card {
         title: '放弃作答',
         detail: `${args.reason_code}：${args.detail}`,
       }
+    case 'evidence': {
+      const missing: string[] = data.missing ?? []
+      return {
+        icon: <Icon name="cite" />,
+        title: `整理证据，留下 ${data.evidence?.length ?? 0} 条和原文核对一致的`,
+        detail: missing.length > 0 ? `还缺：${missing.join('、')}` : undefined,
+      }
+    }
     default:
       return { icon: <Icon name="note" />, title: step.tool_name }
   }
@@ -224,6 +236,48 @@ export function ToolItem({ step, current, citeNo }: ToolProps) {
             </div>
           ) : (
             card.detail && <div className="step-detail">{card.detail}</div>
+          )}
+        </div>
+      </div>
+    </li>
+  )
+}
+
+interface ItemGroupProps {
+  no: number
+  name: string
+  steps: StepEvent[]
+  progress: ItemProgress | undefined
+  active: boolean // 这次执行还没结束
+}
+
+/**
+ * 深度调研的一项：平时只占两行（名字、最近一步在做什么），点开看这一项的全部步骤。
+ * 几项同时在查，一共上百步，全摊开就看不出哪一步属于哪一项了。
+ */
+export function ItemGroup({ no, name, steps, progress, active }: ItemGroupProps) {
+  const [open, setOpen] = useState(false)
+  const running = active && !!progress?.running
+  const last = steps.at(-1)
+  return (
+    <li className={running ? 'step is-current' : 'step'}>
+      <div className="reveal-inner">
+        <div className="step-inner">
+          <span className="step-node"><Icon name={progress && !progress.running ? 'ok' : 'search'} /></span>
+          <button className="step-group" type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
+            <span className="step-title">第 {no} 项 · {name}</span>
+            <span className="step-time">{steps.length} 步</span>
+            <Icon name="chev" />
+          </button>
+          {!open && last && <div className="step-detail step-latest">{describe(last).title}</div>}
+          {open && (
+            <ol className="steps is-nested">
+              {steps.flatMap((step) => [
+                // 用步骤号，不用轮次：补查时轮次从 0 重新数
+                step.reasoning && <ThoughtItem key={`t${step.step_no}`} text={step.reasoning} />,
+                <ToolItem key={`s${step.step_no}`} step={step} current={running && step === last} />,
+              ])}
+            </ol>
           )}
         </div>
       </div>

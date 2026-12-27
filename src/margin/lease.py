@@ -126,7 +126,8 @@ def claim(engine: Engine, attempt_id: int, worker: str) -> Lease | None:
             and now < attempt.deadline_at
         )
         if attempt.status == "pending":
-            # 第一次领取，或者用户确认清单之后重新领取：从现在起算
+            # 第一次领取，或者用户确认清单之后重新领取：从现在起算。等用户确认的时间不算进耗时
+            attempt.started_at = now
             attempt.deadline_at = now + (
                 RESEARCH_DEADLINE if run.kind == "research" else ATTEMPT_DEADLINE)
         elif is_takeover:
@@ -138,8 +139,6 @@ def claim(engine: Engine, attempt_id: int, worker: str) -> Lease | None:
         attempt.lease_owner = worker
         attempt.lease_epoch = attempt.lease_epoch + 1
         attempt.lease_until = now + LEASE
-        if attempt.started_at is None:
-            attempt.started_at = now
         session.flush()
 
         session.execute(update(Run).where(Run.id == attempt.run_id).values(status="running"))
@@ -376,6 +375,7 @@ def save_understanding(engine: Engine, lease: Lease, understood: Understanding) 
                 "title": understood.title,
                 "label": understood.label,
                 "answer_format": understood.answer_format,
+                "research": understood.research,
                 "degraded": understood.degraded,
             },
         )

@@ -1,12 +1,15 @@
 """深度调研里由程序把关的部分：证据和原文逐条核对、算式、引用编号、清单模板。不联网、不用数据库。"""
 
+from types import SimpleNamespace
+
 import pytest
 from research_script import CASH, DOC, RATIOS, corpus, fact
 
+from margin.llm import LLMResponse
 from margin.research.evidence import EvidenceReply, check_reply, materials_of
 from margin.research.plan import confirmed_items
 from margin.research.skill import CHECKLIST, Subject
-from margin.research.write import number_citations
+from margin.research.write import number_citations, write_draft
 
 ITEM = {"no": 1, "name": "偿债能力", "question": "？", "report_lines": True,
         "metrics": ["2025 年 6 月末的资产负债率（合并口径）", "2025 年 6 月末的流动比率"]}
@@ -70,7 +73,8 @@ def test_kept_evidence_carries_its_source_line_and_only_a_stated_unit():
     assert result["evidence"][3]["value"] == "不存在重大未决诉讼"  # 用原句，不用模型的概括
     # 第 2 条的表写的是“单位：元”，模型写成万元差了一万倍：去掉单位
     assert [e["unit"] for e in result["evidence"]] == ["万元", None, "万元", None]
-    assert result["evidence"][0]["source"] == {"document_id": 7, "regions": None}
+    assert result["evidence"][0]["source"] == {
+        "document_id": 7, "name": "甲公司募集说明书", "regions": None}
     assert result["missing"] == []
 
 
@@ -143,3 +147,18 @@ def test_every_checklist_item_becomes_a_complete_question():
         assert "甲公司" in item["question"] and "{" not in item["question"]
         assert 1 <= len(item["metrics"]) <= 4
     assert items[-2]["question"] == "根据甲公司的募集说明书：应收账款账面价值是多少？"
+
+
+def test_dates_stated_in_the_evidence_are_not_reported_as_unsourced():
+    """日子出自证据的期间，不能提示用户“没有核对到”；编出来的“30 亿元”仍要提示。"""
+    evidence = {"no": 1, "subject": "甲公司", "metric": "流动比率", "period": "2025-06-30",
+                "basis": "合并", "value": "1.70", "unit": "倍", "match": "| 流动比率 | 1.70 |"}
+    summary = [{"no": 1, "name": "偿债能力", "evidence": [evidence], "derived": [], "missing": [],
+                "finished": True}]
+    citations = [{"no": 1, "match": evidence["match"], "before": "", "after": ""}]
+    draft = "2025 年 6 月 30 日流动比率为 1.70 倍[1]，另有担保 30 亿元。"
+    llm = SimpleNamespace(complete=lambda *_, **__: LLMResponse(draft, None, []))
+
+    written = write_draft(llm, "偿债风险？", "甲公司", summary, citations, lambda _text: None)
+
+    assert written["unverified"] == ["30"]

@@ -9,6 +9,9 @@
  *
  * 追问（POST /runs 带 conversation_id）：也是一道实时的题，问的必须是固定数据里的问题；固定数据里的题都可以追问。
  *
+ * 深度调研：放到 attempt_waiting 停下，等页面确认清单（POST /runs/{id}/checklist）再接着放。
+ * 之后的进度按录下的清单来，和页面确认了什么无关；确认的内容记在 run.checklist 里，测试用 /__checklist 查。
+ *
  * 推流的规则和真 API 相同：先补发 after 之后已经发生的事件，再发 caught_up，之后实时推；
  * 这次执行结束（attempt_finished / attempt_failed）后关闭连接。重新生成时推下一次执行的录制（有的话）。
  *
@@ -30,6 +33,8 @@
  *                        返回 { id }。不出现在 /__ids 里，不影响按名字打开的其他测试
  *   POST /__expire?username=X
  *                        让这个用户的登录全部过期，并断开他正开着的事件流（浏览器会重连，重连时拿到 401）
+ *   GET  /__checklist/{id}
+ *                        页面确认深度调研清单时提交的内容
  *   POST /__reset_quota?username=X
  *                        清空这个用户的本小时提交计数、幂等键记录及其新建的实时题（配额测试开始前归零）
  *   POST /__next_wait_slot?username=X&ms=N
@@ -50,10 +55,16 @@ const PDF = makePdf([
     [400, 700, '43,241'], [470, 700, '4.1']],
 ])
 
+const TEMPLATE = ['盈利能力', '偿债能力', '现金流', '有息债务', '对外担保', '诉讼和处罚', '募集资金用途', '信用评级', '受限资产']
+const DOCUMENTS = [
+  [625, '鼎捷数智可转换公司债券募集说明书（注册稿，2025 年 9 月）'], [623, '安克创新可转换公司债券募集说明书（2025 年 6 月）'],
+  [635, '广晟控股 2026 年科技创新公司债券（第一期）募集说明书'], [593, '宁德时代 2025 年年度报告'],
+].map(([id, title]) => ({ id, title, pages: 200 }))
+
 const PORT = Number(process.env.MOCK_PORT ?? 8100)
 const PING_MS = 10_000 // 和真 API 一样，10 秒没有数据发一个心跳
 // 实时的题的节奏（毫秒）：比真实快很多，但每一步、每个片段都分开到达，页面的动效照样会播
-const GAP = { queued: 300, event: 250, chunk: 15 }
+const GAP = { queued: 300, event: 250, chunk: 15, item: 60 } // item：深度调研一次有上百步
 const CHUNKS = 30 // 一段思考 / 回答最多切成几片
 
 const fixtures = new Map()
@@ -90,6 +101,8 @@ function newRun(id, name, live, owner = 'dev', conversation = id) {
     segments: attemptsOf(fixture.events),
     played: 0, // 已经开始推的执行段数
     playToken: 0, // 每次启动或取消回放递增，旧定时回放见序号变了立即停手（M4-5）
+    confirm: null, // 停在“等确认清单”时，调用它就接着放
+    checklist: null, // 页面确认的清单
     published: [], // 已经发生的持久事件
     subscribers: new Set(),
     eventRequests: [], // 每次 /events 连接带过来的 { after, lastEventId }
@@ -133,7 +146,10 @@ async function play(run, segment) {
   run.running = true
   let current = null
   for (const [i, event] of segment.entries()) {
-    await sleep(event.type === 'attempt_started' ? GAP.queued : GAP.event)
+    if (event.type === 'checklist_confirmed') {
+      await new Promise((resolve) => (run.confirm = resolve))
+    }
+    await sleep(event.type === 'attempt_started' ? GAP.queued : event.data.item_no ? GAP.item : GAP.event)
     if (run.playToken !== token) {
       return
     }
@@ -143,7 +159,8 @@ async function play(run, segment) {
     const delta = (turn, kind, text) => ({
       type: 'delta', data: { attempt_id: current.attempt_id, epoch: current.epoch, turn, kind, text },
     })
-    if (event.type === 'step' && event.data.reasoning) {
+    // 子 Agent 的思考真 API 也不逐字推
+    if (event.type === 'step' && event.data.reasoning && !event.data.item_no) {
       for (const text of pieces(event.data.reasoning)) {
         if (run.playToken !== token) {
           return
@@ -219,7 +236,7 @@ function normalizeAttempt(attempt, fallbackCreatedAt, includeSteps) {
     created_at: attempt.created_at ?? fallbackCreatedAt,
     takeover_count: attempt.takeover_count ?? 0,
     steps: includeSteps ? attempt.steps : [],
-    llm_calls: attempt.llm_calls ?? [],
+    llm_calls: (attempt.llm_calls ?? []).map((call) => ({ item_no: 0, ...call })), // 早先录的没有 item_no
   }
 }
 
@@ -233,7 +250,7 @@ function detailOf(run, includeSteps = true) {
   const rounds = roundsOf(run)
   return {
     ...detail,
-    kind: 'qa',
+    kind: detail.kind ?? 'qa',
     turn_no: rounds.indexOf(run) + 1,
     rounds: rounds.map((r) => ({
       run_id: r.id, question: r.fixture.detail.question, status: roundOf(r, false).status,
@@ -285,7 +302,7 @@ function roundOf(run, includeSteps) {
   return {
     ...recorded,
     id: run.id,
-    status: run.running ? 'running' : settledStatus,
+    status: run.running ? (run.confirm ? 'waiting' : 'running') : settledStatus,
     title: understood?.title ?? (run.played > 1 ? recorded.title : null),
     answer_label: understood?.label ?? (run.played > 1 ? recorded.answer_label : null),
     guessed_format: understood?.answer_format ?? (run.played > 1 ? recorded.guessed_format : null),
@@ -547,6 +564,9 @@ const server = createServer(async (request, response) => {
     const run = runs.get(Number(match[1]))
     return sendJson(response, 200, run?.eventRequests ?? [])
   }
+  if (request.method === 'GET' && (match = path.match(/^\/__checklist\/(\d+)$/))) {
+    return sendJson(response, 200, runs.get(Number(match[1])).checklist)
+  }
   if (request.method === 'POST' && path === '/__slow') {
     const run = newRun(nextLiveId++, url.searchParams.get('name'), false)
     run.slow = { batches: Number(url.searchParams.get('batches')), gap: Number(url.searchParams.get('gap_ms')) }
@@ -554,12 +574,18 @@ const server = createServer(async (request, response) => {
   }
   // 以下都要登录：没登录 401（前端跳登录页）
   const user = currentUser(request)
-  if (!user && (path === '/auth/me' || path.startsWith('/runs') || path.startsWith('/documents'))) {
+  if (!user && (path === '/auth/me' || ['/runs', '/documents', '/research'].some((p) => path.startsWith(p)))) {
     return sendJson(response, 401, { detail: '请先登录' })
   }
   if (request.method === 'GET' && path === '/documents/7/file') {
     response.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Length': PDF.length })
     return response.end(PDF)
+  }
+  if (request.method === 'GET' && path === '/documents') {
+    return sendJson(response, 200, DOCUMENTS)
+  }
+  if (request.method === 'GET' && path === '/research/checklist') {
+    return sendJson(response, 200, TEMPLATE.map((name, i) => ({ name, default: i < 6 })))
   }
   if (request.method === 'GET' && path === '/auth/me') {
     return sendJson(response, 200, meOf(user))
@@ -569,15 +595,18 @@ const server = createServer(async (request, response) => {
     const list = mine.sort((a, b) => b.id - a.id).map((run) => {
       const detail = detailOf(run)
       return {
-        id: run.id, kind: 'qa', question: detail.question, title: detail.title,
+        id: run.id, kind: detail.kind, question: detail.question, title: detail.title,
         status: detail.rounds.at(-1).status, created_at: detail.created_at,
       }
     })
     return sendJson(response, 200, list)
   }
   if (request.method === 'POST' && path === '/runs') {
-    const { question, conversation_id: conversation } = await readBody(request)
-    const name = [...fixtures.keys()].find((key) => fixtures.get(key).detail.question === question)
+    const { question, kind = 'qa', conversation_id: conversation } = await readBody(request)
+    // 深度调研只录了一次，问什么都放它
+    const name = kind === 'research'
+      ? 'research'
+      : [...fixtures.keys()].find((key) => fixtures.get(key).detail.question === question)
     if (!name) {
       return sendJson(response, 422, { detail: '假 API 没有录过这个问题' })
     }
@@ -606,7 +635,7 @@ const server = createServer(async (request, response) => {
     void play(run, run.segments[0])
     return sendJson(response, 202, { run_id: run.id })
   }
-  if ((match = path.match(/^\/runs\/(\d+)(\/regenerate|\/cancel|\/events)?$/))) {
+  if ((match = path.match(/^\/runs\/(\d+)(\/regenerate|\/cancel|\/checklist|\/events)?$/))) {
     const run = runs.get(Number(match[1]))
     if (!run || run.owner !== user) {
       return sendJson(response, 404, { detail: 'run 不存在' }) // 别人的题和不存在一样
@@ -648,6 +677,16 @@ const server = createServer(async (request, response) => {
       run.published.push(cancelEvent)
       broadcast(run, cancelEvent)
       return sendJson(response, 200, { status: 'cancelled', cancelled: true })
+    }
+    if (request.method === 'POST' && match[2] === '/checklist') {
+      if (!run.confirm) {
+        return sendJson(response, 409, { detail: '这份清单已经不能确认了，请刷新页面查看最新状态' })
+      }
+      run.checklist = await readBody(request)
+      run.confirm()
+      run.confirm = null
+      response.writeHead(204)
+      return response.end()
     }
     if (request.method === 'POST' && match[2] === '/regenerate') {
       if (run.running) {

@@ -2,7 +2,16 @@
 
 import httpx
 import pytest
-from research_script import DRAFT, ITEMS, OWNER, QUESTION, ResearchLLM, add_document, run_worker
+from research_script import (
+    CASH,
+    DRAFT,
+    ITEMS,
+    OWNER,
+    QUESTION,
+    ResearchLLM,
+    add_document,
+    run_worker,
+)
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 from test_graph_pg import kill_worker_after
@@ -73,6 +82,8 @@ def test_confirmed_checklist_is_searched_topped_up_once_and_written(db, live_red
     assert [(e["value"], e["no"]) for e in cash["evidence"]] == [("-4,552.41", 4), ("4,992.60", 4)]
     assert cash["missing"] == ["2023 年度的经营活动产生的现金流量净额"]
     assert "没有找到：2023 年度的经营活动产生的现金流量净额" in second.inputs[-1]
+    # 补查时点名避开上次读错的那一段，否则多半又搜到同一段
+    assert f"{CASH} 已经看过，不能用：缺 2024 年度" in second.questions[-1]
 
     with db.connect() as conn:
         left = conn.scalar(text("SELECT search_tokens_left + write_tokens_left FROM attempts"))

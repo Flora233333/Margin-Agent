@@ -31,7 +31,7 @@ Reply = TypeVar("Reply", bound=BaseModel)
 
 
 def system_prompt(step: str) -> str:
-    """总规则 + 这一步的提示词（plan / evidence / write）。"""
+    """总规则 + 这一步的提示词（plan / subject / evidence / write）。"""
     return f"{RULES}\n\n{(SKILL_DIR / f'{step}.md').read_text(encoding='utf-8').strip()}"
 
 

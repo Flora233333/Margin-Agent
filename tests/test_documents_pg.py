@@ -49,3 +49,19 @@ def test_user_cannot_open_another_users_upload(db, make_client, files):
     assert owner.get(f"/documents/{mine}/file").content == b"%PDF-uploads"
     assert stranger.get(f"/documents/{mine}/file").status_code == 404
     assert make_client(login=False).get(f"/documents/{mine}/file").status_code == 401
+
+
+def test_only_usable_named_documents_can_be_chosen_for_research(db, make_client):
+    """深度调研的文档列表：停用的旧版、没有名字的法规、别人上传的都不能出现，否则确认清单时会被拒绝。"""
+    owner, stranger = make_client("dev"), make_client("other")
+    with db.connect() as conn:
+        owner_id = conn.scalar(select(User.id).where(User.username == "dev"))
+    current = add(db, version=2, is_active=True, name="某公司 2024 年年度报告", pages=214)
+    add(db, version=1, name="某公司 2024 年年度报告")
+    add(db, doc_key="law", is_active=True)
+    mine = add(db, doc_key="u1", owner_id=owner_id, scope="library", name="自己上传的")
+
+    assert owner.get("/documents").json() == [
+        {"id": current, "title": "某公司 2024 年年度报告", "pages": 214},
+        {"id": mine, "title": "自己上传的", "pages": None}]
+    assert [row["id"] for row in stranger.get("/documents").json()] == [current]

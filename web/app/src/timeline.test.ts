@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'vitest'
-import { applyEvent, EMPTY_TIMELINE, isSettled, type StreamEvent, type Timeline, understoodOf, workLabel } from './timeline'
+import {
+  applyEvent, EMPTY_TIMELINE, isSettled, researchLabel, type StreamEvent, type Timeline, understoodOf, workLabel,
+} from './timeline'
 
 function play(events: StreamEvent[], from: Timeline = EMPTY_TIMELINE): Timeline {
   return events.reduce(applyEvent, from)
@@ -275,5 +277,57 @@ describe('用户点击“停止”取消（M4-5）', () => {
     expect(attempt.steps.map((s) => s.step_no)).toEqual([0])
     expect(isSettled(cancelled)).toBe(true)
     expect(workLabel(attempt)).toBe('思考与检索 · 1 步 · 已取消')
+  })
+})
+
+describe('深度调研', () => {
+  const checklist = { title: '初稿', proposed: [{ name: '偿债能力' }], documents: [{ id: 6, title: '说明书' }], candidates: [] }
+  const waiting: StreamEvent[] = [
+    queued(1, 7), started(2, 7),
+    { type: 'checklist_proposed', seq: 3, data: { attempt_id: 7, checklist } },
+    { type: 'attempt_waiting', seq: 4, data: { attempt_id: 7 } },
+  ]
+  const running: StreamEvent[] = [
+    ...waiting,
+    { type: 'checklist_confirmed', seq: 5, data: { attempt_id: 7, items: [{ name: '偿债能力' }, { name: '现金流' }], document_ids: [6] } },
+    started(6, 7, 2),
+    { type: 'item_started', seq: 7, data: { attempt_id: 7, item_no: 1, round: 0 } },
+    { type: 'item_started', seq: 8, data: { attempt_id: 7, item_no: 2, round: 0 } },
+  ]
+  const done = (seq: number, item_no: number, round: number, evidence: number, missing: string[] = []): StreamEvent => ({
+    type: 'item_finished', seq, data: { attempt_id: 7, item_no, round, evidence, missing, violation: null },
+  })
+
+  test('等确认的时候不能当成已结束：断开推流的话，确认以后页面就再也不动了', () => {
+    const t = play(waiting)
+    expect(t.attempts[0].status).toBe('waiting')
+    expect(isSettled(t)).toBe(false)
+    expect(play(running).attempts[0].status).toBe('running')
+  })
+
+  test('几项同时查，步骤号各自从 0 开始：不同项的同号步骤不能互相覆盖', () => {
+    const of = (seq: number, item_no: number): StreamEvent => {
+      const e = step(seq, 7, 0) as Extract<StreamEvent, { type: 'step' }>
+      return { ...e, data: { ...e.data, item_no } }
+    }
+    const t = play([...running, of(9, 1), of(10, 2)])
+    expect(t.attempts[0].steps.map((s) => s.item_no)).toEqual([1, 2])
+  })
+
+  test('补查找到的证据加在第一次的后面，还缺什么以补查之后的为准；标题跟着进度走', () => {
+    const first = play([...running, done(9, 1, 0, 4), done(10, 2, 0, 1, ['2023 年度'])])
+    expect(researchLabel(play([...running, done(9, 1, 0, 4)]).attempts[0], 2)).toBe('正在查资料 · 1 / 2 项')
+    expect(researchLabel(first.attempts[0], 2)).toBe('正在补查没找到的内容…') // 还没派出去，也不能说在写初稿
+    const again = play([{ type: 'item_started', seq: 11, data: { attempt_id: 7, item_no: 2, round: 1 } }], first)
+    expect(researchLabel(again.attempts[0], 2)).toBe('正在补查没找到的内容…')
+    const t = play([done(12, 2, 1, 2)], again)
+    expect(t.attempts[0].items[2]).toEqual({ running: false, round: 1, evidence: 3, missing: [], violation: null })
+    expect(researchLabel(t.attempts[0], 2)).toBe('正在写初稿…')
+  })
+
+  test('重新生成时沿用确认过的清单：后端不再发清单事件，页面照样知道有哪几项', () => {
+    const t = play([...running, finished(9, 7), queued(10, 8, 2), started(11, 8)])
+    expect(t.confirmed?.items.map((i) => i.name)).toEqual(['偿债能力', '现金流'])
+    expect(t.attempts[1].items).toEqual({})
   })
 })

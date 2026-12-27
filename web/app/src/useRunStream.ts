@@ -31,6 +31,11 @@ const PERSISTENT = [
   'attempt_finished',
   'attempt_failed',
   'attempt_cancelled',
+  'checklist_proposed',
+  'attempt_waiting',
+  'checklist_confirmed',
+  'item_started',
+  'item_finished',
 ] as const
 const RETRY_MS = 2000
 const SILENCE_MS = 25_000 // 服务端心跳间隔 10 秒（api.py 的 SSE_FALLBACK_SECONDS），留出两次多一点的余量

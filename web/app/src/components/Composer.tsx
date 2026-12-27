@@ -7,6 +7,7 @@
  * 提交过程中按钮禁用，连点两下也只发一次请求。
  *
  * 在一道题的页面里默认是追问（conversationId）：后端把前面几轮的上下文一起交给模型。
+ * 提新问题时，框里有一个“深度调研”按钮，按下去这次提交就是一次深度调研；追问没有这个按钮。
  */
 
 import { useRef, useState } from 'react'
@@ -29,6 +30,8 @@ export function Composer({
   const [question, setQuestion] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
+  const [research, setResearch] = useState(false)
+  const canResearch = conversationId === undefined && !disabled
   const keyRef = useRef(crypto.randomUUID())
 
   const canSubmit = question.trim() !== '' && !submitting && !disabled
@@ -42,7 +45,9 @@ export function Composer({
     setError('')
     try {
       const { run_id } = await createRun(
-        { question: question.trim(), conversation_id: conversationId },
+        canResearch && research
+          ? { question: question.trim(), kind: 'research' }
+          : { question: question.trim(), conversation_id: conversationId },
         keyRef.current,
       )
       if (getSessionVersion() !== version) {
@@ -72,10 +77,10 @@ export function Composer({
           {error}
         </p>
       )}
-      <div className="composer">
+      <div className={canResearch ? 'composer has-tools' : 'composer'}>
         <textarea
           rows={1}
-          placeholder={placeholder}
+          placeholder={canResearch && research ? '要调研哪家公司、哪份文件？例如：鼎捷数智这期可转债的偿债风险' : placeholder}
           aria-label="输入问题"
           value={question}
           onChange={(e) => setQuestion(e.target.value)}
@@ -87,6 +92,15 @@ export function Composer({
             }
           }}
         />
+        {canResearch && (
+          <div className="composer-bar">
+            <button className="chip" type="button" aria-pressed={research} onClick={() => setResearch(!research)}>
+              <Icon name="research" />
+              深度调研
+            </button>
+            {research && <span className="composer-note">先列清单给你确认，再逐项查原文、写初稿</span>}
+          </div>
+        )}
         <button
           className="send"
           type="button"
