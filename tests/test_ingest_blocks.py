@@ -1,5 +1,7 @@
 """切段规则的测试：切错了，搜索会漏、引用会指到错的地方，而且要很久以后才发现。"""
 
+import pytest
+
 from margin.ingest.blocks import MAX_TEXT_CHARS, build_blocks
 
 
@@ -59,6 +61,21 @@ def test_merged_cells_are_filled_so_every_number_keeps_its_row_and_column_name()
     assert blocks[0]["text"].splitlines() == [
         "| 项目 | 2025年 | 2025年 |", "| --- | --- | --- |",
         "| 项目 | 金额 | 占比 |", "| 借款 | 120 | 30% |"]
+
+
+@pytest.mark.parametrize(("head", "expected"), [
+    ("项目2025年1-9月2024年度", "| 项目 | 2025年1-9月 | 2024年度 |"),
+    ("2025年2024年项目6月30日12月31日", "| 项目 | 2025年6月30日 | 2024年12月31日 |"),
+    # 两个期间写在一列里：拆开就把列对错了
+    ("项目2025-09-30/2025年1-9月", "| 项目2025-09-30/2025年1-9月 | 项目2025-09-30/2025年1-9月 "
+                                  "| 项目2025-09-30/2025年1-9月 |"),
+])
+def test_header_read_as_one_cell_is_split_back_into_its_columns(head, expected):
+    """每一列的列名都一样时，分不清哪个数是哪一年的，对的证据也会核对不上。"""
+    blocks = build_blocks("d", pages([table(
+        f'<table><tr><td colspan="3">{head}</td></tr>'
+        "<tr><td>短期借款</td><td>-</td><td>797.69</td></tr></table>")]))
+    assert blocks[0]["text"].splitlines()[0] == expected
 
 
 def test_long_table_is_split_and_every_part_repeats_the_header():

@@ -54,6 +54,13 @@ MAX_HEADING_CHARS = 50  # 比这长的“标题”其实是一整句正文
 UNIT_LINE = re.compile(r"[（(]?\s*(金额)?单位\s*[：:]")
 NUMBER_CELL = re.compile(r"[（(]?[-+−]?[\d,，]+(\.\d+)?%?[）)]?")
 TOC_LINE = re.compile(r"[.．·…\s]\d{1,3}$")
+# 表头里的一个期间：2025年1-9月、2024年度、2024年12月31日、2024-12-31、2024.12.31
+_DATE = (r"20\d\d(?:-\d\d-\d\d|\.\d{1,2}\.\d{1,2}"
+         r"|年(?:\d{1,2}-\d{1,2}月|\d{1,2}月(?:\d{1,2}日|末)?|上半年度?|半年度|度|末)?)")
+PERIOD = re.compile(f"{_DATE}(?:/{_DATE})?")  # 2025-09-30/2025年1-9月 是一列
+# 挤成一格的表头：“项目2025年1-9月2024年度”；分两行印的是“2025年2024年项目6月30日12月31日”
+JOINED_HEADER = re.compile(rf"(\D*)((?:{PERIOD.pattern})+)")
+JOINED_TWO_LINES = re.compile(r"((?:20\d\d年)+)(\D*)((?:\d{1,2}月\d{1,2}日)+)")
 SENTENCE_END = re.compile(r"(?<=[。！？；\n])")
 CLAUSE_END = re.compile(r"(?<=[，,；;])")
 
@@ -139,7 +146,29 @@ def parse_table(html: str) -> list[list[str]]:
     parser = _TableParser()
     parser.feed(html)
     width = max((len(row) for row in parser.rows), default=0)
-    return [row + [""] * (width - len(row)) for row in parser.rows if any(row)]
+    return [split_joined_header(row + [""] * (width - len(row)))
+            for row in parser.rows if any(row)]
+
+
+def split_joined_header(row: list[str]) -> list[str]:
+    """MinerU 有时把整行表头认成一个格子（“项目2025年1-9月2024年度2023年度”），按期间拆回各列。
+
+    不拆的话每一列的列名都一样，看不出哪个数是哪一年的。只有期间正好比列数少一个时才拆
+    （第一列是“项目”），其他情况分不清哪个期间对哪一列，保持原样。
+    """
+    texts = {cell for cell in row if cell}
+    if len(row) < 3 or len(texts) != 1:
+        return row
+    text = texts.pop().replace(" ", "")
+    if match := JOINED_HEADER.fullmatch(text):
+        label, periods = match[1], PERIOD.findall(match[2])
+    elif match := JOINED_TWO_LINES.fullmatch(text):
+        years, days = re.findall(r"20\d\d年", match[1]), re.findall(r"\d+月\d+日", match[3])
+        label = match[2]
+        periods = [year + day for year, day in zip(years, days, strict=False)]
+    else:
+        return row
+    return [label, *periods] if len(periods) == len(row) - 1 else row
 
 
 def _is_toc(lines: list[str]) -> bool:
