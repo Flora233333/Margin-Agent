@@ -256,12 +256,16 @@ def _check_one_research(session: Session, owner_id: int) -> None:
         raise ResearchBusy
 
 
-def _check_documents(session: Session, owner_id: int, document_ids: list[int]) -> None:
-    """每一份都要是公共文档的当前版本，或者这个用户自己上传的，而且已经能搜索。"""
+def _all_usable(session: Session, owner_id: int, document_ids: list[int]) -> bool:
+    """每一份都是公共文档的当前版本，或者这个用户自己上传的，而且已经能搜索。"""
     usable = session.scalar(
         select(func.count()).select_from(Document)
         .where(Document.id.in_(document_ids), visible_to(owner_id), searchable()))
-    if usable != len(set(document_ids)):
+    return usable == len(set(document_ids))
+
+
+def _check_documents(session: Session, owner_id: int, document_ids: list[int]) -> None:
+    if not _all_usable(session, owner_id, document_ids):
         raise DocumentsUnavailable
 
 
@@ -732,6 +736,8 @@ def get_run(
             "rounds": [
                 {"run_id": r.id, "question": r.question, "status": r.status} for r in rounds],
             "can_follow_up": bool(has_context),
+            "documents_gone": run.document_ids is not None
+                              and not _all_usable(session, owner_id, run.document_ids),
             "status": run.status,
             "created_at": run.created_at,
             "attempts": [

@@ -275,6 +275,8 @@ function detailOf(run, includeSteps = true) {
       run_id: r.id, question: r.fixture.detail.question, status: roundOf(r, false).status,
     })),
     can_follow_up: detail.status === 'completed',
+    document_ids: run.documentIds ?? null,
+    documents_gone: (run.documentIds ?? []).some((id) => id >= 900 && !uploads.some((file) => file.id === id)),
   }
 }
 

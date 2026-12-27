@@ -353,7 +353,8 @@ function SourceCard({ citation, linked, flash, onHover, onOpen }: CardProps) {
       {/* 收起时只露 3 行（base.css 的 max-height），展开时的高度由上面的 effect 量出来 */}
       <div className="source-text" ref={text}>
         <p className="source-line">
-          {citation.before}
+          {/* 收起时只有 3 行：引用的是表格里的一行时不显示前面的表头，不然看不到这一行 */}
+          {(expanded || !citation.match.startsWith('|')) && citation.before}
           <mark>{citation.match}</mark>
           {citation.after}
         </p>

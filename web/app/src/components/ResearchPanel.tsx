@@ -256,7 +256,8 @@ function stateOf(progress: ItemProgress | undefined, active: boolean): ItemState
   if (progress.running) {
     return active ? 'running' : 'partial' // 执行已经停了，这一项停在半路
   }
-  return progress.missing.length > 0 || progress.violation ? 'partial' : 'ok'
+  // 没有缺项就算查完，不管子 Agent 是不是用完轮数才停的（后端 write.py 的 summarize 也这样算）
+  return progress.missing.length > 0 ? 'partial' : 'ok'
 }
 
 function describeItem(progress: ItemProgress | undefined, active: boolean): string {
@@ -267,7 +268,7 @@ function describeItem(progress: ItemProgress | undefined, active: boolean): stri
     return active ? ['正在查', '补查没找到的内容', '按审核意见补查'][progress.round] : '没有查完'
   }
   const found = `${progress.evidence} 条证据`
-  if (progress.violation === 'out_of_budget') {
+  if (progress.violation === 'out_of_budget' && progress.missing.length > 0) {
     return `${found}，额度用完，没有查完`
   }
   return progress.missing.length > 0 ? `${found}，没找到：${progress.missing.join('、')}` : found

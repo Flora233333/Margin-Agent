@@ -94,6 +94,41 @@ def test_calculations_are_done_by_code_and_only_on_verified_evidence_of_the_same
         ("1.38", "32.72 - 31.34", [0, 1])]
 
 
+@pytest.mark.parametrize(("expression", "stated", "unit"), [
+    ("E1 + E2", "亿元", "万元"),  # 模型把单位写大了一万倍：按参加计算的数来
+    ("(E1 - E2) / E2 * 100", "%", "%"),
+    ("E1 / E2", "倍", "倍"),
+    ("round((E1 / E2 - 1) * 100, 2)", "%", "%"),
+    ("((E1 / E2) ** (1 / 3) - 1) * 100", "%", "%"),  # 三年复合增长率
+    ("E1 / ((E1 + E2) / 2) * 100", "%", "%"),
+    ("E1 / E2", "%", None),  # 没有乘 100，不能写成百分比
+    ("E1 / E2 * 100%", "%", None),  # 100% 就是 1，等于没有乘
+    ("E1 / E2", "万元", None),
+    ("(E1 + E2) / 10000", "亿元", None),  # 换算的倍数核对不了
+])
+def test_unit_of_a_calculation_follows_the_expression(expression, stated, unit):
+    """单位写错差一万倍，而后面的审核会相信程序算出来的数，所以单位也要由程序定。"""
+    debts = [fact(1, None, name, value, "万元", "", "") | {"id": id_, "row_label": None,
+                                                         "column_label": None, "quote": quote}
+             for id_, name, value, quote in (
+                 ("E1", "担保", "100", "担保余额100万元"), ("E2", "质押", "50", "质押余额50万元"))]
+    block = {**TEXT, "text": "担保余额100万元，质押余额50万元。"}
+    documents = corpus(7)
+    documents.by_id["t1"] = block
+    result = check_reply(EvidenceReply(evidence=debts, derived=[
+        {"metric": "合计", "expression": expression, "unit": stated}]), OTHER_ITEM, [block],
+        documents)
+    assert [d["unit"] for d in result["derived"]] == ([unit] if unit else [])
+
+
+@pytest.mark.parametrize("no", [4, -1])
+def test_wrong_metric_number_does_not_break_the_item(no):
+    """补查时清单只剩一两个指标，模型还写着原来的第 4 个：这一条照样核对，不能让整份调研失败。"""
+    result = check(fact(1, no, "资产负债率", "32.72%", None, "资产负债率(合并)", "2025.6.30"))
+    assert [e["metric_no"] for e in result["evidence"]] == [None]
+    assert result["missing"] == ITEM["metrics"]
+
+
 @pytest.mark.parametrize(("wanted", "row", "same"), [
     ("2024 年度的净利润（不是归属于母公司股东的净利润）", '五、净利润(净亏损以"-"号填列)', True),
     ("2024 年度的净利润（不是归属于母公司股东的净利润）", "归属于母公司股东的净利润", False),

@@ -64,11 +64,12 @@ function textsOf(steps: StepEvent[], docId: string, blockId: string): string[] {
 }
 
 const TAG = /<\/?[a-zA-Z][^>]*>/g // <sub>、</sub>、<br/> 等 HTML 标签
+const TABLE_RULE = /^\|(?: *:?-+:? *\|)+\n?/gm // 表头下面的 | --- | --- |
 const IMAGE = /!\[[^\]]*\]\([^)]*\)/g // markdown 图片：![说明](images/xxx.jpg)
 
-/** 原文里给机器看的标记换成人能读的：标签去掉，图片换成“〔图片〕” */
+/** 原文里给机器看的标记换成人能读的：标签和表头下的横线去掉，图片换成“〔图片〕” */
 export function readable(text: string): string {
-  return text.replace(IMAGE, '〔图片〕').replace(TAG, '')
+  return text.replace(IMAGE, '〔图片〕').replace(TAG, '').replace(TABLE_RULE, '')
 }
 
 function withContext(texts: string[], rawMatch: string): Pick<Citation, 'before' | 'match' | 'after'> {

@@ -32,6 +32,13 @@ function joinQuoted(items: unknown[]) {
   ))
 }
 
+/** 上传的文件用的是内部编号（upload_12、upload_12_b0034），换成看得懂的说法 */
+function readable(id: unknown): string {
+  return String(id)
+    .replace(/^upload_\d+_b0*(\d+)$/, '第 $1 段')
+    .replace(/^upload_\d+$/, '上传的文件')
+}
+
 /** 模型给的参数是 JSON 字符串；格式坏了（工具会返回错误让它重试）就当成没有参数 */
 function parseArgs(raw: string): Json {
   try {
@@ -65,7 +72,7 @@ function describe(step: StepEvent, citeNo?: number): Card {
       return {
         icon: <Icon name="search" />,
         title: <>检索文档 {q(args.query)}</>,
-        detail: results.length > 0 ? `命中 ${results.length} 篇，最相关：${results[0].doc_id}` : '没有命中',
+        detail: results.length > 0 ? `命中 ${results.length} 篇，最相关：${readable(results[0].doc_id)}` : '没有命中',
       }
     }
     case 'search_in_document': {
@@ -74,14 +81,14 @@ function describe(step: StepEvent, citeNo?: number): Card {
         (n: number, r: Json) => n + (r.results?.length ?? 0), 0)
       return {
         icon: <Icon name="search" />,
-        title: <>在 {args.doc_id} 中检索 {joinQuoted(queries)}</>,
+        title: <>在 {readable(args.doc_id)} 中检索 {joinQuoted(queries)}</>,
         detail: `${total} 处结果`,
       }
     }
     case 'read_section':
       return {
         icon: <Icon name="read" />,
-        title: `阅读 ${args.doc_id} · ${args.block_id}`,
+        title: `阅读 ${readable(args.doc_id)} · ${readable(args.block_id)}`,
         detail: data.block_lines
           ? `第 ${data.row_offset + 1}–${data.returned_line_end_exclusive} 行，共 ${data.block_lines} 行`
           : undefined,
@@ -89,7 +96,7 @@ function describe(step: StepEvent, citeNo?: number): Card {
     case 'find_in_block':
       return {
         icon: <Icon name="search" />,
-        title: <>在 {args.block_id} 中查找 {joinQuoted(args.keywords ?? [])}</>,
+        title: <>在 {readable(args.block_id)} 中查找 {joinQuoted(args.keywords ?? [])}</>,
         detail: `找到 ${data.match_count_total ?? 0} 处`,
       }
     case 'cite':

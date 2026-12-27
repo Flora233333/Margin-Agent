@@ -96,9 +96,10 @@ def claim(engine: Engine, upload_dir: Path) -> Job | None:
         .where(Document.owner_id.is_not(None), Document.status.in_(PIPELINE),
                or_(Document.lease_until.is_(None),
                    Document.lease_until < func.clock_timestamp()))
-        # 没做过的先做，等着重试的按时间排。只按编号排的话，几份一直失败的旧文件会轮流占住，
-        # 新的排不到
-        .order_by(Document.lease_until.asc().nulls_first(), Document.id).limit(1)
+        # 先传的先做，进程中途死了的也按原来的次序接着做。只有服务连不上、等着重试的往后排：
+        # 不然几份一直失败的旧文件会轮流占住，新的排不到
+        .order_by(case((Document.error == "service_unavailable", Document.lease_until),
+                       else_=Document.created_at), Document.id).limit(1)
         .with_for_update(skip_locked=True)  # 别的解析进程正在领的跳过，不等它
         .scalar_subquery()
     )

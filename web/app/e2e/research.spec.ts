@@ -79,3 +79,16 @@ test('普通提问适合做深度调研时只问一句，点了才启动', async
   await page.waitForURL((url) => /\/runs\/\d+$/.test(url.pathname) && !url.pathname.endsWith(`/${first}`))
   await expect(page.locator('.research').getByRole('button', { name: /^开始查/ })).toBeVisible()
 })
+
+test('选了自己的文件提问，转成深度调研后也只查这份文件', async ({ page }) => {
+  const { question } = fixture('escalated').detail
+  const created = await page.request.post('/api/runs', {
+    data: { question, document_ids: [900] }, headers: { 'Idempotency-Key': crypto.randomUUID() },
+  })
+  const { run_id: first } = await created.json()
+  await page.goto(`/runs/${first}`)
+  await page.locator('.research-offer').getByRole('button', { name: '开始深度调研' }).click()
+  await page.waitForURL((url) => /\/runs\/\d+$/.test(url.pathname) && !url.pathname.endsWith(`/${first}`))
+  const id = page.url().split('/').pop()
+  expect(await (await page.request.get(`${MOCK_API}/__document_ids/${id}`)).json()).toEqual([900])
+})

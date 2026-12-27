@@ -160,7 +160,19 @@ def test_failing_old_files_do_not_starve_a_new_upload(db, client, uploads):
         parser.process(db, parser.claim(db, uploads), FakeMinerU(down=1), FakeEmbedder())
         expire_lease(db, document_id)
     new = upload(client, [TEXT])
+    with db.begin() as conn:  # 它已经等了 10 秒，期间旧文件又各试过一次
+        conn.execute(update(Document).where(Document.id == new)
+                     .values(created_at=func.now() - timedelta(seconds=10)))
     assert parser.claim(db, uploads).id == new
+
+
+def test_half_done_file_goes_before_later_uploads_after_a_crash(db, client, uploads):
+    """解析进程中途被杀：接手后先把做到一半的做完，不能让后上传的都排到它前面。"""
+    first = upload(client, [TEXT])
+    parser.claim(db, uploads)
+    upload(client, [TEXT])
+    expire_lease(db, first)
+    assert parser.claim(db, uploads).id == first
 
 
 def test_without_a_vector_service_the_file_is_ready_for_keyword_search(db, client, uploads):

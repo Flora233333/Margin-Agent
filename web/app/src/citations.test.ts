@@ -44,6 +44,14 @@ test('检索命中的其他文档：去掉已引用的文档，多次命中合�
   ])
 })
 
+test('表头下面的横线不显示在旁注里，表头和引用的那一行留着', () => {
+  const raw = step(0, 'read_section', {
+    doc_id: 'd', block_id: 'b', text: '| 项目 | 2024 |\n| --- | --- |\n| 营业收入 | 5.0 |',
+  })
+  const [c] = citationsOf([raw, step(1, 'cite', { doc_id: 'd', block_id: 'b', grounded: true, matched_text: '| 营业收入 | 5.0 |' }, 1)])
+  expect([c.before, c.match]).toEqual(['| 项目 | 2024 |\n', '| 营业收入 | 5.0 |'])
+})
+
 test('原文里的 <sub> 标签和图片链接不直接显示在旁注里', () => {
   const raw = step(0, 'read_section', {
     doc_id: 'cscec', block_id: 'b4', text: '新签合同额45,027 <sub>亿元</sub>同比增长 4.1%\n![](images/dfeb0e.jpg)\n## 二、经营情况',

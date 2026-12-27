@@ -134,24 +134,34 @@ def finished_run(db, document_id: int, status: str = "completed") -> int:
     found = {"ok": True, "data": {"query": "收入", "results": [
         {"doc_id": "upload_1", "preview": "星海科技营业收入 88.8 亿元"},
         {"doc_id": "yi_bond", "preview": "公开的原文"}]}}
+    # 模型把文档编号错写进搜索的参数里：报错的结果里也有这个编号
+    wrong = {"ok": False, "error": "bad_args", "detail": 'doc_id="upload_1" 不是这个工具的参数',
+             "doc_id": "upload_1"}
+    evidence = {"evidence": [{"doc_id": "upload_1", "match": "营业收入 88.8 亿元",
+                              "before": "前面一大段原文", "after": "后面一大段原文"}]}
     with db.begin() as conn:
         attempt_id = conn.scalar(update(Attempt).where(Attempt.run_id == run_id).values(
-            status=status, context={"messages": ["星海科技营业收入 88.8 亿元"]})
+            status=status, context={"messages": ["星海科技营业收入 88.8 亿元"]},
+            final={"name": "research", "items": [evidence], "sources": evidence["evidence"]})
             .returning(Attempt.id))
         conn.execute(update(Run).where(Run.id == run_id).values(status="completed"))
         for no, (tool, result) in enumerate([("read_section", mine), ("read_section", public),
-                                             ("cite", quote), ("search_docs", found)]):
+                                             ("cite", quote), ("search_docs", found),
+                                             ("search_docs", wrong),
+                                             ("evidence", {"ok": True, "data": evidence})]):
             conn.execute(insert(Step).values(attempt_id=attempt_id, step_no=no, tool_name=tool,
                                              arguments="{}", result=result, turn=no,
                                              llm_ms=0, prompt_tokens=0, completion_tokens=0))
             conn.execute(insert(Event).values(
                 run_id=run_id, seq=100 + no, type="step",
                 payload={"step_no": no, "tool_name": tool, "result": result}))
+        conn.execute(insert(Event).values(run_id=run_id, seq=200, type="attempt_finished",
+                                          payload={"final": {"items": [evidence]}}))
     return run_id
 
 
 def test_deleted_file_leaves_no_source_text_behind(db, client, uploads_dir):
-    """用户删除文件：马上搜不到、打不开；清理以后文件、段落没了，任务里读到的整段原文也没了。
+    """用户删除文件：马上搜不到、打不开；清理以后文件、段落没了，任务里读到的整段原文、引用的前后文也没了。
     引用的短句和读公共文档的内容要留着，历史回答还能看。"""
     document_id = add_file(db, uploads_dir)
     run_id = finished_run(db, document_id)
@@ -169,11 +179,17 @@ def test_deleted_file_leaves_no_source_text_behind(db, client, uploads_dir):
         events = conn.execute(select(Event.payload).where(Event.type == "step")
                               .order_by(Event.seq)).scalars().all()
         assert conn.scalar(select(Attempt.context)) is None
+        final = conn.scalar(select(Attempt.final))
+        finished = conn.scalar(select(Event.payload).where(Event.type == "attempt_finished"))
     for results in (steps, [e["result"] for e in events]):
-        assert [r["ok"] for r in results] == [False, True, True, True]
+        assert [r["ok"] for r in results] == [False, True, True, True, False, True]
         assert results[0]["error"] == "file_deleted"
         assert [r["doc_id"] for r in results[3]["data"]["results"]] == ["yi_bond"]
-    assert [e["step_no"] for e in events] == [0, 1, 2, 3]
+    assert [e["step_no"] for e in events] == [0, 1, 2, 3, 4, 5]
+    for kept in (str(steps[5]), str(events[5]), str(final), str(finished)):
+        assert "营业收入 88.8 亿元" in kept
+        assert "一大段原文" not in kept
+    assert client.get(f"/runs/{run_id}").json()["documents_gone"]  # 页面据此说明不能追问
     follow_up = client.post("/runs", json={"question": "那净利润呢？", "conversation_id": run_id},
                             headers={"Idempotency-Key": "again"})
     assert follow_up.status_code == 409

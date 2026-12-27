@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import ast
 import logging
 import re
 import unicodedata
@@ -243,6 +244,8 @@ def check_reply(
             continue
         if not 1 <= evidence.source <= len(materials):
             continue
+        if evidence.metric_no not in range(1, len(item["metrics"]) + 1):
+            evidence.metric_no = None  # 例如补查时清单变短了，模型还在用原来的编号
         block = materials[evidence.source - 1]
         match = verify(evidence, block)
         if match is not None and evidence.row_label and item["report_lines"]:
@@ -253,8 +256,9 @@ def check_reply(
             if not _is_line_of(wanted, evidence.row_label):
                 match = None
         if match is None:
-            log.warning("「%s」的证据和原文对不上，丢掉：%s = %s（%s / %s）", item["name"],
-                        evidence.metric, evidence.value, evidence.row_label, evidence.column_label)
+            # 不写内容：可能是用户上传的文件，日志不会跟着文件一起删
+            log.warning("「%s」第 %s 条证据和原文对不上，丢掉（%s）", item["name"], no,
+                        block["block_id"])
             continue
         if not evidence.row_label and not PLAIN_NUMBER.fullmatch(_norm(evidence.value)):
             evidence.value = match  # 文字结论直接用原句：模型概括时可能把“不存在”写成“存在”
@@ -309,15 +313,67 @@ def _calculate(
         if len(units) != 1:
             return None
         values = {id_: _norm(e["value"]).rstrip("%") for id_, e in inputs.items()}
-        result = compute(derived.expression, values, 2)["result"]
+        computed = compute(derived.expression, values, 2)
+        unit = _result_unit(computed["expression_normalized"], units.pop(), derived.unit)
     except (ValidationError, KeyError, SyntaxError, ValueError, ArithmeticError):
         return None
     return {
-        "metric": derived.metric, "result": f"{Decimal(result):,}", "unit": derived.unit,
+        "metric": derived.metric, "result": f"{Decimal(computed['result']):,}", "unit": unit,
         # 给人看的算式：E1 - E3 写成 32.72 - 31.34
         "formula": EVIDENCE_ID.sub(lambda m: values[m.group(0)], derived.expression),
         "inputs": [position[id_] for id_ in inputs],
     }
+
+
+def _result_unit(expression: str, unit: str | None, stated: str) -> str:
+    """计算结果的单位。模型写的 stated 不能直接信：100 万元加 50 万元，它可能写成 150 亿元。
+
+    按算式推：几个数加减，结果还是原来的单位；两个数相除，单位约掉了，
+    乘过 100 是百分比，没乘是倍数。
+    推不出来、或者和模型写的矛盾，抛 ValueError，这个结果就不要了。
+    """
+    tree = ast.parse(expression, mode="eval").body
+    scaled = any(isinstance(node, ast.Constant) for node in ast.walk(tree))
+    power, hundreds = _dimension(tree)
+    if (power, hundreds) == (1, 0):
+        if unit == "%" and stated in ("个百分点", "百分点"):
+            return stated
+        if scaled and stated != (unit or ""):  # 例如除以 10000 换算单位，分不清该是哪个
+            raise ValueError("算式里有换算")
+        return unit or ""
+    if (power, hundreds) == (0, 1) and stated == "%":
+        return stated
+    if (power, hundreds) == (0, 0) and stated in ("倍", "次", ""):
+        return stated
+    raise ValueError("推不出单位")
+
+
+def _dimension(node: ast.expr) -> tuple[int, int]:
+    """算式的结果带几次单位、净乘了几个 100。金额是 (1, 0)，E1 / E2 * 100 是 (0, 1)。"""
+    if isinstance(node, ast.Name):
+        return 1, 0
+    if isinstance(node, ast.Constant):
+        return 0, int(node.value == 100)
+    if isinstance(node, ast.UnaryOp):
+        return _dimension(node.operand)
+    if isinstance(node, ast.Call) and node.func.id == "round":
+        return _dimension(node.args[0])
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Mult, ast.Div)):
+        sign = 1 if isinstance(node.op, ast.Mult) else -1
+        left, right = _dimension(node.left), _dimension(node.right)
+        return left[0] + sign * right[0], left[1] + sign * right[1]
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Pow):  # 复合增长率：比例开几次方
+        parts, same = [node.left], (0, 0)
+    elif isinstance(node, ast.BinOp):  # 加、减
+        parts, same = [node.left, node.right], None
+    elif isinstance(node, ast.Call) and node.func.id in ("sum", "avg", "max", "min", "abs"):
+        parts, same = node.args, None
+    else:
+        raise ValueError("推不出单位")
+    dimensions = {_dimension(part) for part in parts}
+    if len(dimensions) != 1 or same not in (None, *dimensions):
+        raise ValueError("单位不同的数不能相加")
+    return dimensions.pop()
 
 
 def extract(

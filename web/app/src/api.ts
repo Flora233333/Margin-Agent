@@ -106,8 +106,10 @@ export interface RunDetail {
   guessed_format: AnswerFormat | null // 理解题目猜的格式
   model: string
   turn_no: number // 这是对话的第几轮
+  document_ids: number[] | null // 只查这些文档；空 = 全部公共文档
   rounds: Round[] // 这个对话的全部轮次，按先后排
   can_follow_up: boolean // 这一轮跑完了，可以接着追问（自训模型不支持）
+  documents_gone: boolean // 选的文件到期、删除或换了新版，不能追问
   status: RunStatus
   created_at: string
   attempts: AttemptOut[]

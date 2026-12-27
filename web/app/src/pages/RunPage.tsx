@@ -216,7 +216,7 @@ function RunView({
       }
     }
   }, [])
-  const { timeline, connection, caughtUp, reopen } = useRunStream(run.id, () => {
+  const { timeline, connection, caughtUp, reopen } = useRunStream(run.id, run.attempts.length, () => {
     // 执行中点重新生成得到的 409“还在执行中”在执行结束后过时清掉；429 配额提示仍然有效，予以保留
     setActionError((prev) => (prev.includes('还在执行中') ? '' : prev))
     if (watching.current) {
@@ -247,8 +247,9 @@ function RunView({
   async function onRegenerate() {
     const version = getSessionVersion()
     setActionError('')
+    let attemptNo: number
     try {
-      await regenerate(run.id)
+      attemptNo = (await regenerate(run.id)).attempt_no
     } catch (e) {
       if (getSessionVersion() !== version) {
         return
@@ -265,7 +266,7 @@ function RunView({
     watching.current = true // 这次执行结束时要刷新左侧列表
     onRunsChanged() // 列表里这道题变回“执行中”
     onQuotaChanged()
-    reopen()
+    reopen(attemptNo)
   }
 
   /**
@@ -301,7 +302,7 @@ function RunView({
     if (!res.cancelled && (res.status === 'queued' || res.status === 'running')) {
       watching.current = true
       refreshMeta()
-      reopen()
+      reopen((targetNo ?? 0) + 1)
     }
   }
 
@@ -430,11 +431,13 @@ function RunView({
   // 输入框：这一轮跑完了是追问；还在跑就先等着；自训模型、第一轮就没跑完的，只能另问一道新题
   // 历史事件还没补发完时也先等着：追问会把这一轮的内容直接留在上面，不能是半截的
   const replaying = !tailAttempt || isUnfinished(tailAttempt.status)
-  const followUp = canFollowUp && !isActive && !unknown && !replaying
-  const composer = canFollowUp && !isActive
+  const followUp = canFollowUp && !run.documents_gone && !isActive && !unknown && !replaying
+  const composer = canFollowUp && !run.documents_gone && !isActive
     ? { conversationId, placeholder: '接着追问…', disabled: !followUp }
     : isActive || unknown
       ? { disabled: true, placeholder: latest?.status === 'waiting' ? '先确认清单；查完后可以接着问' : '等这一轮结束后再接着问' }
+      : run.documents_gone
+        ? { placeholder: '这里查的文件已经到期、删除或换了新版，不能接着追问，可以问一道新题' }
       : run.rounds.length > 1
         ? { disabled: true, placeholder: '这一轮没有跑完，重新生成后可以接着追问' }
         : {}
@@ -478,7 +481,7 @@ function RunView({
           <section className={earlier ? 'round' : 'round is-shown'}>
             <Ask question={run.question} at={run.created_at} first={run.turn_no === 1} />
             {understood?.research && run.turn_no === 1 && run.kind === 'qa' && (
-              <ResearchHint question={run.question} onCreated={onCreated} />
+              <ResearchHint question={run.question} documentIds={run.document_ids} onCreated={onCreated} />
             )}
             {attempts.map((attempt) => {
               const isLatest = attempt === latest

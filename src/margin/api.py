@@ -380,6 +380,7 @@ class RunDetail(BaseModel):
     turn_no: int  # 这是对话的第几轮
     rounds: list[RoundOut]  # 这个对话的全部轮次，按先后排
     can_follow_up: bool  # 这一轮跑完了，可以接着追问
+    documents_gone: bool  # 选的文件到期、删除或换了新版，不能追问和重新生成
     status: str
     created_at: datetime
     attempts: list[AttemptOut]

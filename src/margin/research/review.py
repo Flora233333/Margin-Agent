@@ -359,7 +359,7 @@ def to_confirm(
     scans = {e["no"]: e for e in entries
              if e["from_scan"] and e["no"] in used and _numbers(e["value"])}
     found += [{"kind": "scan", "basis": [no],
-               "problem": f"{_name(e)}来自扫描页，两次识别的结果不一样"} for no, e in scans.items()]
+               "problem": f"{_name(e)}来自扫描页，可能认错，请看原页"} for no, e in scans.items()]
     found += [{"kind": "dispute", "text": issue["text"], "problem": issue["problem"],
                "answer": issue.get("answer", ""), "basis": issue["basis"]} for issue in unsettled]
     return found

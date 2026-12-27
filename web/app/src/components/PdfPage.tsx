@@ -113,7 +113,8 @@ export function PdfPage({ documentId, title, quote, regions, onClose }: Props) {
         setPageNo(found)
       }
     }
-    open().catch(() => current && setError('这份文件暂时打不开，请稍后重试'))
+    open().catch((e: { status?: number }) => current && setError(
+      e.status === 404 ? '这份文件已经到期或删除，看不了原页了' : '这份文件暂时打不开，请稍后重试'))
     return () => {
       current = false
       void task.destroy()

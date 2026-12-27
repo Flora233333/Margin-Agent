@@ -65,8 +65,9 @@ def evidence_text(summary: list[dict[str, Any]]) -> str:
         for e in item["evidence"]:
             value = f"{e['value']} {e['unit']}" if e["unit"] else e["value"]
             basis = "" if e["basis"] == "未写明" else f"{e['basis']}口径｜"
+            scan = "（扫描页上认出来的，没有核对过）" if e["from_scan"] else ""
             lines.append(f"[{e['no']}] {e['subject']}｜{e['metric']}｜{e['period']}｜"
-                         f"{basis}{value}")
+                         f"{basis}{value}{scan}")
             # 表格里的一行还有别的期间，不给，免得抄错列；文字结论的 value 就是原文
             if not e["match"].startswith("|") and e["value"] != e["match"]:
                 lines.append(f"    原文：{e['match']}")

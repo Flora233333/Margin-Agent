@@ -3,7 +3,7 @@
  */
 
 import { expect } from '@playwright/test'
-import { collectErrors, fixture, loginAs, MOCK_API, test } from './support'
+import { collectErrors, fixture, loginAs, MOCK_API, test, waitSettled } from './support'
 
 const pdf = (name: string) => ({ name, mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4') })
 
@@ -28,6 +28,13 @@ test('上传后自动显示解析进度，解析完能拿它提问，而且只�
   const sent = await (await page.request.get(`${MOCK_API}/__document_ids/${id}`)).json()
   expect(sent).toHaveLength(1)
   expect(sent[0]).toBeGreaterThanOrEqual(900)
+
+  // 查完以后文件删掉了：再输入的问题会是一道新题、查的是公共文档，要先说明白
+  await waitSettled(page)
+  await expect(page.locator('textarea')).toHaveAttribute('placeholder', '接着追问…')
+  await page.request.delete(`/api/documents/${sent[0]}`)
+  await page.reload()
+  await expect(page.locator('textarea')).toHaveAttribute('placeholder', /已经到期、删除.*问一道新题/)
   expect(errors).toEqual([])
 })
 

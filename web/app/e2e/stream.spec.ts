@@ -174,6 +174,22 @@ test('执行中点“重新生成”被拒绝并提示；结束后再点，第 2
   await expect(page.locator('.answer.is-earlier .answer-foot')).toHaveCount(0)
 })
 
+test('点“重新生成”后第一次连接就断了：接着重连，看得到第 2 次执行，不停在旧结果上', async ({ page }) => {
+  await submit(page, 'regenerated')
+  await waitSettled(page)
+  let failed = false
+  await page.route('**/api/runs/*/events**', (route) => {
+    if (failed) {
+      return route.continue()
+    }
+    failed = true
+    return route.fulfill({ status: 502 })
+  })
+  await page.getByRole('button', { name: '重新生成' }).click()
+  await expect(page.locator('.attempt')).toHaveCount(2, { timeout: 15_000 })
+  expect(failed).toBe(true)
+})
+
 test('执行失败：显示原因，不显示回答区', async ({ page }) => {
   await submit(page, 'failed')
   await expect(page.locator('.failure')).toContainText('模型网关返回错误（HTTP 500）', { timeout: 15_000 })

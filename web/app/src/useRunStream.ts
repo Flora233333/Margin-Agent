@@ -1,5 +1,5 @@
 /*
- * 订阅一道题的事件流（SSE），返回合并好的时间线。用法：const { timeline, connection } = useRunStream(runId, ...)
+ * 订阅一道题的事件流（SSE），返回合并好的时间线。用法：const { timeline, connection } = useRunStream(runId, 已经有几次执行, ...)
  * 一个组件实例只对应一个 runId（RunPage 用 key={runId} 保证换题时整个重建）。
  *
  * EventSource 是浏览器自带的 SSE 客户端，它自己会断线重连，并在请求头 Last-Event-ID 里带上最后收到的 id。
@@ -13,7 +13,8 @@
  *   3. 半死的连接：API 进程被杀时，中间的代理不一定把浏览器这一侧的连接关掉（M2 联调时 Vite 代理就是这样），
  *      浏览器以为连接还在，永远等下去，也不会触发重连。服务端空闲时每 10 秒发一个心跳（event: ping），
  *      所以超过 25 秒什么都没收到，就认定连接已断，关掉重建。
- *   4. 重新打开：用户点“重新生成”时流已经关了，reopen() 新建一个，同样从 lastSeq 之后接收。
+ *   4. 重新打开：用户点“重新生成”时流已经关了，reopen(第几次执行) 新建一个，同样从 lastSeq 之后接收。
+ *      新的执行还没出现时，时间线上最后一次执行是旧的、已经结束的：这时断线要重连，不能当成正常结束。
  * 另外返回 caughtUp：服务端补发完历史事件时发 event: caught_up，之后到的才是“正在发生”的。
  * 执行中刷新页面，历史事件一下子全部到达，界面上要区分回放和实时的地方用它（例如新来源卡片的连线）。
  */
@@ -43,17 +44,19 @@ const SILENCE_MS = 25_000 // 服务端心跳间隔 10 秒（api.py 的 SSE_FALLB
 // connecting：正在建立；open：已连上；retrying：断了，正在重连；closed：执行结束，已主动关闭
 export type Connection = 'connecting' | 'open' | 'retrying' | 'closed'
 
-export function useRunStream(runId: number, onSettled: () => void) {
+export function useRunStream(runId: number, attempts: number, onSettled: () => void) {
   const [timeline, setTimeline] = useState<Timeline>(EMPTY_TIMELINE)
   const [connection, setConnection] = useState<Connection>('connecting')
   const [generation, setGeneration] = useState(0) // 加 1 就重新打开一个 EventSource
   const [caughtUp, setCaughtUp] = useState(false)
   // 事件处理函数里要读“最新的”时间线（判断是否已结束、从哪个 seq 接上），state 在下次渲染前读不到新值，所以另存一份在 ref 里
   const timelineRef = useRef(EMPTY_TIMELINE)
+  const awaited = useRef(attempts) // 在等第几次执行的事件：前面几次的结束都不算结束
   // 回调也存进 ref：每次渲染传进来的是新函数，但不应该因此关掉重开 EventSource
   const onSettledRef = useRef(onSettled)
   useEffect(() => {
     onSettledRef.current = onSettled
+    awaited.current = Math.max(awaited.current, attempts)
   })
 
   useEffect(() => {
@@ -99,7 +102,8 @@ export function useRunStream(runId: number, onSettled: () => void) {
         setCaughtUp(true)
       })
       source.onerror = () => {
-        if (isSettled(timelineRef.current)) {
+        const latest = timelineRef.current.attempts.at(-1)
+        if (latest && latest.no >= awaited.current && isSettled(timelineRef.current)) {
           clearTimeout(silenceTimer)
           source.close() // 第 1 件事：正常结束
           setConnection('closed')
@@ -125,7 +129,8 @@ export function useRunStream(runId: number, onSettled: () => void) {
     }
   }, [runId, generation])
 
-  const reopen = useCallback(() => {
+  const reopen = useCallback((attemptNo: number) => {
+    awaited.current = attemptNo
     setConnection('connecting')
     setGeneration((g) => g + 1)
   }, [])

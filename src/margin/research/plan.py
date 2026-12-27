@@ -27,6 +27,7 @@ REPORT_PERIOD = re.compile(r"[^\n]{0,30}报告期[^\n]{0,20}指[^\n]{0,80}")
 TABLE_PERIOD = re.compile(r"20\d\d(?:年(?:度|\d{1,2}[-—–~至]\d{1,2}月|\d{1,2}月(?:\d{1,2}日|末))?"
                           r"|[-.]\d{1,2}[-.]\d{1,2})")
 
+COMPANY = re.compile(r"(?<![一-鿿])[一-鿿（）]{2,20}?有限(?:责任)?公司")
 
 # 重组报告书里有三套报表：上市公司自己的、标的公司的、备考合并的（假设交易已经完成编出来的）。
 # 不点名的话，子 Agent 会拿备考合并的营业收入当成公司的
@@ -75,7 +76,10 @@ def _describe(corpus: Corpus, doc_ids: list[str]) -> str:
         blocks = corpus.by_doc[doc_id]
         period = next((m.group(0) for block in blocks
                        if (m := REPORT_PERIOD.search(block["text"]))), "（没有找到）")
+        # 封面上的公司名常是一张图片，开头里看不到，只好从正文里数
+        companies = Counter(name for block in blocks for name in COMPANY.findall(block["text"]))
         parts.append(f"候选 {no}：{corpus.name_of(doc_id)}\n开头：{blocks[0]['text'][:300]}\n"
+                     f"文中出现最多的公司：{'、'.join(n for n, _ in companies.most_common(4))}\n"
                      f"报告期的定义：{period}\n"
                      f"表格里最常见的期间：{'、'.join(_table_periods(blocks)) or '（没有）'}")
     return "\n\n".join(parts)

@@ -52,6 +52,21 @@ margin 有两个意思：一是页边，读书人在这里批注；二是金融�
 - **实时进度**：通过 SSE 推送思考过程和执行步骤，断线后从上次的位置继续。
 - **多用户**：登录隔离、每小时配额、按用户公平排队，任务可随时取消。
 - **模型可切换**：接入 DeepSeek、GLM，或用 vLLM 部署的自训 Qwen3.5-4B。
+- **看得到出处**：点击引用，打开 PDF 原页，并标出引用的那一句。
+
+## 深度调研
+
+要看一家公司的财务状况和主要风险，一个问题问不完。深度调研把它拆成一张清单，逐项查原文，写成一份能逐句核对的初稿：
+
+1. **列清单**：给出要查的文档和要查的项目（盈利、偿债、现金流、有息债务等），由你确认或增减后再开始。
+2. **分头查**：每一项由一个子 Agent 查原文，几项同时进行。子 Agent 用自训的 4B 模型，长原文都由它读。
+3. **写初稿**：主模型只看整理好的证据，写出带引用的初稿；比率由程序计算。
+4. **逐句审核**：程序核对每个数字，另开的审核模型核对说法。有问题的句子打回去改写、删除或补查，谈不拢的列出来请你核对。
+
+写完可以接着追问，也可以上传自己的 PDF 来查。上传的文件只有本人可见，7 天后自动删除，也可以随时删除。
+
+10 份募集说明书和重组报告书各写一份初稿，事先从原文整理的 80 个财务数字全部找到；从确认清单到写完，中位 298 秒。
+这是功能验收，样本少，不代表准确率。
 
 ## 实测结果
 
@@ -153,7 +168,14 @@ flowchart LR
    - 准备段落文件 `blocks.jsonl`、文档清单 `manifest.json` 和实体别名表 `entity_alias_catalog.jsonl`。前两个由下方脚本导入 PostgreSQL 一次；别名表仍是文件，`compose.yaml` 把相邻目录 `../finetune/data` 只读挂载到 `worker` 容器 `/data:ro`（宿主机直接跑脚本时读 `.env` 的 `MARGIN_ALIAS_PATH`）；
    - 查询向量服务二选一：本机 CPU（`.env.example` 的默认值，把 `Qwen3-Embedding-0.6B-Q8_0.gguf` 放入 `models/`），或 GPU 服务器上同参数的 llama.cpp（改 `.env` 的 `MARGIN_COMPOSE_EMBEDDING_URL`）；
    - 准备离线预计算的文档块向量 Chroma 持久化目录（集合 `afacpt_canonical_blocks_v1`，默认路径 `.cache/chroma/rc6-local-qwen3emb06b-q8_0-v2/chroma`），供下方脚本一次性导入 PostgreSQL `pgvector`。
-3. **本地 Python 环境**（含一次性向量导入可选组 `dense` 与开发测试组 `dev`）：
+   - 点引用打开原页需要公共文档的 PDF：放进一个目录，填 `.env` 的 `MARGIN_PUBLIC_FILES_DIR` 和 `MARGIN_COMPOSE_PUBLIC_FILES`。
+3. **深度调研和上传（可选）**：
+   - 上面的导入脚本只给普通问答用。深度调研按名字认公共文档，需要再用 `scripts/rebuild_documents.py` 依次执行 `load`、`activate --version 2`、`name`：
+     写入 MinerU 的解析结果和 PDF 路径、切换到新版、写上给人看的文件名（用法见脚本开头）。只上传自己的 PDF 来查，可以不做；
+   - 主模型用能一轮调用多个工具的接口，例如 DeepSeek 官方接口（地址 `https://api.deepseek.com`，模型 `deepseek-flash`）；
+   - 子 Agent 默认也用主模型。有自训模型时，填 `MARGIN_LOCAL_MODELS` 和 `MARGIN_RESEARCH_SUB_MODEL`；
+   - 开放上传需要一个 MinerU 接口服务（`mineru-api`）：填 `MARGIN_COMPOSE_MINERU_URL`，并在 `COMPOSE_PROFILES` 里加上 `upload`，解析进程才会启动。
+4. **本地 Python 环境**（含一次性向量导入可选组 `dense` 与开发测试组 `dev`）：
    ```bash
    conda env create -f environment.yml
    conda run -n margin python -m pip install -e ".[dense]" --group dev
@@ -193,10 +215,16 @@ conda run -n margin --no-capture-output python scripts/create_user.py dev
 
 ```text
 src/margin/
-  harness/       Agent 十工具循环、提示词协议（rc6c / rc6c_v2）、每步断点快照与单轮重做
+  harness/       Agent 十工具循环、提示词协议（rc6c / rc6c_v2 / multi_tool）与单轮重做
+  graph/         用 LangGraph 执行普通问答：断点存 PostgreSQL，旧 Worker 醒来写不进断点
+  research/      深度调研：列清单、分项查找、整理证据、写初稿、逐句审核
+  ingest/        解析结果切成段落；解析进程（领取上传的 PDF、调用 MinerU、写库、补向量）
   retrieval/     BM25 + 实体别名 + pgvector 向量三路 RRF 检索（30s 端到端截止预算）
   llm/           OpenAI 兼容流式客户端（180s 硬截止、0.5s 可中断读片、TTFT 采集）
   api.py         FastAPI 接口（认证、幂等交题、按需瘦身详情、取消、双层 SSE 流、/metrics）
+  budget.py      深度调研的 token 预算（先扣后发）与每人每天的额度
+  conversation.py  追问：把前面几轮的上下文接到新问题前面
+  uploads.py     保存、删除、到期清理用户上传的文件
   runs.py        事务 Outbox、配额行锁、幂等键比对、REPEATABLE READ 事件补发
   lease.py       租约 + lease_epoch 围栏、5s 监督者心跳（预算停租 + 60s 自杀）、同事务切备用模型、免围栏记账
   semaphore.py   Redis ZSET + Lua 带 TTL 分布式并发信号量、第一顺位退牌与 L1 退避重试
@@ -207,7 +235,7 @@ src/margin/
 deploy/          Nginx 反代配置、Prometheus 抓取与 16 条告警规则（含 promtool 单测）、Grafana Provisioning 大盘
 scripts/         建账号、导向量、在线评测回放（eval_replay.py）、真实工具协议假网关与 Locust 压测套件
 web/             React + TypeScript 前端应用（web/app）、多阶段 Dockerfile 与交互设计稿（web/design）
-migrations/      Alembic 数据库迁移脚本（0001 ~ 0012）
+migrations/      Alembic 数据库迁移脚本（0001 ~ 0016）
 review/          全链路运行导图、M1.6~M6 逐提交代码导读与可视化阶段报告 HTML
 ```
 
@@ -239,10 +267,11 @@ docker compose up -d --remove-orphans --wait
 
 ## 深入阅读
 
-- **架构与决策主文档**：[docs/PLAN.md](docs/PLAN.md)（架构设计与里程碑蓝图） · [docs/DECISIONS.md](docs/DECISIONS.md)（`D1`～`D36` 全部技术选型与取舍记录） · [STATUS.md](STATUS.md)（各阶段实测基线与演进台账）
+- **架构与决策主文档**：[docs/PLAN.md](docs/PLAN.md)（架构设计与里程碑蓝图） · [docs/DECISIONS.md](docs/DECISIONS.md)（`D1`～`D37` 全部技术选型与取舍记录） · [STATUS.md](STATUS.md)（各阶段实测基线与演进台账）
 - **五分钟串起整条调用链**：[review/01_运行链路.md](review/01_运行链路.md)
 - **分里程碑逐提交代码导读**：[review/02_代码导读/README.md](review/02_代码导读/README.md)
   - [M1.6 投递与对账改造](review/02_代码导读/M1.6_投递与对账改造.md) · [M3a 登录和隔离](review/02_代码导读/M3a_登录和隔离.md) · [M3b 多用户资源治理](review/02_代码导读/M3b_治理.md) · [M4 可靠性与断点接管](review/02_代码导读/M4_可靠性.md) · [M5 评测回放与开发者视图](review/02_代码导读/M5_评测回放与开发者视图.md) · [M6 部署压测与监控交付](review/02_代码导读/M6_部署压测与监控交付.md)
+- **深度调研**：[docs/plans/deep_research_plan.md](docs/plans/deep_research_plan.md)（完整方案） · `review/深度调研_阶段报告.html`
 - **交互式阶段报告（本地浏览器打开）**：`review/M1.6_阶段报告.html` ～ `review/M6_阶段报告.html`
 
 <br>

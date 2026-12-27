@@ -21,7 +21,7 @@ dependencies = [
     # 统一读配置：环境变量 / .env -> 有类型的 Settings 对象（D18）
     "pydantic-settings>=2.4",
     # ORM + 连接池；Alembic 管数据库结构的版本（迁移脚本）
-    "sqlalchemy>=2.0",
+    "sqlalchemy>=2.1",
     "alembic>=1.13",
     # HTTP 接口；uvicorn 是运行它的 ASGI 服务器
     "fastapi>=0.115",

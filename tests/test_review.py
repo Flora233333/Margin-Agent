@@ -88,7 +88,7 @@ def test_same_sentence_twice_keeps_its_own_place():
 
 
 def test_only_real_conflicts_in_the_source_are_left_to_the_user():
-    """同一个指标原文有两个数、扫描页上两次认得不一样，要用户自己核对；
+    """同一个指标原文有两个数、数字来自没认准的扫描页，要用户自己核对；
     口径不同、期间不同、只是一处写得粗一处写得细的，都不算冲突。"""
     evidence = [
         entry(1, "营业收入", "803,500.20", "万元", "2024 年度"),

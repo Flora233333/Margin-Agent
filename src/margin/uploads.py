@@ -142,32 +142,56 @@ def clean(engine: Engine, upload_dir: Path) -> None:
 
 
 def _erase_source(conn: Connection, document_id: int, doc_key: str) -> None:
-    """抹掉任务里存的原文：读这份文件得到的工具结果，和留给追问的上下文。读公共文档的不动。"""
+    """抹掉任务里存的原文：读这份文件得到的工具结果、引用的前后文，和留给追问的上下文。
+
+    引用的那一句、那一行留着，历史回答还能看出依据是什么。读公共文档的不动。
+    """
     attempts = (select(Attempt.id).join(Run, Run.id == Attempt.run_id)
                 .where(Run.document_ids.contains([document_id])))
     mentioned = f'%"{doc_key}"%'
     steps = conn.execute(select(StepRow.id, StepRow.tool_name, StepRow.result).where(
-        StepRow.attempt_id.in_(attempts), StepRow.tool_name.in_(SOURCE_TOOLS),
-        cast(StepRow.result, Text).like(mentioned))).all()
+        StepRow.attempt_id.in_(attempts), cast(StepRow.result, Text).like(mentioned))).all()
     for id_, tool_name, result in steps:
         conn.execute(update(StepRow).where(StepRow.id == id_)
                      .values(result=_erased(tool_name, result, doc_key)))
     events = conn.execute(select(Event.id, Event.payload).where(
         Event.run_id.in_(select(Run.id).where(Run.document_ids.contains([document_id]))),
-        Event.type == "step", Event.payload["tool_name"].astext.in_(SOURCE_TOOLS),
-        cast(Event.payload["result"], Text).like(mentioned))).all()
+        cast(Event.payload, Text).like(mentioned))).all()
     for id_, payload in events:
-        erased = _erased(payload["tool_name"], payload["result"], doc_key)
-        conn.execute(update(Event).where(Event.id == id_).values(payload=payload | {
-            "result": erased}))
-    conn.execute(update(Attempt).where(Attempt.id.in_(attempts)).values(context=None))
+        if "tool_name" in payload:
+            erased = payload | {
+                "result": _erased(payload["tool_name"], payload["result"], doc_key)}
+        else:
+            erased = _without_surroundings(payload, doc_key)
+        conn.execute(update(Event).where(Event.id == id_).values(payload=erased))
+    finals = conn.execute(select(Attempt.id, Attempt.final).where(Attempt.id.in_(attempts))).all()
+    for id_, final in finals:
+        conn.execute(update(Attempt).where(Attempt.id == id_).values(
+            context=None, final=_without_surroundings(final, doc_key)))
 
 
 def _erased(tool_name: str, result: dict[str, Any], doc_key: str) -> dict[str, Any]:
-    if tool_name != "search_docs":  # 其他工具一次只读一份文件
+    if tool_name not in SOURCE_TOOLS:
+        return _without_surroundings(result, doc_key)
+    if tool_name != "search_docs" or not result["ok"]:  # 其他工具一次只读一份文件
         return ERASED
     kept = [row for row in result["data"]["results"] if row["doc_id"] != doc_key]
     return {**result, "data": {**result["data"], "results": kept}}
+
+
+def _without_surroundings(value: Any, doc_key: str) -> Any:
+    """去掉引用里的前后文（before、after），它们是给审核和右栏看的大段原文。
+
+    同样的证据存在好几处：整理证据的步骤、最终结果和对应的事件，所以不管在第几层都找出来。
+    """
+    if isinstance(value, list):
+        return [_without_surroundings(item, doc_key) for item in value]
+    if not isinstance(value, dict):
+        return value
+    cleaned = {key: _without_surroundings(item, doc_key) for key, item in value.items()}
+    if value.get("doc_id") == doc_key and "before" in value:
+        cleaned |= {"before": "", "after": ""}
+    return cleaned
 
 
 def clean_orphans(engine: Engine, upload_dir: Path) -> None:

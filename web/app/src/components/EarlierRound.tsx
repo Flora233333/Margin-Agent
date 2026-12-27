@@ -59,7 +59,7 @@ export function EarlierRound({ finished, ...props }: Props) {
 function LoadedRound(props: Omit<Props, 'finished'>) {
   const { run_id } = props.round
   const [run, setRun] = useState<RunDetail>()
-  const { timeline } = useRunStream(run_id, () => {})
+  const { timeline } = useRunStream(run_id, run?.attempts.length ?? 1, () => {})
   useEffect(() => {
     getRun(run_id, { includeSteps: false }).then(setRun, (e) => console.warn('前面一轮加载失败', e))
   }, [run_id])

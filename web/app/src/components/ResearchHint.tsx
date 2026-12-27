@@ -7,7 +7,13 @@ import { useEffect, useRef, useState } from 'react'
 import { ApiError, createRun, getSessionVersion } from '../api'
 import { Icon } from './Icons'
 
-export function ResearchHint({ question, onCreated }: { question: string; onCreated: (runId: number) => void }) {
+interface Props {
+  question: string
+  documentIds: number[] | null // 原来那道题选了自己上传的文件，转成调研后也只查它
+  onCreated: (runId: number) => void
+}
+
+export function ResearchHint({ question, documentIds, onCreated }: Props) {
   const [hidden, setHidden] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
@@ -31,7 +37,8 @@ export function ResearchHint({ question, onCreated }: { question: string; onCrea
     setSubmitting(true)
     setError('')
     try {
-      const { run_id } = await createRun({ question, kind: 'research' }, key.current)
+      const { run_id } = await createRun(
+        { question, kind: 'research', document_ids: documentIds ?? undefined }, key.current)
       if (getSessionVersion() === version && mounted.current) {
         onCreated(run_id)
       }

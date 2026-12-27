@@ -115,7 +115,7 @@ def research_context(question: str, state: dict[str, Any]) -> dict[str, Any]:
 
 
 def _process(state: dict[str, Any]) -> str:
-    """查了哪几项，审核提过什么意见、各是怎么处理的。"""
+    """查了哪几项，审核提过什么意见、各是怎么处理的，还有哪些没定下来。"""
     lines = [f"这次调研查了：{'、'.join(item['name'] for item in state['items'])}。"]
     if state["handled"]:
         lines.append("初稿写好后逐句审核过，提过的意见和处理：")
@@ -123,6 +123,13 @@ def _process(state: dict[str, Any]) -> str:
         done = {"rewrite": f"改成“{r['new_text']}”", "delete": "删掉了这句",
                 "rebut": "不同意，保留原句"}[r["action"]]
         lines.append(f"- 原句“{r['text']}”\n  意见：{r['problem']}\n  处理：{done}。{r['reason']}")
+    written = state["written"]
+    if written.get("to_confirm"):
+        lines.append("还没定下来、已经请用户自己核对的：")
+    for c in written.get("to_confirm", []):
+        lines.append(f"- {c.get('text', '')}{c['problem']}{c.get('answer', '')}")
+    if written.get("review", {}).get("failed"):
+        lines.append("最后一轮审核没有完成，只核对了数字。")
     return "\n".join(lines)
 
 
