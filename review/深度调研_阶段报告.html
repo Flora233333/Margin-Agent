@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>深度调研 · 阶段报告</title>
+<style>
+:root {
+  --bg: #fbfaf7; --fg: #1f2328; --muted: #656d76; --card: #ffffff; --border: #d8dee4;
+  --code-bg: #f3f2ee; --hl: #fff1b8;
+  --disp: #2563eb; --disp-bg: #e8effd;
+  --worker: #15803d; --worker-bg: #e6f4ea;
+  --mq: #c2410c; --mq-bg: #fdeee5;
+  --pg: #7c3aed; --pg-bg: #f1eafd;
+  --web: #0e7490; --web-bg: #e0f4f8;
+  --warn: #b91c1c; --warn-bg: #fdecec;
+  --old: #8a8f98; --old-bg: #f0f1f3;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #16181c; --fg: #e6e6e6; --muted: #9aa3ad; --card: #1e2126; --border: #343a42;
+    --code-bg: #23272e; --hl: #4a4020;
+    --disp: #7aa7ff; --disp-bg: #1d2a44; --worker: #5fd08a; --worker-bg: #183224;
+    --mq: #ff9a63; --mq-bg: #3a2418; --pg: #b79cff; --pg-bg: #2a2140;
+    --web: #5cc8dc; --web-bg: #173238; --warn: #ff7b7b; --warn-bg: #3d1e1e;
+    --old: #9aa3ad; --old-bg: #262a30;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #16181c; --fg: #e6e6e6; --muted: #9aa3ad; --card: #1e2126; --border: #343a42;
+  --code-bg: #23272e; --hl: #4a4020;
+  --disp: #7aa7ff; --disp-bg: #1d2a44; --worker: #5fd08a; --worker-bg: #183224;
+  --mq: #ff9a63; --mq-bg: #3a2418; --pg: #b79cff; --pg-bg: #2a2140;
+  --web: #5cc8dc; --web-bg: #173238; --warn: #ff7b7b; --warn-bg: #3d1e1e;
+  --old: #9aa3ad; --old-bg: #262a30;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg);
+  font: 15px/1.75 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+main { max-width: 1080px; margin: 0 auto; padding: 32px 16px 80px; }
+h1 { font-size: 26px; margin: 0 0 4px; }
+h2 { font-size: 21px; margin: 52px 0 12px; padding-top: 14px; border-top: 1px solid var(--border); }
+h3 { font-size: 17px; margin: 28px 0 8px; }
+h4 { font-size: 15px; margin: 14px 0 6px; }
+p { margin: 8px 0; }
+.sub { color: var(--muted); margin: 0 0 16px; }
+a { color: var(--disp); }
+code { font-family: "Cascadia Code", Consolas, monospace; font-size: 13px;
+  background: var(--code-bg); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+pre { background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px;
+  padding: 12px 14px; overflow-x: auto; font: 13px/1.6 "Cascadia Code", Consolas, monospace; margin: 8px 0; }
+pre .c { color: var(--muted); }
+table { border-collapse: collapse; width: 100%; margin: 10px 0; font-size: 13.8px; }
+th, td { border: 1px solid var(--border); padding: 6px 9px; text-align: left; vertical-align: top; }
+th { background: var(--code-bg); font-weight: 600; }
+.wrap { overflow-x: auto; }
+.card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px 18px; margin: 14px 0; }
+.lead { border-left: 4px solid var(--disp); font-size: 15.5px; }
+.note { background: var(--warn-bg); border-left: 4px solid var(--warn); padding: 10px 14px; border-radius: 6px; margin: 12px 0; }
+.good { background: var(--worker-bg); border-left: 4px solid var(--worker); padding: 10px 14px; border-radius: 6px; margin: 12px 0; }
+.info { background: var(--disp-bg); border-left: 4px solid var(--disp); padding: 10px 14px; border-radius: 6px; margin: 12px 0; }
+.tag { display: inline-block; font-size: 12px; padding: 0 7px; border-radius: 10px; font-weight: 600; white-space: nowrap; line-height: 20px; }
+.t-disp { color: var(--disp); background: var(--disp-bg); }
+.t-worker { color: var(--worker); background: var(--worker-bg); }
+.t-mq { color: var(--mq); background: var(--mq-bg); }
+.t-pg { color: var(--pg); background: var(--pg-bg); }
+.t-web { color: var(--web); background: var(--web-bg); }
+.t-pass { color: var(--worker); background: var(--worker-bg); }
+.t-fix { color: var(--warn); background: var(--warn-bg); }
+.toc { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 3px 18px; font-size: 14px; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; margin: 14px 0; }
+.stat { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; }
+.stat b { display: block; font-size: 23px; line-height: 1.3; }
+.stat span { color: var(--muted); font-size: 13px; }
+.cols { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+@media (max-width: 760px) { .cols { grid-template-columns: 1fr; } }
+.cols .card { margin: 0; }
+.commit { display: grid; grid-template-columns: 92px 1fr; gap: 5px 14px; }
+.commit .id { font-family: "Cascadia Code", Consolas, monospace; font-size: 13px; color: var(--muted); }
+details { border: 1px solid var(--border); border-radius: 10px; background: var(--card); margin: 10px 0; }
+details > summary { cursor: pointer; padding: 10px 16px; font-weight: 600; list-style: none; }
+details > summary::-webkit-details-marker { display: none; }
+details > summary::before { content: "▸"; display: inline-block; width: 16px; color: var(--muted); transition: transform .15s; }
+details[open] > summary::before { transform: rotate(90deg); }
+details .body { padding: 0 18px 14px; }
+figure { margin: 10px 0; }
+figure img { max-width: 100%; border: 1px solid var(--border); border-radius: 8px; display: block; }
+figcaption { font-size: 13px; color: var(--muted); margin-top: 4px; }
+.kv { display: grid; grid-template-columns: 104px 1fr; gap: 4px 12px; font-size: 14px; margin: 8px 0 0 26px; }
+.kv dt { color: var(--muted); font-weight: 600; }
+.kv dd { margin: 0; }
+.check { display: flex; gap: 10px; align-items: flex-start; }
+.check input { margin-top: 6px; flex: none; width: 16px; height: 16px; }
+.check label { flex: 1; font-size: 15px; }
+.tcard { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 12px 16px; margin: 12px 0; }
+.tcard .kv dt:last-of-type, .tcard .kv dd:last-of-type { color: var(--worker); }
+@media (max-width: 640px) { .kv { grid-template-columns: 1fr; margin-left: 0; } .kv dd { margin-bottom: 6px; } }
+.small { font-size: 13px; color: var(--muted); }
+.theme { position: fixed; top: 12px; right: 12px; font-size: 13px; border: 1px solid var(--border);
+  background: var(--card); color: var(--fg); border-radius: 8px; padding: 4px 10px; cursor: pointer; z-index: 20; }
+.svg-box { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 12px; margin: 12px 0; overflow-x: auto; }
+.qa-card { background: var(--card); border: 1px solid var(--border); border-left: 4px solid var(--pg); border-radius: 10px; padding: 14px 18px; margin: 12px 0; }
+.qa-card h4 { margin: 0 0 6px; font-size: 15.5px; color: var(--fg); }
+</style>
+</head>
+<body>
+<button id="theme" class="theme" type="button">深浅色</button>
+<main>
+<h1>深度调研 · 阶段报告</h1>
+<p class="sub">分支 <code>feat/deep-research</code>，四个阶段、19 步。2026-12-28。没有合并到 main。</p>
+
+<div class="card lead">
+<p><b>一句话：</b>选一份几百页的募集说明书，说“帮我写一份调研初稿”，系统先列出要查的项目给你确认，再分头查原文，五分钟左右写出一份带引用的初稿，点引用就翻到原页；写完的初稿会先被逐句核对，有问题的句子打回去改。现在也可以上传自己的 PDF 来查。</p>
+</div>
+
+<div class="stats">
+<div class="stat"><b>80 / 80</b><span>10 份文档里事先整理好的数字全部找到（达标线 72）</span></div>
+<div class="stat"><b>10 / 10</b><span>故意改错的句子全部抓出，正确的 10 句没有误报</span></div>
+<div class="stat"><b>298 秒</b><span>从确认清单到写完初稿的中位时间</span></div>
+<div class="stat"><b>约 ¥5.5</b><span>全部付费测试花掉的钱（总预算 ¥20）</span></div>
+</div>
+
+<h2>目录</h2>
+<div class="toc">
+<a href="#use">1. 现在能做什么</a><a href="#s1">2. 第 1 阶段：文档</a><a href="#s2">3. 第 2 阶段：执行和写初稿</a>
+<a href="#s3">4. 第 3 阶段：审核</a><a href="#s4">5. 第 4 阶段：上传</a><a href="#found">6. 真跑时才发现的问题</a>
+<a href="#codex">7. Codex 审核</a><a href="#ask">8. 请你确认的取舍</a><a href="#left">9. 还没做的</a><a href="#try">10. 自己试一遍</a>
+</div>
+
+<h2 id="use">1. 现在能做什么</h2>
+<div class="svg-box">
+<svg viewBox="0 0 960 212" width="100%" style="min-width:760px" xmlns="http://www.w3.org/2000/svg" font-size="13">
+<defs><marker id="ar" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" fill="var(--muted)"/></marker></defs>
+<g fill="none" stroke="var(--muted)" stroke-width="1.4" marker-end="url(#ar)">
+<path d="M148 90H178"/><path d="M318 90H348"/><path d="M508 90H538"/><path d="M678 90H708"/><path d="M848 90H868"/>
+<path d="M778 128V196H608V130"/></g>
+<text x="693" y="190" text-anchor="middle" fill="var(--warn)" font-size="12">有问题的句子打回，最多两次</text>
+<g stroke-width="1.3">
+<rect x="10" y="52" width="138" height="76" rx="8" fill="var(--web-bg)" stroke="var(--web)"/>
+<rect x="180" y="52" width="138" height="76" rx="8" fill="var(--mq-bg)" stroke="var(--mq)"/>
+<rect x="350" y="52" width="158" height="76" rx="8" fill="var(--worker-bg)" stroke="var(--worker)"/>
+<rect x="540" y="52" width="138" height="76" rx="8" fill="var(--disp-bg)" stroke="var(--disp)"/>
+<rect x="710" y="52" width="138" height="76" rx="8" fill="var(--pg-bg)" stroke="var(--pg)"/>
+<rect x="870" y="52" width="80" height="76" rx="8" fill="var(--web-bg)" stroke="var(--web)"/></g>
+<g text-anchor="middle" fill="var(--fg)" font-weight="600">
+<text x="79" y="84">列清单</text><text x="249" y="84">你来确认</text><text x="429" y="84">分头查原文</text><text x="609" y="84">写初稿</text><text x="779" y="84">逐句审核</text><text x="910" y="84">交付</text></g>
+<g text-anchor="middle" fill="var(--muted)" font-size="11.5">
+<text x="79" y="106">DeepSeek 选文档和项目</text><text x="249" y="106">可增减，可换文档</text><text x="429" y="106">每项一个 4B 子 Agent</text><text x="609" y="106">DeepSeek 只看证据</text><text x="779" y="106">程序查数字，模型查说法</text><text x="910" y="106">可追问</text></g>
+<text x="429" y="30" text-anchor="middle" fill="var(--muted)" font-size="12">几项同时查；缺的补查一次；比率由程序算</text>
+</svg></div>
+<div class="cols">
+<figure><img src="../docs/assets/deep_research/checklist.webp" alt="确认清单" loading="lazy"><figcaption>先列清单，勾选后再开始。右栏可以换文档、加项目。</figcaption></figure>
+<figure><img src="../docs/assets/deep_research/running.webp" alt="查找中" loading="lazy"><figcaption>几项同时查，每查完一项右栏立刻更新。</figcaption></figure>
+<figure><img src="../docs/assets/deep_research/done.webp" alt="初稿" loading="lazy"><figcaption>写完的初稿，审核过程和来源都看得到。</figcaption></figure>
+<figure><img src="../docs/assets/deep_research/source.webp" alt="原页" loading="lazy"><figcaption>点引用，打开 PDF 原页并标出那一句。</figcaption></figure>
+<figure><img src="../docs/assets/deep_research/follow_up.webp" alt="追问" loading="lazy"><figcaption>写完接着追问，只写一句“那母公司口径的资产负债率呢？”就行。</figcaption></figure>
+</div>
+
+<h3>和普通问答比</h3>
+<p>同样 10 个“帮我看看这家公司”的问题，两种用法各跑一次：</p>
+<div class="wrap"><table>
+<tr><th></th><th>写出的指标</th><th>主模型读入（每份平均）</th><th>主模型写出（每份平均）</th><th>用时（中位）</th></tr>
+<tr><td><b>深度调研</b></td><td>80 / 80</td><td>3.8 万 token</td><td>4.4 万 token</td><td>298 秒</td></tr>
+<tr><td>普通问答</td><td>32 / 80，其中 3 份用完 30 轮没交答案</td><td>80.6 万 token</td><td>2.2 万 token</td><td>85 秒</td></tr>
+</table></div>
+<div class="note">这个对比说明的是<b>两种用法适合不同的问题</b>，不是谁更准：普通问答的提示词要求 300 字以内，本来就写不下 8 个数。深度调研的主模型读得少，是因为原文由自训的 4B 读，平均每份读 184 万 token，跑在自己的显卡上。样本只有 10 份，不能写成“准确率提升多少”。</div>
+
+<h2 id="s1">2. 第 1 阶段：文档（第 1～3 步）</h2>
+<p>段落原文从文件搬进数据库；60 份公共 PDF 用 MinerU 重新解析、重新切段；点引用能打开原页。</p>
+<div class="wrap"><table>
+<tr><th>检查</th><th>结果</th></tr>
+<tr><td>573 份文档、17,596 段搬进数据库</td><td>4.9 秒，向量一条不缺</td></tr>
+<tr><td>同样 20 个问题、200 次搜索和阅读，新旧代码对比</td><td>工具返回的内容逐字节相同</td></tr>
+<tr><td>自训 4B 在新版文档上跑 80 题</td><td>答对 62（旧版 61，达标线 58）</td></tr>
+</table></div>
+
+<h2 id="s2">3. 第 2 阶段：执行和写初稿（第 4～13 步）</h2>
+<p>执行层换成 LangGraph，断点存在 PostgreSQL；支持等用户确认、几个子 Agent 同时查、多轮追问、token 预算和每日额度；再加上整个写初稿的流程和前端右栏。</p>
+<div class="wrap"><table>
+<tr><th>检查</th><th>结果</th></tr>
+<tr><td>22 道录好的题、528 轮，新旧执行层对比</td><td>每轮发给模型的内容逐字相同</td></tr>
+<tr><td>在每一次写库之后真杀一次进程（普通问答 26 处、深度调研 102 处）</td><td>接手后步骤和事件不重复、不缺，存下来的模型回复不再重新请求</td></tr>
+<tr><td>10 份初稿</td><td>10/10 跑完，文档都选对。第一轮找到 71/80；修好三处问题、重跑 4 份后是 80/80</td></tr>
+<tr><td>5 个对话、10 次“那母公司呢”这类追问</td><td>答的对象 10/10 正确（达标线 9）</td></tr>
+</table></div>
+<div class="info">“71 → 80”的 9 个错，主要是重组报告书：同一个“营业收入”有上市公司自己的、标的公司的、假设交易完成后的三个数，一开始拿错了。</div>
+
+<h2 id="s3">4. 第 3 阶段：审核（第 14、15 步）</h2>
+<p>先由程序核对每句话里的数字是不是出自它自己引用的那几条证据（允许换算单位、四舍五入、算差和增长率），再另开一次对话请审核模型看说法。主模型对每条意见选改写、删掉、补查或反驳，程序只替换那几句，其他句子一个字不动。</p>
+<div class="wrap"><table>
+<tr><th>检查</th><th>结果</th></tr>
+<tr><td>10 句故意写错 + 10 句正确，跑 2 次</td><td>两次都是抓出 10/10、误报 0；抓出的都改对了</td></tr>
+<tr><td>真实初稿里抓到的错（普联软件）</td><td>初稿把同一桩诉讼写成了两起（“存在未决诉讼 489.64 万元，另有……涉案 489.64 万元”），审核指出后改成了一起</td></tr>
+</table></div>
+
+<h2 id="s4">5. 第 4 阶段：上传（第 16～19 步）</h2>
+<p>上传 PDF 后，由单独的解析进程调用 GPU 服务器上的 MinerU，切段、写库、算向量。只有本人看得到，7 天后自动删除。</p>
+<div class="cols">
+<figure><img src="../docs/assets/deep_research/upload.webp" alt="上传" loading="lazy"><figcaption>我的文件：解析到第几页，还有几天到期。</figcaption></figure>
+<figure><img src="../docs/assets/deep_research/upload_ask.webp" alt="拿它提问" loading="lazy"><figcaption>拿上传的文件提问，只在这一份里查。</figcaption></figure>
+</div>
+<p>真实验收是在本机的完整服务上、从浏览器走的：</p>
+<div class="wrap"><table>
+<tr><th>检查</th><th>结果</th></tr>
+<tr><td>连传 3 份募集说明书（253、386、273 页）</td><td>全部解析完，约 0.75 秒一页。和公共库里的同一份比，段落数完全相同（307 / 612 / 425），文字总共只差 1 个字符</td></tr>
+<tr><td>第一份解析到 80 页时，直接杀掉解析进程</td><td>重启后从第 81 页接着做，段落没有重复。同时发现排队顺序有问题，已修（见第 6 节）</td></tr>
+<tr><td>其中 2 份各写一份初稿</td><td>事先整理的 16 个数全部找到，用时 410 秒（10 项）和 260 秒（6 项）；点引用能翻到自己上传的 PDF 原页。最后用定稿的代码又写了一份，8/8，接着追问也答对了</td></tr>
+<tr><td>换一个账号</td><td>列表里没有；打开原文、删除、看对方的题都是 404；指定它提问被拒绝；问同一家公司时，只查到公共库的那一份</td></tr>
+<tr><td>任务正在用时删除</td><td>拒绝，提示先停止任务</td></tr>
+<tr><td>写完初稿后删除</td><td>PDF、段落、向量和追问用的上下文都没了；步骤和事件里读到的 187 处长段原文清掉，只剩初稿引用的短句。初稿还能看，页面说明文件已删除、不能追问</td></tr>
+</table></div>
+
+<h2 id="found">6. 真跑时才发现的问题</h2>
+<p>单元测试和集成测试都过了，真跑才暴露出来的。全部已修，多数补了测试。</p>
+<div class="wrap"><table>
+<tr><th>现象</th><th>原因</th><th>改法</th></tr>
+<tr><td>鼎捷数智的数每一项都查不到</td><td>列清单时一次看 8 份候选，把别家的“1-9 月”安到了它头上（它是 1-6 月）</td><td>用户确认文档以后，再单独认公司和报告期</td></tr>
+<tr><td>补查又读到同一张错的表</td><td>同一份文件里有子公司的同名利润表</td><td>整理证据时指出“看着像、其实不是”的段落，补查时点名避开</td></tr>
+<tr><td>正确的证据被丢掉</td><td>MinerU 把整行表头认成一个格子，7 份文档共 162 段</td><td>切段时按期间拆回各列；分不清的不猜</td></tr>
+<tr><td>重组报告书拿错营业收入</td><td>有“备考合并”和标的公司的报表</td><td>点名要上市公司自己的；带“备考、模拟、扣除”的不能顶替</td></tr>
+<tr><td>普通问答偶尔正文是空的</td><td>思考把 4,000 token 的上限用完了</td><td>上限提到 8,000</td></tr>
+<tr><td>解析进程被杀后，那份文件多等了 9 分钟</td><td>排队时“没做过的先做”，做到一半的反而排到后面</td><td>按上传时间排，只有服务连不上、等着重试的往后排</td></tr>
+<tr><td>初稿第一句写着“未找到这家公司的中文全称”</td><td>普联软件封面上的中文全称是一张图片，解析不出来</td><td>把正文里出现最多的公司名一起给模型看；15 份文档上全部认对</td></tr>
+<tr><td>文件删除后，在原来的题下面输入，变成一道查公共文档的新题</td><td>页面没有说明已经不能追问</td><td>输入框写明原因；点引用时也说明文件已删除</td></tr>
+<tr><td>来源卡片看不到引用的那个数</td><td>收起时只有 3 行，全被表头占了</td><td>收起时直接显示引用的那一行</td></tr>
+<tr><td>过程里出现 <code>upload_638</code></td><td>内部编号直接给用户看了</td><td>改成“上传的文件”“第 322 段”</td></tr>
+</table></div>
+
+<h2 id="codex">7. Codex 审核</h2>
+<p>一共 111 条意见，约 100 条照改。最有价值的是最后那次整体审核，它找到了单步审核看不出来的三处：一条报错的搜索记录会让解析进程反复崩溃；引用的前后文没有随文件删除；程序算出来的数直接用了模型写的单位，可能差一万倍。</p>
+<p>每一步写完，由 gpt-6.3-astra（high）审未提交的改动。逐条核对代码以后再决定改不改：</p>
+<div class="wrap"><table>
+<tr><th>审的内容</th><th>意见</th><th>采纳</th><th>没采纳的和原因</th></tr>
+<tr><td>第 1 步 语料搬进数据库</td><td>7</td><td>6</td><td>别名检索排除没加载的文档：当时没有停用的文档，触发不了；第 8 步做文档范围时一起处理了</td></tr>
+<tr><td>第 2、3 步 重新切段、原页</td><td>11</td><td>9</td><td>扫描页数字逐行核对：两个模型切行方式不同，对齐本身就会错。先离线评测再切换：只有开发库，随时能退回</td></tr>
+<tr><td>第 4、5 步 LangGraph</td><td>7</td><td>7</td><td></td></tr>
+<tr><td>第 6～8 步 多工具、等待确认、多轮</td><td>12</td><td>12</td><td></td></tr>
+<tr><td>第 9、10 步 停止、预算</td><td>8</td><td>8</td><td></td></tr>
+<tr><td>第 11 步 主流程</td><td>12</td><td>9.5</td><td>引用编号改排序、步骤事件去掉思考、区分模型主动放弃：都不影响结果</td></tr>
+<tr><td>第 12 步 前端</td><td>11</td><td>10</td><td>“笔记压缩”角标偶尔标错位置：只在调用明细里看得到</td></tr>
+<tr><td>第 14 步 审核打回</td><td>12</td><td>12</td><td></td></tr>
+<tr><td>第 16～18 步 上传</td><td>12</td><td>11</td><td>解析服务里的中间结果立刻删：MinerU 没有删除接口，改成只保留 10 分钟</td></tr>
+<tr><td><b>四个阶段合在一起</b></td><td>12</td><td>8 条照改，2 条改一部分</td><td>清单过期几分钟后确认要拒绝：晚几分钟没有坏处。审核模型单独配地址：两边都用 DeepSeek 官方，等真换别家再做</td></tr>
+<tr><td>上面这批修复本身</td><td>7</td><td>7</td><td></td></tr>
+</table></div>
+
+<h2 id="ask">8. 请你确认的取舍</h2>
+<h3>需要你拍板</h3>
+<div class="tcard"><div class="check"><input type="checkbox" id="q1"><label for="q1"><b>1. 每人每天 1,000 万 token，大约只够写 3～4 份初稿</b></label></div><dl class="kv">
+<dt>这是什么</dt><dd>你定的每日额度。它把自训 4B 的用量也算进去，而一份初稿里 4B 平均就要读 184 万 token。确认清单时还要先留出整份预算（10 项约 430 万），所以用到 570 万以后，10 项的清单就确认不了了。</dd>
+<dt>我选了</dt><dd>按计划实现，没有改。</dd>
+<dt>另一种</dt><dd>4B 跑在自己的显卡上，不花钱，可以不算进额度，或者单独给一个上限。</dd>
+<dt>影响</dt><dd>现在：花费和显卡占用都管得住，但重度用户下午就用完。改后：DeepSeek 的花费仍有上限，显卡可能被一个人占得久一些。</dd>
+<dt>我的建议</dt><dd>先不动。演示和面试够用；真有用户说不够，再给 4B 单独设上限。</dd></dl></div>
+<div class="tcard"><div class="check"><input type="checkbox" id="q2"><label for="q2"><b>2. 要不要合并到 main</b></label></div><dl class="kv">
+<dt>这是什么</dt><dd>代码已推送到 <code>feat/deep-research</code> 分支，没有合并。</dd>
+<dt>我选了</dt><dd>等你看过再合。</dd>
+<dt>影响</dt><dd>合并后，旧文件夹里的代码要一起更新：开发库已经升级到迁移 0016，旧代码用不了现在的库。升级前的备份在本机 <code>.cache/backup/margin_before_0016.dump</code>。</dd>
+<dt>我的建议</dt><dd>你在页面上自己走一遍（第 10 节），没问题就合并。</dd></dl></div>
+<h3>实现细节，知道就好</h3>
+<div class="tcard"><div class="check"><input type="checkbox" id="q3"><label for="q3"><b>3. 删除文件以后，回答和引用的短句还在</b></label></div><dl class="kv">
+<dt>这是什么</dt><dd>上传的文件删除或到期后，哪些东西跟着消失。</dd>
+<dt>我选了</dt><dd>删掉 PDF、段落、向量、步骤和事件里的原文、追问用的上下文；保留写好的回答、引用的短句、模型的笔记。上传页面写明了这一点。</dd>
+<dt>另一种</dt><dd>连回答一起删。</dd>
+<dt>影响</dt><dd>用户 7 天后还能看到自己的初稿；引用的短句也还在。对保密要求高的用户，需要自己把那道题也删掉，现在没有删题的按钮。</dd>
+<dt>我的建议</dt><dd>同意现在的做法。</dd></dl></div>
+<div class="tcard"><div class="check"><input type="checkbox" id="q4"><label for="q4"><b>4. 审核模型和写初稿的是同一个模型</b></label></div><dl class="kv">
+<dt>这是什么</dt><dd>你定的“两个都用 DeepSeek”。审核单独开对话，只看初稿和证据，不看写稿时的思考。</dd>
+<dt>我选了</dt><dd><code>deepseek-flash</code>，用 <code>MARGIN_RESEARCH_REVIEW_MODEL</code> 可以换。</dd>
+<dt>另一种</dt><dd>换一家的模型审，更不容易犯同样的错。</dd>
+<dt>影响</dt><dd>20 句测试里 10/10、误报 0，暂时看不出需要换；但样本很小。</dd>
+<dt>我的建议</dt><dd>不换。</dd></dl></div>
+<div class="tcard"><div class="check"><input type="checkbox" id="q5"><label for="q5"><b>5. 解析服务和 4B 模型都在 GPU 服务器上，断了就用不了上传</b></label></div><dl class="kv">
+<dt>这是什么</dt><dd>你定的“本机不装 MinerU”。容器经 SSH 转发访问服务器。</dd>
+<dt>我选了</dt><dd>MinerU 连不上：文件留在队列里，恢复后自动继续。4B 连不上：子 Agent 改用 DeepSeek。向量服务连不上：只用关键词搜。</dd>
+<dt>影响</dt><dd>4B 断开时调研照常能做，但原文都要由 DeepSeek 读，花费会比现在的每份一两角高不少（没有实测）。</dd>
+<dt>我的建议</dt><dd>同意现在的做法。演示前先把三个服务开起来。</dd></dl></div>
+<h3>实验里看到的，不用现在处理</h3>
+<div class="card"><ul>
+<li>个别文档的表头被 MinerU 切坏（华亚智能），会丢少量证据；初稿里会写“未找到”，不会写错。</li>
+<li>C3 偶尔用完 30 轮还没交卷，已读到的内容仍会整理成证据，右栏标“没有查完”。</li>
+<li>所有数字都来自小样本（10 份文档、20 句话、10 次追问），只能说明功能正常。</li>
+</ul></div>
+
+<h2 id="left">9. 还没做的</h2>
+<div class="card"><ul>
+<li>逐文件的代码导读（<code>review/02_代码导读/</code> 里以前每个里程碑都有一份）。这次改动大，等你看完功能、确定要合并再写，免得白写。</li>
+<li>PDF 以外的格式、图片和图表里的内容：计划里定了先不做。</li>
+<li>几个子 Agent 之间共享发现（计划 2.3），跨对话的长期记忆：都是计划里写明的以后再做。</li>
+</ul></div>
+
+<h2 id="try">10. 自己试一遍</h2>
+<div class="card">
+<ol>
+<li>先在 GPU 服务器上开三个服务：自训 4B、向量、MinerU，再在 WSL 里建好 SSH 转发。</li>
+<li>在 WSL 里启动容器：
+<pre>docker compose -p margin-agent -f compose.yaml -f outputs/compose.local.yaml up -d --build</pre></li>
+<li>打开 <code>http://localhost:8080</code>，登录后点“深度调研”，输入“帮我对本川智能做一份调研初稿”。</li>
+<li>左侧栏的文件图标进入“我的文件”，可以上传 PDF。</li>
+</ol>
+</div>
+</main>
+<script>
+document.getElementById('theme').onclick = () => {
+  const r = document.documentElement, dark = r.dataset.theme ? r.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches
+  r.dataset.theme = dark ? 'light' : 'dark'
+}
+document.querySelectorAll('.check input').forEach((box) => {
+  const key = 'deep-research:' + box.id
+  box.checked = localStorage.getItem(key) === '1'
+  box.onchange = () => localStorage.setItem(key, box.checked ? '1' : '0')
+})
+</script>
+</body>
+</html>

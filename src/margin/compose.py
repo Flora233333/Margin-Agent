@@ -191,10 +191,11 @@ def plain_dates(text: str) -> str:
 
 
 def drop_invalid(text: str, total: int) -> str:
-    """删掉不存在的引用编号：点了没有反应。"""
+    """删掉不存在的引用编号：点了没有反应。模型有时把算出来的数标成“[计算]”，也去掉。"""
     invalid = {n for n in CITE.findall(text) if not 1 <= int(n) <= total}
     if invalid:
         log.warning("有不存在的引用编号 %s，已删除", sorted(invalid, key=int))
+    text = text.replace("[计算]", "")
     return CITE.sub(lambda m: "" if m.group(1) in invalid else m.group(0), text)
 
 
