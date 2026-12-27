@@ -22,6 +22,14 @@ export const test = base.extend({
   // 第二个参数 Playwright 文档里叫 use；换个名字，免得 lint 把它当成 React 的 Hook
   page: async ({ page }, provide) => {
     await loginAs(page, 'dev')
+    // 每次打开新页面，无界面的浏览器都把鼠标放回左上角，正好悬在侧栏上：侧栏一直展开，盖住旁边的按钮。
+    // 所以打开以后先把鼠标移到右边的空白处
+    const goto = page.goto.bind(page)
+    page.goto = async (...args) => {
+      const response = await goto(...args)
+      await page.mouse.move(1420, 450)
+      return response
+    }
     await provide(page)
   },
 })
