@@ -100,7 +100,7 @@ def test_stream_error_before_done_falls_back_to_short_answer_without_retry():
     llm = make_governed(handler, sem=sem)
     forwarded: list[str] = []
     result = compose(
-        llm, "营业收入是多少？", {"name": "finalize", "submitted": ["120.50"]}, [],
+        llm, "营业收入是多少？", {"name": "finalize", "submitted": ["120.50"]}, [], None,
         on_text=forwarded.append,
     )
     assert forwarded == ["营业收入为"]

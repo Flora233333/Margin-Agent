@@ -1,7 +1,8 @@
 """深度调研的图，以及从头或从断点运行它。
 
-    START → plan → confirm → prepare → search_item × N → collect → write → END
-                      └ 停下等用户            └── 有缺项的补查一次 ──┘
+    START → plan → confirm → prepare → search_item × N → collect → write → review → finish → END
+                      └ 停下等用户            └── 有缺项的补查一次 ──┘        ↑  ↓ 有意见
+                                                                        reply（要补查的先查再改）
 
 每个 search_item 里面又是一张小图（graph/build.py 的 build_item_graph）。
 """
@@ -17,6 +18,7 @@ from langgraph.types import Command, Send
 
 from ..graph.build import CorpusChanged
 from .nodes import ResearchNodes, ResearchState
+from .review import MAX_SEND_BACK
 
 SEARCH_AT_ONCE = 3  # 同时最多几个子 Agent
 
@@ -28,6 +30,15 @@ def build_research_graph(
     def search(jobs: list[Any]) -> list[Send]:
         return [Send("search_item", job) for job in jobs]
 
+    def after_search(state: ResearchState) -> Any:
+        if "text" in state:  # 初稿已经写好了，这是处理审核意见时要求的补查
+            return "reply"
+        return search(nodes.missing_jobs(state)) or "write"
+
+    def after_review(state: ResearchState) -> str:
+        # 打回过两次，再审还有意见的，不再改了，交给用户确认
+        return "reply" if state["issues"] and state["reviews"] <= MAX_SEND_BACK else "finish"
+
     graph = StateGraph(ResearchState)
     graph.add_node("plan", nodes.plan)
     graph.add_node("confirm", nodes.confirm)
@@ -36,15 +47,22 @@ def build_research_graph(
     # 几个 search_item 都做完才会走到这里一次，再决定要不要补查
     graph.add_node("collect", lambda _state: {})
     graph.add_node("write", nodes.write)
+    graph.add_node("review", nodes.review)
+    graph.add_node("reply", nodes.reply)
+    graph.add_node("finish", nodes.finish)
     graph.add_edge(START, "confirm" if confirmed else "plan")
     graph.add_edge("plan", "confirm")
     graph.add_edge("confirm", "prepare")
     graph.add_conditional_edges("prepare", lambda state: search(nodes.first_jobs(state)),
                                 ["search_item"])
     graph.add_edge("search_item", "collect")
-    graph.add_conditional_edges("collect", lambda state: search(nodes.missing_jobs(state))
-                                or "write", ["search_item", "write"])
-    graph.add_edge("write", END)
+    graph.add_conditional_edges("collect", after_search, ["search_item", "write", "reply"])
+    graph.add_conditional_edges("write", lambda state: "finish" if state["error"] else "review",
+                                ["review", "finish"])
+    graph.add_conditional_edges("review", after_review, ["reply", "finish"])
+    graph.add_conditional_edges("reply", lambda state: search(nodes.requested_jobs(state))
+                                or "review", ["search_item", "review"])
+    graph.add_edge("finish", END)
     return graph.compile(checkpointer=saver)
 
 

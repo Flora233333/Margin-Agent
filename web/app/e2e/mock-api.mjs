@@ -35,6 +35,8 @@
  *                        让这个用户的登录全部过期，并断开他正开着的事件流（浏览器会重连，重连时拿到 401）
  *   GET  /__checklist/{id}
  *                        页面确认深度调研清单时提交的内容
+ *   GET  /__document_ids/{id}
+ *                        这道题提交时带的 document_ids（只查哪几份），没带是 null
  *   POST /__reset_quota?username=X
  *                        清空这个用户的本小时提交计数、幂等键记录及其新建的实时题（配额测试开始前归零）
  *   POST /__next_wait_slot?username=X&ms=N
@@ -57,9 +59,26 @@ const PDF = makePdf([
 
 const TEMPLATE = ['盈利能力', '偿债能力', '现金流', '有息债务', '对外担保', '诉讼和处罚', '募集资金用途', '信用评级', '受限资产']
 const DOCUMENTS = [
+  [626, '海峡股份重大资产重组报告书（草案）'],
   [625, '鼎捷数智可转换公司债券募集说明书（注册稿，2025 年 9 月）'], [623, '安克创新可转换公司债券募集说明书（2025 年 6 月）'],
   [635, '广晟控股 2026 年科技创新公司债券（第一期）募集说明书'], [593, '宁德时代 2025 年年度报告'],
-].map(([id, title]) => ({ id, title, pages: 200 }))
+].map(([id, title]) => ({
+  id, title, pages: 200, mine: false, status: 'ready', parsed_pages: 200, error: null, expires_at: null,
+}))
+const UPLOAD_PAGES = 120
+const uploads = [] // 上传的文件：{ owner, id, title, at（什么时候传的） }
+let nextUploadId = 900
+
+/** 上传的文件每隔 0.8 秒解析 40 页，解析完就能用。文件名里有“扫描”的，解析失败 */
+function uploadOut({ id, title, at }) {
+  const done = Math.min(UPLOAD_PAGES, Math.floor((Date.now() - at) / 800) * 40)
+  const status = title.includes('扫描') ? 'failed' : done === UPLOAD_PAGES ? 'ready' : 'parsing'
+  return {
+    id, title, pages: UPLOAD_PAGES, mine: true, status, parsed_pages: done,
+    error: status === 'failed' ? 'scanned' : null,
+    expires_at: new Date(at + 7 * 86_400_000).toISOString(),
+  }
+}
 
 const PORT = Number(process.env.MOCK_PORT ?? 8100)
 const PING_MS = 10_000 // 和真 API 一样，10 秒没有数据发一个心跳
@@ -567,6 +586,9 @@ const server = createServer(async (request, response) => {
   if (request.method === 'GET' && (match = path.match(/^\/__checklist\/(\d+)$/))) {
     return sendJson(response, 200, runs.get(Number(match[1])).checklist)
   }
+  if (request.method === 'GET' && (match = path.match(/^\/__document_ids\/(\d+)$/))) {
+    return sendJson(response, 200, runs.get(Number(match[1])).documentIds)
+  }
   if (request.method === 'POST' && path === '/__slow') {
     const run = newRun(nextLiveId++, url.searchParams.get('name'), false)
     run.slow = { batches: Number(url.searchParams.get('batches')), gap: Number(url.searchParams.get('gap_ms')) }
@@ -582,7 +604,26 @@ const server = createServer(async (request, response) => {
     return response.end(PDF)
   }
   if (request.method === 'GET' && path === '/documents') {
-    return sendJson(response, 200, DOCUMENTS)
+    return sendJson(response, 200, [
+      ...DOCUMENTS, ...uploads.filter((file) => file.owner === user).map(uploadOut)])
+  }
+  if (request.method === 'POST' && path === '/documents') {
+    const chunks = []
+    for await (const chunk of request) {
+      chunks.push(chunk)
+    }
+    const filename = /filename="([^"]*)"/.exec(Buffer.concat(chunks).toString('utf8'))[1]
+    if (!filename.endsWith('.pdf')) {
+      return sendJson(response, 422, { detail: '只能上传 PDF 文件' })
+    }
+    const file = { owner: user, id: nextUploadId++, title: filename.slice(0, -4), at: Date.now() }
+    uploads.push(file)
+    return sendJson(response, 202, { id: file.id })
+  }
+  if (request.method === 'DELETE' && (match = path.match(/^\/documents\/(\d+)$/))) {
+    uploads.splice(uploads.findIndex((file) => file.id === Number(match[1])), 1)
+    response.writeHead(204)
+    return response.end()
   }
   if (request.method === 'GET' && path === '/research/checklist') {
     return sendJson(response, 200, TEMPLATE.map((name, i) => ({ name, default: i < 6 })))
@@ -602,7 +643,7 @@ const server = createServer(async (request, response) => {
     return sendJson(response, 200, list)
   }
   if (request.method === 'POST' && path === '/runs') {
-    const { question, kind = 'qa', conversation_id: conversation } = await readBody(request)
+    const { question, kind = 'qa', conversation_id: conversation, document_ids: documentIds } = await readBody(request)
     // 深度调研只录了一次，问什么都放它
     const name = kind === 'research'
       ? 'research'
@@ -631,6 +672,7 @@ const server = createServer(async (request, response) => {
     if (typeof idemKey === 'string' && idemKey) {
       idempotency.set(`${user}:${idemKey}`, { question, runId: run.id })
     }
+    run.documentIds = documentIds ?? null
     run.played = 1
     void play(run, run.segments[0])
     return sendJson(response, 202, { run_id: run.id })

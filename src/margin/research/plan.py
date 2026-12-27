@@ -28,6 +28,12 @@ TABLE_PERIOD = re.compile(r"20\d\d(?:年(?:度|\d{1,2}[-—–~至]\d{1,2}月|\d
                           r"|[-.]\d{1,2}[-.]\d{1,2})")
 
 
+# 重组报告书里有三套报表：上市公司自己的、标的公司的、备考合并的（假设交易已经完成编出来的）。
+# 不点名的话，子 Agent 会拿备考合并的营业收入当成公司的
+RESTRUCTURING = re.compile(r"重组|购买资产|收购")
+OWN_REPORTS = "要本次交易前上市公司自己的数，不要标的公司的，也不要备考合并报表的。"
+
+
 class OwnItem(BaseModel):
     """模型按用户的问题自己加的一项。"""
 
@@ -133,6 +139,8 @@ def confirmed_items(checklist: dict[str, Any], subject: Subject) -> list[dict[st
         name = chosen["name"]
         if name in TEMPLATE:
             question = subject.fill(TEMPLATE[name]["question"])
+            if TEMPLATE[name].get("report_lines") and RESTRUCTURING.search(subject.doc_type):
+                question += OWN_REPORTS
             metrics = [subject.fill(metric) for metric in TEMPLATE[name]["metrics"]]
         else:
             planned = own.get(name, {})

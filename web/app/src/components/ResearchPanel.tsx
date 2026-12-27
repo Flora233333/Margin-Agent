@@ -6,7 +6,7 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import {
-  ApiError, type ChecklistBody, confirmChecklist, getChecklistTemplate, getSessionVersion, listDocuments,
+  ApiError, type ChecklistBody, confirmChecklist, getChecklistTemplate, getSessionVersion, isUsable, listDocuments,
 } from '../api'
 import {
   type Attempt, type Checklist, type ChecklistItem, type Confirmed, type DocumentRef, isDrafting, type ItemProgress,
@@ -182,7 +182,7 @@ function DocumentPicker({ chosen, candidates, onChange }: PickerProps) {
   const [query, setQuery] = useState('')
   const [open, setOpen] = useState(false)
   useEffect(() => {
-    listDocuments().then(setAll, (e) => console.warn('文档列表加载失败', e))
+    listDocuments().then((found) => setAll(found.filter(isUsable)), (e) => console.warn('文档列表加载失败', e))
   }, [])
 
   const matches = useMemo(() => {
@@ -264,7 +264,7 @@ function describeItem(progress: ItemProgress | undefined, active: boolean): stri
     return active ? '等待中' : '没有查'
   }
   if (progress.running) {
-    return active ? (progress.round === 1 ? '补查没找到的内容' : '正在查') : '没有查完'
+    return active ? ['正在查', '补查没找到的内容', '按审核意见补查'][progress.round] : '没有查完'
   }
   const found = `${progress.evidence} 条证据`
   if (progress.violation === 'out_of_budget') {

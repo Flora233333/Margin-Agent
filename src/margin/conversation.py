@@ -18,6 +18,7 @@ from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
 from .budget import estimate_tokens
+from .compose import CITE
 from .harness.state import EpisodeState
 from .models import Attempt, Run
 
@@ -44,12 +45,22 @@ class History:
                 "reminded": [], "note": None,
                 "note_revision": 0, "note_allowed": False, "terminal": None, "final_answers": []}
 
-    def question_in_context(self, question: str) -> str:
-        """写回答的模型看不到前几轮，把前面的问题也告诉它，否则不知道“那母公司呢”在问什么。"""
+    def earlier(self) -> str:
+        """写回答的模型看不到前几轮，把前面的问题和结论也告诉它，否则不知道“那母公司呢”在问什么。
+
+        只给每轮回答的第一段（一句话结论）。只给问题不给结论时，它会猜前面答的是多少，
+        真跑时写过“和前面的合并数相同”。引用编号去掉：那是上一轮的编号，和这一轮的对不上。
+        """
         if not self.rounds:
-            return question
-        earlier = "\n".join(f"- {messages[0]['content']}" for messages in self.rounds)
-        return f"{question}\n\n这是追问。同一个对话里前面问过：\n{earlier}"
+            return ""
+        rounds = "\n".join(
+            f"问：{messages[0]['content']}\n答：{CITE.sub('', _first_paragraph(messages[-1]))}"
+            for messages in self.rounds)
+        return f"这是追问。同一个对话里前面问过（只用来看懂问题，里面的数字不是证据）：\n{rounds}"
+
+
+def _first_paragraph(message: Message) -> str:
+    return message["content"].split("\n\n")[0]
 
 
 def trim(rounds: list[list[Message]], limit: int = MAX_HISTORY_TOKENS) -> list[list[Message]]:
@@ -81,7 +92,8 @@ def finished_context(
 def research_context(question: str, state: dict[str, Any]) -> dict[str, Any]:
     """深度调研写完初稿后存的上下文：追问时带上初稿和证据，不带子 Agent 各自的查找过程。
 
-    子 Agent 读过的段落合在一起沿用，追问时可以直接引用。
+    子 Agent 读过的段落合在一起沿用，追问时可以直接引用。审核时提过的意见和处理也带上：
+    用户可能会问“刚才那句为什么删了”。
     """
     evidence = "\n\n".join(
         f"[{source['no']}] {source['doc_id']} · {source['block_id']}：{source['match']}"
@@ -89,6 +101,7 @@ def research_context(question: str, state: dict[str, Any]) -> dict[str, Any]:
     this_round = [
         {"role": "user", "content": question},
         {"role": "user", "content": f"下面是分项查到的原文，编号和初稿里的一致：\n\n{evidence}"},
+        {"role": "user", "content": _process(state)},
         {"role": "assistant", "content": state["written"].get("text", "（初稿没有写成）")},
     ]
     episodes = [EpisodeState.from_dict({}, result["episode"]) for result in state["results"]]
@@ -99,6 +112,18 @@ def research_context(question: str, state: dict[str, Any]) -> dict[str, Any]:
         for block, texts in episode.visible_texts.items():
             merged.visible_texts.setdefault(block, []).extend(texts)
     return {"rounds": [this_round], "episode": merged.to_dict(), "corpus": state["corpus"]}
+
+
+def _process(state: dict[str, Any]) -> str:
+    """查了哪几项，审核提过什么意见、各是怎么处理的。"""
+    lines = [f"这次调研查了：{'、'.join(item['name'] for item in state['items'])}。"]
+    if state["handled"]:
+        lines.append("初稿写好后逐句审核过，提过的意见和处理：")
+    for r in state["handled"]:
+        done = {"rewrite": f"改成“{r['new_text']}”", "delete": "删掉了这句",
+                "rebut": "不同意，保留原句"}[r["action"]]
+        lines.append(f"- 原句“{r['text']}”\n  意见：{r['problem']}\n  处理：{done}。{r['reason']}")
+    return "\n".join(lines)
 
 
 def load_history(engine: Engine, run_id: int, corpus: str) -> History:

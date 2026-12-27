@@ -21,16 +21,18 @@ DOC = "jia_bond"
 RATIOS, CASH = f"{DOC}_b0001", f"{DOC}_b0002"
 BLOCKS = [
     {"doc_id": DOC, "block_id": RATIOS, "section_path": ["五、主要财务指标"], "has_table": True,
+     "from_scan": False,
      "text": "| 项目 | 2025.6.30 | 2024.12.31 |\n| --- | --- | --- |\n"
              "| 流动比率(倍) | 1.70 | 1.74 |\n| 速动比率(倍) | 1.60 | 1.65 |\n"
              "| 应收账款周转率(次) | 1.70 | 4.44 |\n"
              "| 资产负债率(合并) | 32.72% | 31.34% |"},
     {"doc_id": DOC, "block_id": CASH, "section_path": ["六、现金流量分析"], "has_table": True,
+     "from_scan": False,
      "text": "单位:万元\n| 项目 | 2025年1-6月 | 2024年度 |\n| --- | --- | --- |\n"
              "| 经营活动产生的现金流量净额 | -4,552.41 | 4,992.60 |"},
     # 段落太少时 BM25 给的分都是 0，什么也搜不到，所以多放两段不相干的
     *({"doc_id": DOC, "block_id": f"{DOC}_b000{n}", "section_path": ["一、释义"],
-       "has_table": False, "text": body}
+       "has_table": False, "text": body, "from_scan": False}
       for n, body in ((3, "本公司、发行人指甲公司。"), (4, "保荐机构指乙证券。"))),
 ]
 ITEMS = [{"name": "偿债能力"}, {"name": "现金流"}]
@@ -93,8 +95,8 @@ class ResearchLLM:
         ][turn]
 
     def complete(self, messages, _max_tokens, on_delta=None) -> LLMResponse:
-        step = {system_prompt(name): name for name in ("plan", "subject", "evidence", "write")}[
-            messages[0]["content"]]
+        steps = ("plan", "subject", "evidence", "write", "review", "answer")
+        step = {system_prompt(name): name for name in steps}[messages[0]["content"]]
         content = messages[1]["content"]
         self.completions.append(step)
         self.inputs.append(content)
@@ -110,6 +112,8 @@ class ResearchLLM:
             return json.dumps(SUBJECT)
         if step == "write":
             return DRAFT
+        if step == "review":
+            return json.dumps({"issues": []})
         if "清单里的这一项：偿债能力" in content:
             derived = [{"metric": "资产负债率比上年末上升", "expression": "E1 - E2",
                         "unit": "个百分点"}]

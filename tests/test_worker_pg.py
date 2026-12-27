@@ -279,7 +279,7 @@ def test_written_answer_is_checked_then_stored(db, load, live_redis):
 
     execute(db, load, lambda model: llm, live_redis, 1, "worker-a")
 
-    assert "[2] jia_2023 · jia_2023_b0001：…" in llm.last_input
+    assert "[2] jia_2023 · jia_2023_b0001（章节：第三节 管理层讨论与分析）：…" in llm.last_input
     assert "[3]" not in llm.last_input
     written = runs.get_run(db, OWNER, run_id)["attempts"][0]["final"]["written"]
     assert written == {"text": "年报披露营业收入120.5亿元[1]，同比增长12.4%[2]。",

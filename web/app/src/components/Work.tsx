@@ -6,14 +6,15 @@
  * 每一步先显示思考（step.reasoning），再显示工具调用；最后一轮还没有 step 事件时，
  * 显示实时片段拼起来的思考（live），step 一到就被完整思考替换（规则见 timeline.ts）。
  * M2.5 起前后各多一项：第一项“理解题目”（标题、判断的答案格式），最后一项“撰写回答”。
- * 深度调研（research）换成：列清单 → 等确认 → 每项一组步骤 → 写初稿。
+ * 深度调研（research）换成：列清单 → 等确认 → 每项一组步骤 → 写初稿 → 审核和修改。
  */
 
 import { type ReactNode, useEffect, useState } from 'react'
 import { type AnswerFormat, FORMAT_LABEL } from '../api'
 import { FOLD_DELAY_MS } from '../motion'
 import {
-  type Attempt, type Checklist, type Confirmed, hasEndedHarness, isDrafting, researchLabel, turnOf, workLabel,
+  type Attempt, type Checklist, type Confirmed, hasDraft, hasEndedHarness, isDrafting, researchLabel, reviewStage,
+  reviewSteps, turnOf, workLabel,
 } from '../timeline'
 import { Icon } from './Icons'
 import { ItemGroup, StageItem, ThoughtItem, ToolItem, UnderstandItem } from './StepItem'
@@ -81,14 +82,20 @@ function researchItems(attempt: Attempt, checklist: Checklist | null, confirmed:
       )
     }
   }
-  if (isDrafting(attempt, confirmed.items.length) || attempt.written) {
-    const detail = attempt.written
-      ? attempt.written.error ? '没有写成，查到的证据在右边' : `引用 ${attempt.written.citations?.length ?? 0} 处`
-      : attempt.answer ? `已写 ${attempt.answer.length} 字` : '只用核对过的证据'
+  const drafted = hasDraft(attempt) || attempt.written !== null
+  if (isDrafting(attempt, confirmed.items.length) || drafted) {
+    const detail = attempt.written?.error ? '没有写成，查到的证据在右边'
+      : attempt.answer && !drafted ? `已写 ${attempt.answer.length} 字` : '只用核对过的证据'
     items.push(
-      <StageItem key="draft" icon="note" title={attempt.written ? '写初稿' : '正在写初稿…'} detail={detail}
-        current={!attempt.written} />,
+      <StageItem key="draft" icon="note" title={drafted ? '写初稿' : '正在写初稿…'} detail={detail} current={!drafted} />,
     )
+  }
+  for (const step of reviewSteps(attempt)) {
+    items.push(<ToolItem key={`r${step.step_no}`} step={step} current={false} />)
+  }
+  const stage = reviewStage(attempt)
+  if (stage) {
+    items.push(<StageItem key={`stage${attempt.steps.length}`} icon="note" title={stage} current />)
   }
   return items
 }

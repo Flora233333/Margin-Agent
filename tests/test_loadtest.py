@@ -85,6 +85,7 @@ def test_mock_gateway_drives_real_five_step_harness_understand_and_compose(
             question,
             trace.final,
             trace.steps,
+            corpus,
             on_text=composed_chunks.append,
         )
         cited_first_line = trace.steps[2].result["data"]["matched_text"].splitlines()[0]

@@ -514,6 +514,7 @@ def _research(
     job: _Attempt,
     load: Callable[[], tuple[Corpus, HybridRetriever]],
     sub_model: str | None,
+    review_model: str | None,
     sub_version: HarnessVersion,
 ) -> bool:
     """深度调研。停下来等用户确认清单时返回 False。"""
@@ -545,6 +546,7 @@ def _research(
         question=held.task["question"],
         main_llm=main_llm,
         sub_llm=SubAgentModel(job.model(sub_model) if sub_model else None, main_llm),
+        review_llm=job.model(review_model) if review_model else main_llm,
         corpus=corpus,
         retriever=retriever,
         make_registry=make_registry,
@@ -586,6 +588,7 @@ def execute(
     on_stuck_kill: Callable[[], None] | None = None,
     harness_version_of: Callable[[str], HarnessVersion] = lambda _model: "rc6c",
     research_sub_model: str | None = None,
+    research_review_model: str | None = None,
 ) -> None:
     """执行一个 attempt。拆成普通函数（而不是直接写在 Celery 任务里），测试可以直接调用。
 
@@ -598,6 +601,7 @@ def execute(
     加载中死了由租约过期发现，加载出错是一次看得见的失败。
 
     research_sub_model：深度调研的子 Agent 用哪个模型查资料；空 = 用主模型。
+    research_review_model：审核初稿用哪个模型；空 = 用主模型，另开一次对话。
     """
     held = lease.claim(engine, attempt_id, worker)
     if held is None:
@@ -625,7 +629,8 @@ def execute(
                 # 改用主模型查资料时，也守自训模型的规则：一轮一个工具
                 sub_version = (harness_version_of(research_sub_model) if research_sub_model
                                else "rc6c")
-                if not _research(job, load, research_sub_model, sub_version):
+                if not _research(job, load, research_sub_model, research_review_model,
+                                 sub_version):
                     log.info("attempt %s 列好了清单，等用户确认", attempt_id)
                     return
             else:
@@ -695,4 +700,5 @@ def execute_attempt(attempt_id: int) -> None:
         semaphore=_semaphore(),
         harness_version_of=partial(harness_version_of, settings),
         research_sub_model=settings.research_sub_model,
+        research_review_model=settings.research_review_model,
     )

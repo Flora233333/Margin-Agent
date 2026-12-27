@@ -1,21 +1,19 @@
-"""写初稿：只给主模型核对过的证据，写完由程序检查引用编号和数字。"""
+"""写初稿：只给主模型核对过的证据。写完交给 review.py 审核。"""
 
 from __future__ import annotations
 
 import logging
-import re
 from collections.abc import Callable
 from typing import Any
 
 from ..budget import OutOfBudget
-from ..compose import check
+from ..compose import drop_invalid
 from ..llm import ChatModel
 from .skill import system_prompt
 
 log = logging.getLogger(__name__)
 
 MAX_TOKENS = 8000  # 思考 + 1500 字以内的正文
-ISO_DATE = re.compile(r"(\d{4})[-.](\d{1,2})[-.](\d{1,2})")
 
 
 def number_citations(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -40,17 +38,21 @@ def number_citations(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def summarize(items: list[dict[str, Any]], results: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """每一项合起来找到了什么、还缺什么。补查过的，缺项以最后一次为准。"""
+    """每一项合起来找到了什么、还缺什么。补查过的，缺项以补查的为准。
+
+    审核时要求的补查（round 2）只多带来证据：它找的不是清单里的指标，不影响还缺什么。
+    """
     summary = []
     for item in items:
         mine = sorted((r for r in results if r["item_no"] == item["no"]), key=lambda r: r["round"])
+        last = [r for r in mine if r["round"] < 2][-1]
         summary.append({
             "no": item["no"], "name": item["name"],
             "evidence": [e for result in mine for e in result["evidence"]],
             "derived": [d for result in mine for d in result["derived"]],
-            "missing": mine[-1]["missing"],
+            "missing": last["missing"],
             # 没有缺项就算查完，不管子 Agent 是不是正常交卷的
-            "finished": not mine[-1]["missing"] or mine[-1]["violation"] is None,
+            "finished": not last["missing"] or last["violation"] is None,
         })
     return summary
 
@@ -82,7 +84,7 @@ def write_draft(
     llm: ChatModel, question: str, company: str, summary: list[dict[str, Any]],
     citations: list[dict[str, Any]], on_text: Callable[[str], None],
 ) -> dict[str, Any]:
-    """写初稿，返回 {text, citations, unverified}。
+    """写初稿，返回 {text}。
 
     写不出来返回 {error}：已经查到的证据照样交付，页面显示证据和“初稿没有写成”。
     """
@@ -105,10 +107,4 @@ def write_draft(
         log.warning("写初稿时模型没有输出正文（finish_reason=%s）", response.finish_reason)
     else:
         return {"error": "empty_reply"}
-    # 除了原文，算出来的数、证据写明的期间也算有出处。“2025-06-30”要写成年月日：
-    # 只留下一个光秃秃的 30，初稿里编出来的“30 亿元”也会当成有出处
-    computed = [f"{d['formula']} = {d['result']} {d['unit']}"
-                for item in summary for d in item["derived"]]
-    periods = [ISO_DATE.sub(r"\1年\2月\3日", e["period"])
-               for item in summary for e in item["evidence"]]
-    return check(text, question, {}, citations, computed + periods)
+    return {"text": drop_invalid(text, len(citations)).strip()}

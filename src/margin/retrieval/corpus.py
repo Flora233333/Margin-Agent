@@ -22,6 +22,10 @@ from sqlalchemy import Engine, select
 
 from ..models import Block, Document
 
+# 读段落时要的列。from_scan、regions 不给模型看，写初稿和点引用时用
+BLOCK_COLUMNS = (Document.doc_key.label("doc_id"), Block.block_id, Block.text, Block.section_id,
+                 Block.section_path, Block.has_table, Block.regions, Block.from_scan)
+
 
 @dataclass
 class Corpus:
@@ -73,9 +77,7 @@ class Corpus:
             ).all()
             # 顺序就是 BM25 矩阵的行号：分数相同时按行号排，所以必须固定
             rows = conn.execute(
-                select(Document.doc_key.label("doc_id"), Block.block_id, Block.text,
-                       Block.section_id, Block.section_path, Block.has_table, Block.regions)
-                .join(Document, Document.id == Block.document_id)
+                select(*BLOCK_COLUMNS).join(Document, Document.id == Block.document_id)
                 .where(in_use).order_by(Block.document_id, Block.ordinal)
             ).mappings().all()
         if not rows:

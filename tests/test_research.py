@@ -1,24 +1,24 @@
 """深度调研里由程序把关的部分：证据和原文逐条核对、算式、引用编号、清单模板。不联网、不用数据库。"""
 
-from types import SimpleNamespace
 
 import pytest
 from research_script import CASH, DOC, RATIOS, corpus, fact
 
-from margin.llm import LLMResponse
 from margin.research.evidence import EvidenceReply, check_reply, materials_of
 from margin.research.plan import confirmed_items
 from margin.research.skill import CHECKLIST, Subject
-from margin.research.write import number_citations, write_draft
+from margin.research.write import number_citations
 
 ITEM = {"no": 1, "name": "偿债能力", "question": "？", "report_lines": True,
         "metrics": ["2025 年 6 月末的资产负债率（合并口径）", "2025 年 6 月末的流动比率"]}
 OTHER_ITEM = {**ITEM, "name": "对外担保", "report_lines": False}
 SUBJECT = Subject("甲公司", "募集说明书", "2025 年 1-6 月", "2025 年 6 月末", 2024)
 TEXT = {"doc_id": DOC, "block_id": "t1", "section_path": ["七、对外担保", "（一）合并报表"],
+        "from_scan": False,
         "text": "截至2025年6月末，公司对外担保余额为4,533.16万元，不存在重大未决诉讼。\n"
                 "母公司净利润为-120.5万元。去年同期为-120.5万元。"}
 DEBT = {"doc_id": DOC, "block_id": "d1", "section_path": ["43、一年内到期的非流动负债"],
+        "from_scan": False,
         "text": "单位:元\n| 项目 | 期末余额 |\n| --- | --- |\n| 一年内到期的长期借款 | 200.00 |\n"
                 "| 合计 | 24,740,700.00 |\n另有应收账款 3 万元。"}
 
@@ -100,10 +100,11 @@ def test_calculations_are_done_by_code_and_only_on_verified_evidence_of_the_same
     ("2024 年度的营业收入", "其中:营业收入", True),
     ("2024 年度的营业收入", "一、营业总收入", False),
     ("2024 年末的资产负债率（合并口径）", "资产负债率(合并)", True),
+    ("2024 年末的资产负债率（合并口径）", "资产负债率(扣除代理款)(%)", False),
     ("2024 年末的资产负债率（合并口径）", "资产负债率(母公司)", False),
 ])
 def test_similar_statement_lines_are_not_confused(wanted, row, same):
-    block = {"doc_id": DOC, "block_id": "x", "section_path": [],
+    block = {"doc_id": DOC, "block_id": "x", "section_path": [], "from_scan": False,
              "text": f"| 项目 | 2024年 |\n| --- | --- |\n| {row} | 5.00 |"}
     documents = corpus(7)
     documents.by_id["x"] = block
@@ -147,18 +148,3 @@ def test_every_checklist_item_becomes_a_complete_question():
         assert "甲公司" in item["question"] and "{" not in item["question"]
         assert 1 <= len(item["metrics"]) <= 4
     assert items[-2]["question"] == "根据甲公司的募集说明书：应收账款账面价值是多少？"
-
-
-def test_dates_stated_in_the_evidence_are_not_reported_as_unsourced():
-    """日子出自证据的期间，不能提示用户“没有核对到”；编出来的“30 亿元”仍要提示。"""
-    evidence = {"no": 1, "subject": "甲公司", "metric": "流动比率", "period": "2025-06-30",
-                "basis": "合并", "value": "1.70", "unit": "倍", "match": "| 流动比率 | 1.70 |"}
-    summary = [{"no": 1, "name": "偿债能力", "evidence": [evidence], "derived": [], "missing": [],
-                "finished": True}]
-    citations = [{"no": 1, "match": evidence["match"], "before": "", "after": ""}]
-    draft = "2025 年 6 月 30 日流动比率为 1.70 倍[1]，另有担保 30 亿元。"
-    llm = SimpleNamespace(complete=lambda *_, **__: LLMResponse(draft, None, []))
-
-    written = write_draft(llm, "偿债风险？", "甲公司", summary, citations, lambda _text: None)
-
-    assert written["unverified"] == ["30"]

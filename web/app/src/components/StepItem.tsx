@@ -48,6 +48,10 @@ const CHECK = (
   </svg>
 )
 
+const HANDLED: Record<string, string> = {
+  rewrite: '改写：', delete: '删掉：', search: '补查：', rebut: '不同意：',
+}
+
 function describe(step: StepEvent, citeNo?: number): Card {
   const args = parseArgs(step.arguments)
   const data: Json = (step.result.data as Json) ?? {}
@@ -155,6 +159,32 @@ function describe(step: StepEvent, citeNo?: number): Card {
         detail: missing.length > 0 ? `还缺：${missing.join('、')}` : undefined,
       }
     }
+    case 'review': {
+      const count = data.issues?.length ?? 0
+      return {
+        icon: <Icon name={count > 0 ? 'alert' : 'ok'} />,
+        title: `审核第 ${args.round} 轮，${count > 0 ? `提了 ${count} 条意见` : '没有发现问题'}`,
+        detail: data.failed ? '审核模型没有给出结果，这一轮只核对了数字' : `逐句核对了 ${data.sentences} 句`,
+      }
+    }
+    case 'reply': {
+      const replies: Json[] = data.replies ?? []
+      return {
+        icon: <Icon name="note" />,
+        title: '处理审核意见',
+        body: (
+          <ul className="issues">
+            {replies.map((reply) => (
+              <li key={reply.sentence}>
+                <q>{reply.text}</q>
+                <span>意见：{reply.problem}</span>
+                <span><b>{HANDLED[reply.action] ?? '没有处理'}</b>{reply.question ?? reply.reason}</span>
+              </li>
+            ))}
+          </ul>
+        ),
+      }
+    }
     default:
       return { icon: <Icon name="note" />, title: step.tool_name }
   }
@@ -213,6 +243,7 @@ interface ToolProps {
 
 // 工具错误的提示原文是写给模型的英文（harness 的 hint）；产品规则加的那一条给用户看中文
 const ERROR_TEXT: Record<string, string> = {
+  file_deleted: '文件已删除，读到的原文也一起清除了',
   citation_required: '还没有引用原文就提交了：提醒模型先用 cite 引用支持答案的原文（只提醒一次，再交就照收）',
 }
 

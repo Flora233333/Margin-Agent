@@ -33,6 +33,7 @@ DeepSeek 官方 API、vLLM 部署的自训模型、LM Studio 都实现了同一�
 from __future__ import annotations
 
 import json
+import logging
 import selectors
 import socket
 import ssl
@@ -49,6 +50,8 @@ import httpcore
 import httpx
 from httpcore._backends.sync import TLSinTLSStream
 from httpcore._utils import is_socket_readable
+
+log = logging.getLogger(__name__)
 
 # 流式回调：on_delta(kind, text)，kind 是 "reasoning"（思考）或 "content"（正文）
 OnDelta = Callable[[str, str], None]
@@ -789,6 +792,13 @@ class OpenAICompatibleClient:
         finally:
             _call_deadline.reset(token)
 
+    @staticmethod
+    def _raise_for_status(response: httpx.Response) -> None:
+        """400 是请求内容不合要求，重试也没用；服务商会在正文里说明是哪个字段，记进日志才查得到。"""
+        if response.status_code == 400:
+            log.warning("模型接口拒收请求：%s", response.read().decode("utf-8", "replace")[:500])
+        response.raise_for_status()
+
     def _chat_once(self, body: dict[str, Any], deadline: float, budget: float) -> LLMResponse:
         """非流式调用：同样走 stream() 按块收响应体，防止服务端慢速滴水拖穿总时长。"""
         remaining = max(0.001, deadline - time.monotonic())
@@ -798,7 +808,7 @@ class OpenAICompatibleClient:
         if obs is not None:
             obs.dispatched = True
         with self.http.stream("POST", "/chat/completions", json=body, timeout=timeout) as response:
-            response.raise_for_status()
+            self._raise_for_status(response)
             try:
                 chunks: list[bytes] = []
                 for chunk in response.iter_bytes():
@@ -849,7 +859,7 @@ class OpenAICompatibleClient:
         if obs is not None:
             obs.dispatched = True
         with self.http.stream("POST", "/chat/completions", json=body, timeout=timeout) as response:
-            response.raise_for_status()
+            self._raise_for_status(response)
             try:
                 for line in _iter_sse_lines(response, deadline, budget):
                     if not line.startswith("data:"):

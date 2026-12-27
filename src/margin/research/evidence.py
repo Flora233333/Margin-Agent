@@ -27,7 +27,7 @@ from .skill import ask_json
 
 log = logging.getLogger(__name__)
 
-MAX_TOKENS = 8000  # 思考 + 最多十来条证据的 JSON
+MAX_TOKENS = 16_000  # 思考 + 最多十来条证据的 JSON；8000 时真跑有截断，查到的东西就白丢了
 # 写作预算 30 万里，最多这么多用来给模型看原文，剩下的写初稿和审核。每一项可能整理两次（还有补查）
 MATERIAL_TOKENS = 180_000
 MATERIAL_TOKENS_PER_ITEM = 25_000
@@ -36,6 +36,7 @@ MATERIAL_TOKENS_PER_ITEM = 25_000
 NUMBER = re.compile(r"(?<![\d.])[-]?\d[\d,]*(?:\.\d+)?%?")
 TOTAL_ROWS = {"合计", "总计", "小计"}
 PARENTHESES = re.compile(r"\([^()]*\)")
+ADJUSTED = re.compile(r"扣除|扣非|剔除|不含|模拟|备考")
 UNIT_LINE = re.compile(r"单位:?([^|)]+)")
 PLAIN_NUMBER = re.compile(r"-?\d+(\.\d+)?%?")
 EVIDENCE_ID = re.compile(r"E\d+")
@@ -54,7 +55,7 @@ class Evidence(BaseModel):
     value: str
     unit: str | None = None
     period: str
-    basis: Literal["合并", "母公司", "未写明"]
+    basis: Literal["合并", "母公司", "备考合并", "未写明"]
     row_label: str | None = None  # 来自表格时：行名和列名，照抄
     column_label: str | None = None
     quote: str | None = None  # 来自正文时：包含这个事实的原句
@@ -185,6 +186,9 @@ def _is_line_of(metric: str, row_label: str) -> bool:
     row, wanted = _norm(row_label), _norm(metric)
     if row in TOTAL_ROWS:  # 是谁的合计，前面看表名核对过了
         return True
+    # “资产负债率(扣除代理款)”和“资产负债率”是两个数，这种括号不能当成说明去掉
+    if ADJUSTED.search(row) and not ADJUSTED.search(wanted):
+        return False
     name = PARENTHESES.sub("", row).split("、")[-1].split(":")[-1]  # “五、净利润(…)”“其中:营业收入”
     plain = PARENTHESES.sub("", wanted)
     if "归属于" in row and "归属于" not in plain:
@@ -244,7 +248,8 @@ def check_reply(
         if match is not None and evidence.row_label and item["report_lines"]:
             # 对应着哪个指标的，行名要是那个指标；另外补充的，行名要和它自己写的指标名一致
             no_ = evidence.metric_no
-            wanted = item["metrics"][no_ - 1] if no_ else evidence.metric
+            named = no_ and not item.get("own_names")
+            wanted = item["metrics"][no_ - 1] if named else evidence.metric
             if not _is_line_of(wanted, evidence.row_label):
                 match = None
         if match is None:
@@ -262,6 +267,9 @@ def check_reply(
                                            "period", "basis"}),
             "doc_id": block["doc_id"], "block_id": block["block_id"], "match": match,
             "before": before, "after": after,
+            # 审核时用：是不是财务报表里的一行；是不是扫描页上没认准的
+            "report_line": bool(evidence.row_label and item["report_lines"]),
+            "from_scan": block["from_scan"],
             "source": corpus.source_of(block["doc_id"], block["block_id"]),
         })
     found = {evidence["metric_no"] for evidence in kept}

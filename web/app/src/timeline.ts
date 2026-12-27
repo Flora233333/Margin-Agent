@@ -54,6 +54,18 @@ export interface Written {
   citations?: number[]
   unverified?: string[] // 在问题、原文、计算、提交的答案里都找不到的数字
   error?: string
+  // 下面两个只有深度调研有（src/margin/research/review.py）
+  review?: { rounds: number; changed: number; failed: boolean } // 审了几轮、改了几句、审核模型是不是没给出结果
+  to_confirm?: ToConfirm[]
+}
+
+/** 系统定不下来、请用户自己核对的一处 */
+export interface ToConfirm {
+  kind: 'conflict' | 'scan' | 'dispute' // 原文有两个数；数字来自看不清的扫描页；审核和写稿没谈拢
+  problem: string
+  basis: number[] // 相关的引用编号
+  text?: string // dispute：初稿里的哪一句
+  answer?: string // dispute：写稿模型不同意的理由
 }
 
 // ---- 深度调研
@@ -86,7 +98,7 @@ export interface Confirmed {
 /** 一项查到哪儿了 */
 export interface ItemProgress {
   running: boolean
-  round: number // 0 第一次查，1 补查
+  round: number // 0 第一次查，1 补查缺的，2 审核时要求的补查
   evidence: number // 核对通过的证据有几条
   missing: string[]
   violation: string | null // 不是正常查完的，是什么原因
@@ -295,10 +307,13 @@ export function applyEvent(timeline: Timeline, event: StreamEvent): Timeline {
         ...a,
         items: {
           ...a.items,
-          // 补查只交新找到的证据，和第一次的加在一起；还缺什么以补查之后的为准
+          // 补查只交新找到的证据，和前面的加在一起；还缺什么以补查之后的为准。
+          // 审核时要求的补查（round 2）找的不是清单里的指标，不影响这一项还缺什么
           [item_no]: {
-            running: false, round, missing, violation,
-            evidence: evidence + (round === 1 ? a.items[item_no].evidence : 0),
+            running: false, round,
+            ...(round === 2 ? { missing: a.items[item_no].missing, violation: a.items[item_no].violation }
+              : { missing, violation }),
+            evidence: evidence + (round > 0 ? a.items[item_no].evidence : 0),
           },
         },
       }))
@@ -412,7 +427,32 @@ function isPending(item: ItemProgress): boolean {
 /** 深度调研：每一项都查完了（补查也做完了），正在写初稿 */
 export function isDrafting(attempt: Attempt, itemCount: number): boolean {
   const items = Object.values(attempt.items)
-  return attempt.status === 'running' && itemCount > 0 && items.length === itemCount && !items.some(isPending)
+  return attempt.status === 'running' && itemCount > 0 && items.length === itemCount && !items.some(isPending) &&
+    reviewSteps(attempt).length === 0 && !hasDraft(attempt)
+}
+
+/** 初稿写完了（审核时还会改） */
+export function hasDraft(attempt: Attempt): boolean {
+  return attempt.steps.some((step) => step.tool_name === 'draft')
+}
+
+/** 审核的过程：一轮审核（review）、处理意见（reply）交替 */
+export function reviewSteps(attempt: Attempt): StepEvent[] {
+  return attempt.steps.filter((step) => step.tool_name === 'review' || step.tool_name === 'reply')
+}
+
+/** 初稿写完以后正在做什么；不在这个阶段返回 null */
+export function reviewStage(attempt: Attempt): string | null {
+  if (attempt.status !== 'running' || !hasDraft(attempt)) {
+    return null
+  }
+  if (Object.values(attempt.items).some((item) => item.running)) {
+    return '正在按审核意见补查…'
+  }
+  const last = reviewSteps(attempt).at(-1)
+  const { issues = [], replies = [] } = (last?.result.data ?? {}) as { issues?: unknown[]; replies?: { action: string }[] }
+  // 有意见，或者刚补查回来：轮到写稿模型处理；否则轮到审核
+  return issues.length > 0 || replies.some((reply) => reply.action === 'search') ? '正在按审核意见修改…' : '正在审核初稿…'
 }
 
 /** 深度调研的过程区标题。itemCount：清单确认了几项，0 = 还没确认 */
@@ -425,6 +465,10 @@ export function researchLabel(attempt: Attempt, itemCount: number, atUserLimit =
   }
   if (itemCount === 0) {
     return '正在列清单…'
+  }
+  const stage = reviewStage(attempt)
+  if (stage) {
+    return stage
   }
   if (isDrafting(attempt, itemCount)) {
     return '正在写初稿…'

@@ -35,10 +35,16 @@ test('改清单、换文档后确认，等确认时刷新不丢；写完后点�
   const names = sent.items.map((item: { name: string }) => item.name)
   expect(names).not.toContain('现金流')
   expect(names).toEqual(expect.arrayContaining(['盈利能力', '募集资金用途', '应收账款的变化']))
-  expect(sent.document_ids).toEqual([625, 635])
+  expect(sent.document_ids).toEqual([626, 635])
 
   await expect(page.locator('.answer-foot')).toBeVisible({ timeout: 120_000 })
   await expect(page.locator('.answer h2').first()).toHaveText('盈利能力')
+
+  // 初稿写完以后的审核：提了意见、逐条改过，都看得到
+  await page.locator('.work-head').last().click()
+  await expect(page.locator('.work-body').getByText(/^审核第 1 轮，提了 \d+ 条意见$/)).toBeVisible()
+  await expect(page.locator('.work-body').getByText('处理审核意见').first()).toBeVisible()
+  await expect(page.locator('.work-body').getByText(/^审核第 \d 轮，没有发现问题$/)).toBeVisible()
 
   // 几十张来源卡片比初稿长得多：点引用时正文不能跟着滚走
   const cite = page.locator('.answer .cite').last()

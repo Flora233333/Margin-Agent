@@ -115,8 +115,9 @@ class EpisodeNodes:
         self.usage.append(response.usage)
         calls = standard_calls(response, turn)
         too_many = len(calls) > 1 and state["harness_version"] != "multi_tool"
-        assistant = {"role": "assistant", "content": response.content,
-                     "tool_calls": calls[:1] if too_many else calls}
+        assistant: Message = {"role": "assistant", "content": response.content}
+        if calls:  # 没有工具调用时不带这个字段：DeepSeek 官方接口收到空列表会返回 400
+            assistant["tool_calls"] = calls[:1] if too_many else calls
         if response.reasoning:
             assistant["reasoning_content"] = response.reasoning  # 思考回灌
         update: EpisodeGraphState = {
@@ -204,8 +205,8 @@ class EpisodeNodes:
             if self.on_delta is not None:
                 self.on_delta(state["turn"] + 1, "answer", text, 0)
 
-        read = EpisodeState.from_dict(self.task, state["episode"]).visible_texts
         with llm_call_scope("compose"):
-            written = compose(self.llm, self.history.question_in_context(self.task["question"]),
-                              state["final"], self.ordered_steps(), on_text=on_text, read=read)
+            written = compose(self.llm, self.task["question"],
+                              state["final"], self.ordered_steps(), self.registry.ctx.corpus,
+                              on_text=on_text, earlier=self.history.earlier())
         return {"written": written}

@@ -1,7 +1,10 @@
 """撰写回答的代码校验：模型写的回答进库之前要过这一关。"""
 
-from margin.compose import check, citations_of
+from fakes import FakeLLM
+
+from margin.compose import check, citations_of, compose
 from margin.harness import Step
+from margin.retrieval import Corpus
 
 CITATIONS = [{"no": 1, "doc_id": "gs_2022", "block_id": "gs_2022_b0042",
               "match": "营业收入 | 12,046,275.40", "before": "合并利润表 ", "after": "万元 |"}]
@@ -20,27 +23,34 @@ def test_unknown_refs_are_removed_and_unsourced_numbers_flagged():
     assert (written["citations"], written["unverified"]) == ([1], ["9.9"])
 
 
-def test_cited_table_row_comes_with_its_header():
+def test_numbers_from_the_previous_round_are_not_evidence():
+    """上一轮答了合并收入 80 亿元，追问母公司的，模型又写 80 亿元、没有引用：要标成没核实。"""
+    llm = FakeLLM([], compose="母公司营业收入为 80 亿元。")
+    written = compose(llm, "那母公司呢？", FINAL, [], Corpus([]),
+                      earlier="这是追问。\n问：合并营业收入？\n答：80 亿元。")
+    assert "80 亿元" in llm.last_input
+    assert written["unverified"] == ["80"]
+
+
+def test_cited_table_row_comes_with_its_header_and_section():
     """引的是表格里的一行：给撰写模型的前文是表头 + 分隔行，而不是前 60 个字。
-    按字数截会截掉“2025年12月31日 | 2024年12月31日”，模型分不清列，在思考里反复推列的顺序，
-    token 用完也没写出正文（run 94）。"""
-    header = ("| 资产质量指标(%) | 2025年12月31日 | 2024年12月31日 | 本年末比上年末增减 "
-              "| 2023年12月31日 |\n| --- | --- | --- | --- | --- |\n")
-    table = ("资产质量\n" + header
-             + "| 正常贷款率 | 98.87 | 98.88 | 下降0.01个百分点 | 98.90 |\n"
-             "| 不良贷款率 | 0.94 | 0.95 | 下降0.01个百分点 | 0.95 |")
-    block = {"doc_id": "cmb_2025", "block_id": "cmb_2025_b0018"}
-    steps = [
-        Step(step_no=0, turn=0, reasoning=None, tool_name="read_section", arguments="{}",
-             result={"ok": True, "data": {**block, "text": table}}),
-        Step(step_no=1, turn=1, reasoning=None, tool_name="cite", arguments="{}",
-             result={"ok": True, "data": {**block, "grounded": True,
-                                           "matched_text": "| 不良贷款率 | 0.94 | 0.95 |"}}),
-    ]
 
-    [citation] = citations_of(steps)
+    按字数截会截掉“2025年度 | 2024年度”，模型分不清列，在思考里反复推，
+    token 用完也没写出正文（run 94）。
+    合并和母公司的利润表行名、列名一样，还要带上章节，否则会把母公司的数说成合并的。"""
+    header = "| 项目 | 2025年度 | 2024年度 |\n| --- | --- | --- |\n"
+    text = f"单位：元\n{header}| 营业成本 | 21 | 20 |\n| 营业收入 | 34 | 32 |"
+    corpus = Corpus([{"doc_id": "text05", "block_id": "text05_b0223", "text": text,
+                      "section_path": ["财务会计信息", "财务报表", "4、母公司利润表"]}], {})
+    step = Step(step_no=0, turn=0, reasoning=None, tool_name="cite", arguments="{}",
+                result={"ok": True, "data": {
+                    "doc_id": "text05", "block_id": "text05_b0223", "grounded": True,
+                    "matched_text": "| 营业收入 | 34 | 32 |"}})
 
-    assert citation["before"] == header + "…\n"  # 中间隔着的“正常贷款率”一行写成 …
+    [citation] = citations_of([step], corpus)
+
+    assert citation["before"] == header + "…\n"  # 中间隔着的“营业成本”一行写成 …
+    assert citation["section"] == "财务报表 › 4、母公司利润表"
 
 
 def test_number_check_rejects_substrings_sign_flips_and_self_certified_answers():
@@ -62,6 +72,13 @@ def test_number_check_rejects_substrings_sign_flips_and_self_certified_answers()
     written = check(text, "业绩情况如何？", wrong_final, cites, [])
 
     assert written["unverified"] == ["120", "125", "20.50"]
+
+
+def test_dates_written_another_way_are_not_flagged_but_give_no_cover_to_amounts():
+    """表头是 2024.12.31，回答写“2024 年 12 月 31 日”，不该提示未核实；编出来的“31 亿元”要提示。"""
+    head = [{**CITATIONS[0], "before": "| 项目 | 2024.12.31 |"}]
+    text = "截至 2024 年 12 月 31 日（即 2024-12-31），营业收入为 31 亿元[1]。"
+    assert check(text, "", FINAL, head, [])["unverified"] == ["31"]
 
 
 def test_number_check_only_converts_between_compatible_units():

@@ -24,6 +24,7 @@ export interface RunCreate {
   question: string
   kind?: RunKind
   conversation_id?: number // 追问：这个对话第一轮的编号
+  document_ids?: number[] // 只查这几份；不带就是全部公共文档
 }
 
 /** 确认深度调研的清单 */
@@ -265,9 +266,34 @@ export function getRun(runId: number, options?: { includeSteps?: boolean }): Pro
   return request(`/runs/${runId}${query}`)
 }
 
-/** 深度调研可以选的文档 */
-export function listDocuments(): Promise<DocumentRef[]> {
+/** 公共文档，或者自己上传的文件（mine）。字段见 src/margin/api.py 的 DocumentOut */
+export interface DocumentInfo extends DocumentRef {
+  pages: number | null
+  mine: boolean
+  status: 'pending' | 'parsing' | 'embedding' | 'ready' | 'failed'
+  parsed_pages: number
+  error: string | null
+  expires_at: string | null
+}
+
+/** 解析到能提问了没有：补向量时关键词已经能搜 */
+export function isUsable(document: DocumentInfo): boolean {
+  return document.status === 'ready' || document.status === 'embedding'
+}
+
+/** 深度调研可以选的公共文档，和自己上传的全部文件 */
+export function listDocuments(): Promise<DocumentInfo[]> {
   return request('/documents')
+}
+
+export function uploadDocument(file: File): Promise<{ id: number }> {
+  const body = new FormData()
+  body.append('file', file)
+  return request('/documents', { method: 'POST', body })
+}
+
+export function deleteDocument(id: number): Promise<void> {
+  return request(`/documents/${id}`, { method: 'DELETE' })
 }
 
 /** 清单模板：有哪些项可以选 */

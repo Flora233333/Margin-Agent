@@ -35,12 +35,15 @@ from .harness import Step
 from .harness.answers import round_half_up
 from .lease import AttemptDeadlineExceeded, LeaseLost
 from .llm import ChatModel, LLMCallAborted, describe_error
+from .retrieval import Corpus
 from .semaphore import SlotWaitCancelled
 
 log = logging.getLogger(__name__)
 
 PROMPT = (Path(__file__).parent / "prompts" / "compose.txt").read_text(encoding="utf-8")
-MAX_TOKENS = 4000  # 思考 + 300 字以内的回答；E2 里最长的回复远小于这个数
+# 思考 + 300 字以内的回答。原来是 4000，“帮我看看这家公司的风险”这类没有唯一答案的问题
+# 想得久，会把它全用在思考上、写不出正文
+MAX_TOKENS = 8000
 CONTEXT_CHARS = 60  # 引用原文前后各带多少字，让模型知道这个数字是哪一行、哪一列
 
 TABLE_RULE = re.compile(r"\|(\s*:?-+:?\s*\|)+")  # 表格的分隔行，例如 | --- | --- |
@@ -50,16 +53,17 @@ NUMBER = re.compile(
     r"(?<![\d.])([−–－-]?(?:\d{1,3}(?:[,，]\d{3})+|\d+)(?:\.\d+)?)"
     r"\s*(亿元|百万元|万元|千元|元|[%％‰年月日])?"
 )
+ISO_DATE = re.compile(r"(\d{4})[-./](\d{1,2})[-./](\d{1,2})(?!\d)")
 # 用相对“元”的十进制位数换算，只有明确标注金额单位时才移动小数点。
 MONEY_PLACES = {"元": 0, "千元": 3, "万元": 4, "百万元": 6, "亿元": 8}
 
 
-def citations_of(
-    steps: list[Step], read: dict[tuple[str, str], list[str]] | None = None
-) -> list[dict[str, Any]]:
-    """通过校验的引用，按 citations.py 的规则编号（和右侧来源卡片是同一套号），带上前后文。
+def citations_of(steps: list[Step], corpus: Corpus) -> list[dict[str, Any]]:
+    """通过校验的引用，按 citations.py 的规则编号（和右侧来源卡片是同一套号），带上前后文和章节。
 
-    read：读过的原文。追问时可以直接引用前几轮读过的段落，那些原文不在这一轮的步骤里。
+    前后文从整段原文里截，不从模型读过的片段里截：片段可能从表的中间开始，找不到表头。
+    章节也要带：合并利润表和母公司利润表的行名、列名完全一样，只有章节标题能区分，
+    不告诉模型的话，它会把母公司的数写成合并的。
     """
     numbers = CitationNumbers()
     citations = []
@@ -68,17 +72,12 @@ def citations_of(
         if no is None:
             continue
         data = step.result["data"]
-        match = data["matched_text"]
-        before = after = ""
-        # 前后文从读过的原文里截：cite 只返回匹配到的那一段
-        texts = _read_texts(steps, data["doc_id"], data["block_id"])
-        for text in texts or (read or {}).get((data["doc_id"], data["block_id"]), []):
-            found = surroundings(text, match)
-            if found is not None:
-                before, after = found
-                break
-        citations.append({"no": no, "doc_id": data["doc_id"], "block_id": data["block_id"],
-                          "match": match, "before": before, "after": after})
+        block = corpus.by_id[data["block_id"]]
+        before, after = surroundings(block["text"], data["matched_text"]) or ("", "")
+        citations.append({
+            "no": no, "doc_id": data["doc_id"], "block_id": data["block_id"],
+            "section": " › ".join((block["section_path"] or [])[-2:]),
+            "match": data["matched_text"], "before": before, "after": after})
     return citations
 
 
@@ -109,19 +108,6 @@ def _table_head(text: str, at: int) -> str | None:
             gap = "…\n" if i < len(lines) - 1 else ""
             return f"{lines[i - 1]}\n{lines[i]}\n{gap}{text[row_start:at]}"
     return None
-
-
-def _read_texts(steps: list[Step], doc_id: str, block_id: str) -> list[str]:
-    texts = []
-    for step in steps:
-        data = step.result.get("data") or {}
-        if data.get("doc_id") != doc_id or data.get("block_id") != block_id:
-            continue
-        if step.tool_name == "read_section":
-            texts.append(data["text"])
-        elif step.tool_name == "find_in_block":
-            texts += [m["text"] for m in data["matches"]]
-    return texts
 
 
 def computations_of(steps: list[Step]) -> list[str]:
@@ -156,14 +142,19 @@ def render(question: str, final: dict[str, Any], citations: list[dict[str, Any]]
     else:
         submitted = "、".join(final["submitted"])
     parts = [f"问题：{question}", f"提交结果：{submitted}", "", "引用："]
-    parts += [f"[{c['no']}] {c['doc_id']} · {c['block_id']}：…{c['before']}【{c['match']}】"
-              f"{c['after']}…" for c in citations] or ["（无）"]
+    for c in citations:
+        section = f"（章节：{c['section']}）" if c["section"] else ""
+        parts.append(f"[{c['no']}] {c['doc_id']} · {c['block_id']}{section}："
+                     f"…{c['before']}【{c['match']}】{c['after']}…")
+    if not citations:
+        parts.append("（无）")
     parts += ["", "计算：", *computations] if computations else ["", "计算：", "（无）"]
     parts += ["", f"工作笔记（模型自己写的中间记录，不是证据）：{note or '（无）'}"]
     return "\n".join(parts)
 
 
-def _plain(number: str) -> str:
+def plain_number(number: str) -> str:
+    """去掉千分位，统一负号的写法。"""
     for sign in ("−", "–", "－"):
         number = number.replace(sign, "-")
     return number.replace(",", "").replace("，", "")
@@ -174,7 +165,7 @@ def _grounded_numbers(sources: list[str]) -> set[tuple[Decimal, str]]:
     values = set()
     for src in sources:
         for raw, unit in NUMBER.findall(src):
-            val = Decimal(_plain(raw))
+            val = Decimal(plain_number(raw))
             unit = unit.replace("％", "%")
             # 流水号可能超过 Decimal 默认的 28 位。局部留出换算及两位小数的空间。
             with localcontext() as ctx:
@@ -194,25 +185,36 @@ def _grounded_numbers(sources: list[str]) -> set[tuple[Decimal, str]]:
     return values
 
 
+def plain_dates(text: str) -> str:
+    """2024.12.31、2024-12-31 都写成 2024年12月31日。"""
+    return ISO_DATE.sub(r"\1年\2月\3日", text)
+
+
+def drop_invalid(text: str, total: int) -> str:
+    """删掉不存在的引用编号：点了没有反应。"""
+    invalid = {n for n in CITE.findall(text) if not 1 <= int(n) <= total}
+    if invalid:
+        log.warning("有不存在的引用编号 %s，已删除", sorted(invalid, key=int))
+    return CITE.sub(lambda m: "" if m.group(1) in invalid else m.group(0), text)
+
+
 def check(text: str, question: str, final: dict[str, Any], citations: list[dict[str, Any]],
           computations: list[str]) -> dict[str, Any]:
     """校验回答：删掉不存在的 [n]，找出没有出处的数字。返回存库的 {text, citations, unverified}。"""
     del final  # 短答案本身是待解释结论，不作为核验数字出处的客观证据源
-    total = len(citations)
-    invalid = {n for n in CITE.findall(text) if not 1 <= int(n) <= total}
-    if invalid:
-        log.warning("回答里有不存在的引用编号 %s，已删除", sorted(invalid, key=int))
-    text = CITE.sub(lambda m: m.group(0) if 1 <= int(m.group(1)) <= total else "", text)
+    text = drop_invalid(text, len(citations))
 
     # 出处只认客观材料：问题、引用原文和前后文、确定性计算结果。去掉千分位逗号再按完整数值比对
     sources = [question, *computations]
     for c in citations:
         # 引文可能刚好在数字后结束，紧邻的单位仍属于同一个数值。
         sources.append(c["before"] + c["match"] + c["after"])
-    grounded = _grounded_numbers(sources)
+    # 表头常写 2024.12.31，回答写“2024 年 12 月 31 日”，都统一成年月日再比。不能只拆成光秃秃的数：
+    # 留下一个 31，回答里编出来的“31 亿元”也会当成有出处
+    grounded = _grounded_numbers([plain_dates(source) for source in sources])
     unverified = set()
-    for raw, unit in NUMBER.findall(CITE.sub("", text)):
-        plain = _plain(raw)
+    for raw, unit in NUMBER.findall(plain_dates(CITE.sub("", text))):
+        plain = plain_number(raw)
         value = Decimal(plain)
         # 表格和计算结果常没有单位，只允许原数值直接核对。
         if (value, unit.replace("％", "%")) not in grounded and (value, "") not in grounded:
@@ -225,12 +227,17 @@ def check(text: str, question: str, final: dict[str, Any], citations: list[dict[
 
 
 def compose(llm: ChatModel, question: str, final: dict[str, Any], steps: list[Step],
-            on_text: Callable[[str], None] | None = None,
-            read: dict[tuple[str, str], list[str]] | None = None) -> dict[str, Any]:
-    """写回答。on_text：正文片段一到就回调（worker 用它把片段推给前端逐字显示）。"""
-    citations = citations_of(steps, read)
+            corpus: Corpus, on_text: Callable[[str], None] | None = None,
+            earlier: str = "") -> dict[str, Any]:
+    """写回答。on_text：正文片段一到就回调（worker 用它把片段推给前端逐字显示）。
+
+    earlier：追问时，前几轮的问题和结论。只给模型看，核对数字时不算出处：
+    上一轮说的“合并收入 80 亿元”，不能给这一轮的“母公司收入 80 亿元”作证。
+    """
+    citations = citations_of(steps, corpus)
     computations = computations_of(steps)
-    content = render(question, final, citations, computations, latest_note(steps))
+    asked = f"{question}\n\n{earlier}" if earlier else question
+    content = render(asked, final, citations, computations, latest_note(steps))
     messages = [{"role": "system", "content": PROMPT}, {"role": "user", "content": content}]
 
     def forward(kind: str, text: str) -> None:

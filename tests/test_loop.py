@@ -69,6 +69,8 @@ def test_no_tool_call_gets_one_repair_then_stops(make_registry):
     # 第一次没调工具：追加提醒，并强制下一轮调用工具
     assert llm.requests[1]["messages"][-1]["content"] == PROTOCOL_REPAIR_MESSAGE
     assert llm.requests[1]["tool_choice"] == "required"
+    # DeepSeek 官方接口收到空的 tool_calls 会返回 400，整道题就失败了
+    assert "tool_calls" not in llm.requests[1]["messages"][-2]
     assert trace.violation == "provider_protocol_retry_exhausted"
 
 

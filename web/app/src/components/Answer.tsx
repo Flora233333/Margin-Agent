@@ -263,6 +263,7 @@ export function Answer(props: Props) {
   // 正文还没放完：账目行、提示等放完再出现
   const writing = text.length < fullText.length
   const unverified = attempt.written?.unverified ?? []
+  const toConfirm = attempt.written?.to_confirm ?? []
   const valid = new Set(citations.map((c) => c.no))
   const cite = { linked: props.linked, onCiteHover: props.onCiteHover, onCiteClick: props.onCiteClick }
   const calls = props.calls ?? []
@@ -307,6 +308,26 @@ export function Answer(props: Props) {
         <p className="answer-note">
           {research ? '初稿没有写成，上面是查到的依据，可以重新生成。' : '回答生成失败，上面是提交的答案和依据，可以重新生成。'}
         </p>
+      )}
+      {!writing && attempt.written?.review?.failed && (
+        <p className="answer-note">审核模型没有给出结果，这份初稿只核对过数字，请多留意说法。</p>
+      )}
+      {!writing && toConfirm.length > 0 && (
+        <section className="to-confirm">
+          <h3><Icon name="alert" />有 {toConfirm.length} 处请你核对原文</h3>
+          <ul>
+            {toConfirm.map((item, i) => (
+              <li key={i}>
+                {item.text && <q>{item.text.replace(/\[\d+\]/g, '')}</q>}
+                {/* 说明里的 [n] 和正文一样可以点；说明里没写出来的依据补在后面 */}
+                <span>{paragraphsOf(item.problem + item.basis.map((no) => `[${no}]`)
+                  .filter((mark) => !item.problem.includes(mark)).join(''), valid)[0].parts.map((part, j) =>
+                  typeof part === 'number' ? <Cite key={j} no={part} {...cite} /> : part)}</span>
+                {item.answer && <span>写稿模型不同意：{item.answer}</span>}
+              </li>
+            ))}
+          </ul>
+        </section>
       )}
       {!writing && unverified.length > 0 && (
         <p className="answer-note">有 {unverified.length} 个数字没能在引用的原文里核对到：{unverified.join('、')}</p>

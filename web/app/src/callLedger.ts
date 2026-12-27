@@ -87,6 +87,8 @@ export function findWriteNoteCallIds(
 const PURPOSE: Record<string, string> = {
   understand: '理解题目',
   compose: '撰写回答',
+  review: '审核初稿',
+  reply: '处理审核意见',
   plan: '列清单',
   subject: '确认公司和报告期',
   evidence: '整理证据',

@@ -1,5 +1,7 @@
 """深度调研从头跑到尾（真实 PostgreSQL、按剧本回复的模型）：确认、补查、中途换 Worker、额度用完。"""
 
+import json
+
 import httpx
 import pytest
 from research_script import (
@@ -52,7 +54,8 @@ def result_of(db, run_id):
 
 
 SEARCH = ["search_docs", "read_section", "cite", "finalize", "evidence"]
-STEPS = [(0, 0, "plan"), (0, 1, "draft"), *[(1, i, name) for i, name in enumerate(SEARCH)],
+STEPS = [(0, 0, "plan"), (0, 1, "draft"), (0, 2, "review"),
+         *[(1, i, name) for i, name in enumerate(SEARCH)],
          *[(2, i, name) for i, name in enumerate(SEARCH * 2)]]  # 第 2 项补查，编号接着排
 PROGRESS = [("item_finished", 1, 0), ("item_finished", 2, 0), ("item_finished", 2, 1),
             ("item_started", 1, 0), ("item_started", 2, 0), ("item_started", 2, 1)]
@@ -81,7 +84,7 @@ def test_confirmed_checklist_is_searched_topped_up_once_and_written(db, live_red
         ("32.72%", 1), ("31.34%", 1), ("1.70", 2), ("1.60", 3)]
     assert [(e["value"], e["no"]) for e in cash["evidence"]] == [("-4,552.41", 4), ("4,992.60", 4)]
     assert cash["missing"] == ["2023 年度的经营活动产生的现金流量净额"]
-    assert "没有找到：2023 年度的经营活动产生的现金流量净额" in second.inputs[-1]
+    assert "没有找到：2023 年度的经营活动产生的现金流量净额" in second.inputs[-2]  # 写初稿时
     # 补查时点名避开上次读错的那一段，否则多半又搜到同一段
     assert f"{CASH} 已经看过，不能用：缺 2024 年度" in second.questions[-1]
 
@@ -100,6 +103,7 @@ def test_confirmed_checklist_is_searched_topped_up_once_and_written(db, live_red
     "save_progress:3",  # 有一项查完了，另一项还在查
     "put:30",
     "commit_step:16",  # 初稿写进了库，图还没走完
+    "commit_step:17",  # 审核结果写进了库
 ])
 def test_killed_worker_is_taken_over_without_losing_or_repeating_items(db, live_redis, kill_at):
     run_id = ready_to_search(db, live_redis)
@@ -110,6 +114,98 @@ def test_killed_worker_is_taken_over_without_losing_or_repeating_items(db, live_
     assert (attempt["status"], attempt["final"]["written"]["text"]) == ("completed", DRAFT)
     assert (sorted(steps), sorted(progress)) == (STEPS, PROGRESS)
     assert len(second.requests) < 12  # 已经存下来的模型回复不再请求
+
+
+class Reviewed(ResearchLLM):
+    """审核提三条意见：第 1 句改写成两句，第 2 句不同意，第 3 句要补查；第 2 句两轮都没谈拢。"""
+
+    def reply(self, step, content):
+        n = self.completions.count(step)
+        if step == "review":
+            problems = {1: "没写口径", 2: "应为 1.60 倍", 3: "只有半年的数"} if n == 1 else {
+                3: "应为 1.60 倍"}  # 第 1 句变成两句，后面的编号都加了 1
+            return json.dumps({"issues": [
+                {"sentence": no, "problem": problem} for no, problem in problems.items()]})
+        if step == "answer" and n == 1:
+            return json.dumps({"replies": [
+                {"issue": 1, "action": "rewrite", "reason": "补上口径",
+                 "text": "甲公司 2025 年 6 月末合并资产负债率 32.72%[1]。\n上年末为 31.34%[1]。"},
+                {"issue": 2, "action": "rebut", "reason": "[2] 就是 1.70"},
+                {"issue": 3, "action": "search", "question": "2024 年度的经营现金流", "reason": ""},
+            ]})
+        if step == "answer" and n == 2:  # 补查回来，只剩那一条
+            return json.dumps({"replies": [{"issue": 1, "action": "rewrite", "reason": "查到了",
+                                            "text": "2024 年度为 4,992.60 万元[4]。"}]})
+        if step == "answer":
+            return json.dumps({"replies": [
+                {"issue": 1, "action": "rebut", "reason": "[2] 就是 1.70"}]})
+        return super().reply(step, content)
+
+
+def test_reviewed_draft_is_fixed_searched_again_and_disputes_go_to_the_user(db, live_redis):
+    """改写、补查、反驳各一条；反驳的理由要给审核模型看；打回两次还没谈拢就停下，交给用户。"""
+    run_id = ready_to_search(db, live_redis)
+    llm = run_worker(db, live_redis, Reviewed())
+    attempt, _, progress = result_of(db, run_id)
+
+    written = attempt["final"]["written"]
+    assert written["text"] == (
+        "甲公司 2025 年 6 月末合并资产负债率 32.72%[1]。上年末为 31.34%[1]。\n\n"
+        "## 偿债能力\n流动比率 1.70 倍[2]。\n\n## 现金流\n2024 年度为 4,992.60 万元[4]。")
+    assert written["review"] == {"rounds": 3, "changed": 2, "failed": False}
+    [dispute] = written["to_confirm"]
+    assert (dispute["kind"], dispute["text"], dispute["answer"]) == (
+        "dispute", "流动比率 1.70 倍[2]。", "[2] 就是 1.70")
+    assert [p for p in progress if p[2] == 2] == [("item_started", 2, 2), ("item_finished", 2, 2)]
+    # 审核要求的补查只多带来证据，不改变清单上还缺什么
+    assert attempt["final"]["items"][1]["missing"] == ["2023 年度的经营活动产生的现金流量净额"]
+    main = [(s["step_no"], s["tool_name"]) for s in attempt["steps"] if s["item_no"] == 0]
+    assert main == list(enumerate(
+        ["plan", "draft", "review", "reply", "reply", "review", "reply", "review"]))
+    second_review = [content for content in llm.inputs if "要审核的初稿" in content][1]
+    assert "不同意的理由：[2] 就是 1.70" in second_review
+    with Session(db) as session:  # 追问“刚才那句为什么改了”要答得上来
+        [messages] = session.get(Attempt, 1).context["rounds"]
+    assert "意见：没写口径" in messages[2]["content"]
+
+
+class Forgetful(ResearchLLM):
+    """审核只在第一轮提了一条意见，主模型一直不处理。"""
+
+    def reply(self, step, content):
+        if step == "review" and self.completions.count(step) == 1:
+            return json.dumps({"issues": [{"sentence": 1, "problem": "没写口径"}]})
+        return json.dumps({"replies": []}) if step == "answer" else super().reply(step, content)
+
+
+def test_unhandled_review_comment_does_not_disappear(db, live_redis):
+    """主模型漏掉了一条意见、审核也没再提：不能算通过，最后要让用户看到。"""
+    run_id = ready_to_search(db, live_redis)
+    run_worker(db, live_redis, Forgetful())
+    written = result_of(db, run_id)[0]["final"]["written"]
+    assert written["review"] == {"rounds": 3, "changed": 0, "failed": False}
+    assert [(c["kind"], c["problem"]) for c in written["to_confirm"]] == [("dispute", "没写口径")]
+
+
+class NonsenseReviewer(ResearchLLM):
+    def reply(self, step, content):
+        return "我觉得没问题" if step == "review" else super().reply(step, content)
+
+
+class UnreachableReviewer(ResearchLLM):
+    def reply(self, step, content):
+        if step == "review":
+            raise httpx.ConnectError("连不上")
+        return super().reply(step, content)
+
+
+@pytest.mark.parametrize("reviewer", [NonsenseReviewer, UnreachableReviewer])
+def test_draft_is_still_delivered_when_the_reviewer_is_broken(db, live_redis, reviewer):
+    """审核模型出问题不能让整份调研失败，但要告诉用户这份没审过。"""
+    run_id = ready_to_search(db, live_redis)
+    run_worker(db, live_redis, reviewer())
+    written = result_of(db, run_id)[0]["final"]["written"]
+    assert (written["text"], written["review"]["failed"]) == (DRAFT, True)
 
 
 def test_waiting_for_confirmation_survives_a_worker_dying_right_before_it(db, live_redis):

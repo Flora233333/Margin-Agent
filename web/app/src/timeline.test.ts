@@ -325,6 +325,25 @@ describe('深度调研', () => {
     expect(researchLabel(t.attempts[0], 2)).toBe('正在写初稿…')
   })
 
+  test('审核时的标题跟着走：审核 → 修改 → 补查 → 再改 → 再审；审核要求的补查不改变还缺什么', () => {
+    const main = (seq: number, step_no: number, tool_name: string, data = {}): StreamEvent => {
+      const e = step(seq, 7, step_no) as Extract<StreamEvent, { type: 'step' }>
+      return { ...e, data: { ...e.data, item_no: 0, tool_name, result: { ok: true, data } } }
+    }
+    const events: StreamEvent[] = [
+      done(9, 1, 0, 4), done(10, 2, 1, 1, ['2023 年度']), main(11, 1, 'draft'),
+      main(12, 2, 'review', { issues: [{}] }),
+      main(13, 3, 'reply', { replies: [{ action: 'search' }] }),
+      { type: 'item_started', seq: 14, data: { attempt_id: 7, item_no: 2, round: 2 } },
+      done(15, 2, 2, 2),
+      main(16, 4, 'reply', { replies: [{ action: 'rewrite' }] }),
+    ]
+    const labels = [3, 4, 6, 7, 8].map((n) => researchLabel(play([...running, ...events.slice(0, n)]).attempts[0], 2))
+    expect(labels).toEqual([
+      '正在审核初稿…', '正在按审核意见修改…', '正在按审核意见补查…', '正在按审核意见修改…', '正在审核初稿…'])
+    expect(play([...running, ...events]).attempts[0].items[2]).toMatchObject({ evidence: 3, missing: ['2023 年度'] })
+  })
+
   test('重新生成时沿用确认过的清单：后端不再发清单事件，页面照样知道有哪几项', () => {
     const t = play([...running, finished(9, 7), queued(10, 8, 2), started(11, 8)])
     expect(t.confirmed?.items.map((i) => i.name)).toEqual(['偿债能力', '现金流'])
