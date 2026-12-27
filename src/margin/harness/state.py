@@ -28,6 +28,7 @@ class EpisodeState:
     visible_texts: dict[tuple[str, str], list[str]] = field(default_factory=dict)  # 读过的原文
     citations: list[dict[str, Any]] = field(default_factory=list)  # 成功的引用
     citation_reminded: bool = False  # 产品模式：已经因为没有引用被 finalize 拒过一次
+    reminded: list[str] = field(default_factory=list)  # 交卷前提醒过哪几种（tools/remind.py）
 
     # ---- 工作笔记（RC6-C 的核心：写笔记 = 压缩上下文）----
     note: str | None = None
@@ -55,6 +56,7 @@ class EpisodeState:
             ],
             "citations": copy.deepcopy(self.citations),
             "citation_reminded": self.citation_reminded,
+            "reminded": list(self.reminded),
             "note": self.note,
             "note_revision": self.note_revision,
             "note_allowed": self.note_allowed,
@@ -76,6 +78,7 @@ class EpisodeState:
             },
             citations=copy.deepcopy(data["citations"]),
             citation_reminded=bool(data["citation_reminded"]),
+            reminded=list(data.get("reminded", [])),  # 加这个字段之前存的对话里没有
             note=data["note"],
             note_revision=int(data["note_revision"]),
             note_allowed=bool(data["note_allowed"]),

@@ -28,6 +28,9 @@ class Corpus:
     blocks: list[dict[str, Any]]  # 同一文档的 block 按原文顺序排列
     # doc_id -> 文档标题，参与 BM25 打分，让“公司名 + 年报”这类查询能命中
     titles: dict[str, str] = field(default_factory=dict)
+    # doc_id -> 给人看的名字，例如“鼎捷数智可转债募集说明书（2025 年 9 月）”。
+    # 没起名字的不在里面。不能写进 titles：标题参与搜索，也会给自训模型看
+    names: dict[str, str] = field(default_factory=dict)
     # doc_id -> documents.id。向量检索只查这些行：别处切换了新版文档时，
     # 本进程内存里还是旧版，按编号查才不会拿到内存里没有的段落
     document_ids: dict[str, int] = field(default_factory=dict)
@@ -41,6 +44,10 @@ class Corpus:
         self.by_doc = {}
         for block in self.blocks:
             self.by_doc.setdefault(str(block["doc_id"]), []).append(block)
+
+    def name_of(self, doc_id: str) -> str:
+        """给用户和主模型看的文档名。"""
+        return self.names.get(doc_id) or self.titles.get(doc_id, doc_id)
 
     def block(self, doc_id: str, block_id: str) -> dict[str, Any] | None:
         """按 (doc_id, block_id) 取 block；两者不配套时返回 None。"""
@@ -60,7 +67,8 @@ class Corpus:
         in_use = Document.owner_id.is_(None) & Document.is_active
         with engine.connect().execution_options(isolation_level="REPEATABLE READ") as conn:
             documents = conn.execute(
-                select(Document.id, Document.doc_key, Document.version, Document.title)
+                select(Document.id, Document.doc_key, Document.version, Document.title,
+                       Document.name)
                 .where(in_use).order_by(Document.id)
             ).all()
             # 顺序就是 BM25 矩阵的行号：分数相同时按行号排，所以必须固定
@@ -76,6 +84,7 @@ class Corpus:
         return cls(
             [dict(row) for row in rows],
             titles={d.doc_key: d.title for d in documents},
+            names={d.doc_key: d.name for d in documents if d.name},
             document_ids={d.doc_key: d.id for d in documents},
             fingerprint=hashlib.sha256(versions.encode()).hexdigest()[:16],
         )

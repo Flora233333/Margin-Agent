@@ -76,6 +76,7 @@ class Step:
     result: dict[str, Any]
     llm_seconds: float = 0.0  # 这一轮模型调用的耗时（不含工具执行），用来比较模型速度
     usage: dict[str, Any] = field(default_factory=dict)  # 这一轮模型调用的 token 用量
+    item_no: int = 0  # 深度调研的第几项；0 = 主流程
 
 
 def check_stop(should_stop: ShouldStop | None) -> None:

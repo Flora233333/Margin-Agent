@@ -38,6 +38,17 @@ def test_table_continued_on_next_page_becomes_one_block_with_both_pages():
     assert blocks[0]["has_table"] is True
 
 
+def test_unit_parsed_as_a_footnote_of_the_previous_table_goes_to_the_next_one():
+    """资产负债表下面紧跟利润表：“单位：万元”被认成前一张表的注，利润表就不知道是万元还是元。"""
+    first = table("<table><tr><td>项目</td></tr><tr><td>资产</td></tr></table>")
+    first["content"].append({"type": "table_footnote", "content": "注：已审计"})
+    first["content"].append({"type": "table_footnote", "content": "单位：万元"})
+    blocks = build_blocks("text01", pages([
+        first, table("<table><tr><td>项目</td></tr><tr><td>营业收入</td></tr></table>", y=0.8)]))
+    assert [b["text"].split("\n")[-1] for b in blocks] == ["注：已审计", "| 营业收入 |"]
+    assert blocks[1]["text"].startswith("单位：万元\n| 项目 |")
+
+
 def test_merged_cells_are_filled_so_every_number_keeps_its_row_and_column_name():
     """合并单元格不展开的话，“120”那一列就看不出是 2025 年的。"""
     blocks = build_blocks("d", pages([table(

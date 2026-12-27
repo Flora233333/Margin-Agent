@@ -1,0 +1,85 @@
+# 深度调研可以查的项。default: true 的默认就在清单里，其余的由用户勾选，或者模型看问题需要时加上。
+#
+# question  交给子 Agent 的问题。一个问题最多问 4 个数：finalize 一次最多交 4 个答案。
+#           写清口径和顺序，问法是在两份募集说明书上试过的（计划 9.1）。
+# metrics   这一项应该找到什么。整理完证据还缺的，会再派一次子 Agent 专门去找。
+# report_lines  每个指标都是财务报表里的一行。证据来自表格时，程序会核对行名是不是这个指标，
+#           免得把归母净利润当成净利润、把营业总收入当成营业收入。
+#
+# 花括号里的内容由程序填，例如一份报告期到 2025 年 6 月的募集说明书：
+#   {company} 鼎捷数智股份有限公司   {doc_type} 募集说明书
+#   {period} 2025 年 1-6 月   {period_end} 2025 年 6 月末
+#   {last_year} 2024 年度（最近一个完整年度，不含 period）   {year_before} 2023 年度
+
+- name: 盈利能力
+  default: true
+  report_lines: true
+  question: 根据{company}的{doc_type}，{period}、{last_year}合并口径的营业收入、净利润分别是多少？按“{period}营业收入、{period}净利润、{last_year}营业收入、{last_year}净利润”的顺序作答。
+  metrics:
+    - "{period}的营业收入"
+    - "{period}的净利润（不是归属于母公司股东的净利润）"
+    - "{last_year}的营业收入"
+    - "{last_year}的净利润（不是归属于母公司股东的净利润）"
+
+- name: 偿债能力
+  default: true
+  report_lines: true
+  question: 根据{company}的{doc_type}，{period_end}的合并口径资产负债率、流动比率、速动比率分别是多少？如果披露了母公司口径的资产负债率，也一起回答。
+  metrics:
+    - "{period_end}的资产负债率（合并口径）"
+    - "{period_end}的流动比率"
+    - "{period_end}的速动比率"
+
+- name: 现金流
+  default: true
+  report_lines: true
+  question: 根据{company}的{doc_type}，{period}、{last_year}、{year_before}合并口径的经营活动产生的现金流量净额分别是多少？
+  metrics:
+    - "{period}的经营活动产生的现金流量净额"
+    - "{last_year}的经营活动产生的现金流量净额"
+    - "{year_before}的经营活动产生的现金流量净额"
+
+- name: 有息债务
+  default: true
+  report_lines: true
+  question: 根据{company}的{doc_type}，{period_end}合并口径的短期借款、一年内到期的非流动负债、长期借款、应付债券分别是多少？没有的写“无”。
+  metrics:
+    - "{period_end}的短期借款"
+    - "{period_end}的一年内到期的非流动负债"
+    - "{period_end}的长期借款"
+    - "{period_end}的应付债券"
+
+- name: 对外担保
+  default: true
+  question: 根据{company}的{doc_type}，截至{period_end}，公司有没有为合并范围以外的单位提供担保？如果有，余额是多少？
+  metrics:
+    - "{period_end}有没有为合并范围以外的单位提供担保；有的话，余额是多少"
+
+- name: 诉讼和处罚
+  default: true
+  question: 根据{company}的{doc_type}，公司有没有尚未了结的重大诉讼、仲裁？报告期内有没有受到重大行政处罚？
+  metrics:
+    - "有没有尚未了结的重大诉讼、仲裁"
+    - "报告期内有没有受到重大行政处罚"
+
+- name: 募集资金用途
+  default: false
+  question: 根据{company}的{doc_type}，这次募集资金的总额是多少？准备用在哪些方面，金额各是多少？
+  metrics:
+    - "这次募集资金的总额（或发行规模）"
+    - "募集资金准备用在哪些方面，金额各是多少"
+
+- name: 信用评级
+  default: false
+  question: 根据{company}的{doc_type}，公司的主体信用评级、这次债券的评级、评级展望分别是什么？由哪家评级机构给出？
+  metrics:
+    - "主体信用评级"
+    - "这次债券的信用评级（没有评级也要写明）"
+    - "评级机构"
+
+- name: 受限资产
+  default: false
+  question: 根据{company}的{doc_type}，截至{period_end}，公司所有权或使用权受到限制的资产一共有多少？主要是哪几类资产，因为什么受限？
+  metrics:
+    - "{period_end}受限资产的合计金额"
+    - "主要是哪几类资产受限，金额各是多少"

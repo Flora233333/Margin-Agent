@@ -38,6 +38,8 @@ dependencies = [
     # 断点存进 PostgreSQL；它要求用 psycopg 的连接池
     "langgraph-checkpoint-postgres==3.3.0",
     "psycopg-pool>=3.2",
+    # 读深度调研的清单模板 checklist.yaml（langgraph 本来就会装它，这里写明是直接用到的）
+    "pyyaml>=6.0",
     # 暴露 /metrics 监控指标（API + Dispatcher 双端点），供 Prometheus 抓取与告警（M6，D36）
     "prometheus-client>=0.21",
 ]

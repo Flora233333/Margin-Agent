@@ -13,6 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..budget import OutOfBudget
 from ..compose import compose
 from ..conversation import History
 from ..harness.prompt import PROTOCOL_REPAIR_MESSAGE, initial_messages
@@ -20,6 +21,7 @@ from ..harness.state import EpisodeState
 from ..harness.tools import ToolRegistry
 from ..harness.turn import (
     FINAL_TOOLS,
+    MAX_CALLS_PER_TURN,
     OnTurnDelta,
     ShouldStop,
     Step,
@@ -53,11 +55,17 @@ class EpisodeNodes:
     should_stop: ShouldStop | None = None
     # 已经执行过的步骤，按编号存：重做同一步时覆盖，不会多出一条。接管时先放进库里已有的
     steps: dict[int, Step] = field(default_factory=dict)
+    item_no: int = 0  # 深度调研的第几项，记账用；普通问答是 0
     usage: list[dict[str, Any]] = field(default_factory=list)  # 每次模型调用的 token 用量
 
     @property
     def max_model_calls(self) -> int:
         return self.max_turns + self.max_note_updates
+
+    @property
+    def recursion_limit(self) -> int:
+        """图最多走多少步，只用来防死循环：每次模型调用后面最多跟着这么多次工具，再加开头和结尾。"""
+        return (1 + MAX_CALLS_PER_TURN) * self.max_model_calls + 5
 
     def ordered_steps(self) -> list[Step]:
         return [self.steps[no] for no in sorted(self.steps)]
@@ -96,10 +104,14 @@ class EpisodeNodes:
             return {"violation": "max_turns"}
 
         # 单轮超时/断流由 call_turn 重做 1 次；其余错误或第 2 次超时往上抛给 worker
-        response, seconds = call_turn(
-            self.llm, state["messages"], self.registry.schemas, self.max_tokens,
-            state["tool_choice"], turn, self.on_delta, self.should_stop,
-        )
+        try:
+            with llm_call_scope("harness", item_no=self.item_no):
+                response, seconds = call_turn(
+                    self.llm, state["messages"], self.registry.schemas, self.max_tokens,
+                    state["tool_choice"], turn, self.on_delta, self.should_stop,
+                )
+        except OutOfBudget as exc:  # 只有深度调研会：停止查找，用已经读到的
+            return {"violation": exc.error_code}
         self.usage.append(response.usage)
         calls = standard_calls(response, turn)
         too_many = len(calls) > 1 and state["harness_version"] != "multi_tool"

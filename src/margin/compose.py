@@ -73,14 +73,23 @@ def citations_of(
         # 前后文从读过的原文里截：cite 只返回匹配到的那一段
         texts = _read_texts(steps, data["doc_id"], data["block_id"])
         for text in texts or (read or {}).get((data["doc_id"], data["block_id"]), []):
-            at = text.find(match)
-            if at >= 0:
-                before = _table_head(text, at) or text[max(0, at - CONTEXT_CHARS):at]
-                after = text[at + len(match):at + len(match) + CONTEXT_CHARS]
+            found = surroundings(text, match)
+            if found is not None:
+                before, after = found
                 break
         citations.append({"no": no, "doc_id": data["doc_id"], "block_id": data["block_id"],
                           "match": match, "before": before, "after": after})
     return citations
+
+
+def surroundings(text: str, match: str) -> tuple[str, str] | None:
+    """引文前后各一小段；引的是表格里的一行时，前面换成表头。这段原文里没有这句引文返回 None。"""
+    at = text.find(match)
+    if at < 0:
+        return None
+    end = at + len(match)
+    return (_table_head(text, at) or text[max(0, at - CONTEXT_CHARS):at],
+            text[end:end + CONTEXT_CHARS])
 
 
 def _table_head(text: str, at: int) -> str | None:

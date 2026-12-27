@@ -39,7 +39,7 @@ from sqlalchemy.orm import Session
 from . import live
 from .harness import Step
 from .llm import LLMCallRecord
-from .models import Attempt, LLMCall, Outbox, Run
+from .models import Attempt, Event, LLMCall, Outbox, Run
 from .models import Step as StepRow
 from .runs import (
     _enqueue_attempt,
@@ -98,6 +98,7 @@ class Lease:
     guessed_format: str | None = None  # 之前理解题目猜的格式（重新生成或接管时复用）
     answer_label: str | None = None  # 之前理解题目给的结论说明（取里面的单位）
     document_ids: list[int] | None = None  # 只查这些文档；空 = 全部公共文档
+    kind: str = "qa"  # qa 普通问答，research 深度调研
 
 
 def claim(engine: Engine, attempt_id: int, worker: str) -> Lease | None:
@@ -157,7 +158,7 @@ def claim(engine: Engine, attempt_id: int, worker: str) -> Lease | None:
         step_rows = session.scalars(
             select(StepRow)
             .where(StepRow.attempt_id == attempt_id)
-            .order_by(StepRow.step_no.asc())
+            .order_by(StepRow.item_no, StepRow.step_no)
         ).all()
         prior_steps = [
             Step(
@@ -172,6 +173,7 @@ def claim(engine: Engine, attempt_id: int, worker: str) -> Lease | None:
                     "prompt_tokens": s.prompt_tokens,
                     "completion_tokens": s.completion_tokens,
                 },
+                item_no=s.item_no,
             )
             for s in step_rows
         ]
@@ -196,6 +198,7 @@ def claim(engine: Engine, attempt_id: int, worker: str) -> Lease | None:
             guessed_format=run.guessed_format,
             answer_label=run.answer_label,
             document_ids=run.document_ids,
+            kind=run.kind,
         )
 
 
@@ -242,11 +245,13 @@ def commit_step(
     with Session(engine) as session, session.begin():
         _fence(session, lease, lease_until=func.now() + LEASE)
         row = session.execute(
-            select(StepRow).where(StepRow.attempt_id == lease.attempt_id, StepRow.item_no == 0,
+            select(StepRow).where(StepRow.attempt_id == lease.attempt_id,
+                                  StepRow.item_no == step.item_no,
                                   StepRow.step_no == step.step_no)
         ).scalar_one_or_none()
         if row is None:
-            row = StepRow(attempt_id=lease.attempt_id, step_no=step.step_no)
+            row = StepRow(attempt_id=lease.attempt_id, item_no=step.item_no,
+                          step_no=step.step_no)
             session.add(row)
         elif (row.tool_name, row.arguments, row.result) == (
             step.tool_name, step.arguments, result
@@ -267,7 +272,7 @@ def commit_step(
             "step",
             {
                 "attempt_id": lease.attempt_id,
-                "item_no": 0,
+                "item_no": step.item_no,
                 "step_no": step.step_no,
                 "turn": step.turn,
                 "tool_name": step.tool_name,
@@ -278,6 +283,41 @@ def commit_step(
             },
         )
         _absorb_requeued_outbox(session, lease.attempt_id, "claimed")
+
+
+def save_progress(
+    engine: Engine, lease: Lease, type_: str, payload: dict[str, Any]
+) -> None:
+    """深度调研的一条进度事件（开始查第几项、查完第几项）。
+
+    接管后重做同一个节点会再发一次：内容完全相同的不重复写。
+    """
+    payload = {"attempt_id": lease.attempt_id, **payload}
+    with Session(engine) as session, session.begin():
+        _fence(session, lease, lease_until=func.now() + LEASE)
+        sent = session.scalar(select(Event.seq).where(
+            Event.run_id == lease.run_id, Event.type == type_, Event.payload == payload).limit(1))
+        if sent is None:
+            add_event(session, lease.run_id, type_, payload)
+
+
+def propose_checklist(engine: Engine, lease: Lease, checklist: dict[str, Any]) -> None:
+    """存下列好的清单，页面收到事件后显示确认框。"""
+    with Session(engine) as session, session.begin():
+        _fence(session, lease, lease_until=func.now() + LEASE)
+        run = session.execute(
+            select(Run).where(Run.id == lease.run_id).with_for_update()).scalar_one()
+        if run.checklist == checklist:
+            return  # 接管后重做这一步，上次已经存好、通知过了
+        run.checklist = checklist
+        run.title = checklist["title"]
+        add_event(session, lease.run_id, "checklist_proposed",
+                  {"attempt_id": lease.attempt_id, "checklist": checklist})
+
+
+def read_checklist(engine: Engine, lease: Lease) -> dict[str, Any] | None:
+    with Session(engine) as session:
+        return session.get_one(Run, lease.run_id).checklist
 
 
 def record_llm_call(engine: Engine, lease: Lease, call: LLMCallRecord) -> None:

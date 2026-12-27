@@ -1,0 +1,134 @@
+"""深度调研测试用的剧本：一份小文档，两项调研，其中一项第一次查漏了、要补查。
+
+几个子 Agent 同时在跑，不能像 FakeLLM 那样按先后顺序给回复。这里按“在问哪一项、已经说过几轮”
+决定回复，所以谁先谁后、中途换了 Worker 接着跑，结果都一样。
+"""
+
+import json
+
+from fakes import call
+from sqlalchemy import insert, select
+
+from margin.llm import LLMResponse
+from margin.models import Document
+from margin.research.skill import system_prompt
+from margin.retrieval import Corpus, HybridRetriever
+from margin.worker import execute
+
+OWNER = 1
+QUESTION = "写一份甲公司的调研初稿"
+DOC = "jia_bond"
+RATIOS, CASH = f"{DOC}_b0001", f"{DOC}_b0002"
+BLOCKS = [
+    {"doc_id": DOC, "block_id": RATIOS, "section_path": ["五、主要财务指标"], "has_table": True,
+     "text": "| 项目 | 2025.6.30 | 2024.12.31 |\n| --- | --- | --- |\n"
+             "| 流动比率(倍) | 1.70 | 1.74 |\n| 速动比率(倍) | 1.60 | 1.65 |\n"
+             "| 应收账款周转率(次) | 1.70 | 4.44 |\n"
+             "| 资产负债率(合并) | 32.72% | 31.34% |"},
+    {"doc_id": DOC, "block_id": CASH, "section_path": ["六、现金流量分析"], "has_table": True,
+     "text": "单位:万元\n| 项目 | 2025年1-6月 | 2024年度 |\n| --- | --- | --- |\n"
+             "| 经营活动产生的现金流量净额 | -4,552.41 | 4,992.60 |"},
+    # 段落太少时 BM25 给的分都是 0，什么也搜不到，所以多放两段不相干的
+    *({"doc_id": DOC, "block_id": f"{DOC}_b000{n}", "section_path": ["一、释义"],
+       "has_table": False, "text": body}
+      for n, body in ((3, "本公司、发行人指甲公司。"), (4, "保荐机构指乙证券。"))),
+]
+ITEMS = [{"name": "偿债能力"}, {"name": "现金流"}]
+PLAN = {"title": "甲公司调研初稿", "company": "甲公司", "doc_type": "募集说明书",
+        "period": "2025 年 1-6 月", "period_end": "2025 年 6 月末", "last_year": 2024,
+        "documents": [1], "optional": [], "own": []}
+
+
+def fact(source: int, metric_no: int | None, metric: str, value: str, unit: str | None,
+         row: str, column: str) -> dict:
+    return {"id": "E1", "source": source, "metric_no": metric_no, "subject": "甲公司",
+            "metric": metric, "value": value, "unit": unit, "period": column, "basis": "合并",
+            "row_label": row, "column_label": column, "quote": None}
+
+
+RATIO_FACTS = [
+    fact(1, 1, "资产负债率", "32.72%", None, "资产负债率(合并)", "2025.6.30"),
+    fact(1, None, "资产负债率", "31.34%", None, "资产负债率(合并)", "2024.12.31") | {"id": "E2"},
+    fact(1, 2, "流动比率", "1.70", "倍", "流动比率(倍)", "2025.6.30") | {"id": "E3"},
+    fact(1, 3, "速动比率", "1.60", "倍", "速动比率(倍)", "2025.6.30") | {"id": "E4"},
+]
+CASH_FACTS = [
+    fact(1, 1, "经营活动产生的现金流量净额", "-4,552.41", "万元", "经营活动产生的现金流量净额",
+         "2025年1-6月"),
+    fact(1, 2, "经营活动产生的现金流量净额", "4,992.60", "万元", "经营活动产生的现金流量净额",
+         "2024年度"),
+]
+DRAFT = ("甲公司 2025 年 6 月末资产负债率 32.72%[1]。\n\n## 偿债能力\n流动比率 1.70 倍[2]。\n\n"
+         "## 现金流\n2025 年上半年经营活动产生的现金流量净额为 -4,552.41 万元[4]。")
+
+
+def corpus(document_id: int) -> Corpus:
+    return Corpus(BLOCKS, {DOC: DOC}, {DOC: "甲公司募集说明书"}, {DOC: document_id})
+
+
+class ResearchLLM:
+    """主模型和辅助模型都用它。requests 记下每次 chat 问的是哪一项、第几轮。"""
+
+    def __init__(self) -> None:
+        self.requests: list[tuple[str, int]] = []
+        self.completions: list[str] = []
+        self.inputs: list[str] = []
+
+    def chat(self, messages, _tools, _max_tokens, _tool_choice, on_delta=None) -> LLMResponse:
+        question = messages[1]["content"]
+        turn = sum(m["role"] == "assistant" for m in messages)
+        assert turn < 4, messages[-1]["content"]  # 交卷被退回了，看退回的原因
+        item = "偿债能力" if "资产负债率" in question else "现金流"
+        self.requests.append((item, turn))
+        block = RATIOS if item == "偿债能力" else CASH
+        quote = ("| 资产负债率(合并) | 32.72% | 31.34% |" if item == "偿债能力"
+                 else "| 经营活动产生的现金流量净额 | -4,552.41 | 4,992.60 |")
+        return [
+            call("search_docs", query=quote),
+            call("read_section", doc_id=DOC, block_id=block),
+            call("cite", doc_id=DOC, block_id=block, quote=quote),
+            call("finalize", answers=["32.72%" if item == "偿债能力" else "-4,552.41"]),
+        ][turn]
+
+    def complete(self, messages, _max_tokens, on_delta=None) -> LLMResponse:
+        step = {system_prompt(name): name for name in ("plan", "evidence", "write")}[
+            messages[0]["content"]]
+        content = messages[1]["content"]
+        self.completions.append(step)
+        self.inputs.append(content)
+        text = self.reply(step, content)
+        on_delta("content", text)
+        return LLMResponse(content=text, reasoning=None, tool_calls=[],
+                           usage={"prompt_tokens": 1000, "completion_tokens": 200})
+
+    def reply(self, step: str, content: str) -> str:
+        if step == "plan":
+            return json.dumps(PLAN)
+        if step == "write":
+            return DRAFT
+        if "清单里的这一项：偿债能力" in content:
+            derived = [{"metric": "资产负债率比上年末上升", "expression": "E1 - E2",
+                        "unit": "个百分点"}]
+            return json.dumps({"evidence": RATIO_FACTS, "derived": derived})
+        # 现金流：第一次漏了 2024 年度和 2023 年度，补查时找到 2024 年度
+        facts = [{**CASH_FACTS[1], "metric_no": 1}] if "找出下面的内容" in content \
+            else CASH_FACTS[:1]
+        return json.dumps({"evidence": facts})
+
+
+def add_document(engine) -> int:
+    with engine.begin() as conn:
+        return conn.scalar(insert(Document).values(
+            doc_key=DOC, title="甲公司募集说明书", scope="public", status="ready", is_active=True)
+            .returning(Document.id))
+
+
+def run_worker(engine, redis, llm=None, *, sub=None, worker="worker", **options) -> ResearchLLM:
+    """执行一次深度调研的 attempt 1。sub：辅助模型；不传就都用同一个。"""
+    llm = llm or ResearchLLM()
+    with engine.connect() as conn:
+        loaded = corpus(conn.scalar(select(Document.id).where(Document.doc_key == DOC)))
+    execute(engine, lambda: (loaded, HybridRetriever.create(loaded)),
+            lambda model: sub if sub and model == "C3" else llm, redis, 1, worker,
+            research_sub_model="C3", **options)
+    return llm

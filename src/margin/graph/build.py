@@ -1,8 +1,10 @@
 """把节点连成图，并从头或从断点运行。
 
-普通问答的图：
+普通问答：
 
     START → call_model ⇄ run_one_tool → write_answer → END
+
+深度调研的图在 research/graph.py，里面每一项用这里的 build_item_graph。
 
 离线脚本和测试用 run_episode：不写回答，默认也不存断点。
 """
@@ -19,7 +21,7 @@ from langgraph.graph.state import CompiledStateGraph
 
 from ..harness.prompt import HarnessVersion
 from ..harness.tools import ToolRegistry
-from ..harness.turn import MAX_CALLS_PER_TURN, OnTurnDelta, ShouldStop, Step
+from ..harness.turn import OnTurnDelta, ShouldStop, Step
 from ..llm import ChatModel
 from .nodes import EpisodeNodes
 from .state import EpisodeGraphState
@@ -31,31 +33,53 @@ class CorpusChanged(Exception):
     error_code = "documents_updated"
 
 
-def build_qa_graph(
-    nodes: EpisodeNodes, saver: BaseCheckpointSaver | None, *, write_answer: bool = True
-) -> CompiledStateGraph:
+def _episode_graph(nodes: EpisodeNodes, *, answered: str, stopped: str) -> StateGraph:
+    """调模型 ⇄ 执行工具。answered / stopped：交出答案以后、触发停止条件以后，分别去哪个节点。"""
     def after_model(state: EpisodeGraphState) -> str:
         if state["violation"]:
-            return END
+            return stopped
         return "run_one_tool" if state["calls"] else "call_model"
 
     def after_tool(state: EpisodeGraphState) -> str:
         if state["violation"]:
-            return END
+            return stopped
         if state["final"]:
-            return "write_answer" if write_answer else END
+            return answered
         return "run_one_tool" if state["next_call"] < len(state["calls"]) else "call_model"
 
     graph = StateGraph(EpisodeGraphState)
     graph.add_node("call_model", nodes.call_model)
     graph.add_node("run_one_tool", nodes.run_one_tool)
-    graph.add_node("write_answer", nodes.write_answer)
     graph.add_edge(START, "call_model")
-    graph.add_conditional_edges("call_model", after_model, ["call_model", "run_one_tool", END])
-    graph.add_conditional_edges(
-        "run_one_tool", after_tool, ["call_model", "run_one_tool", "write_answer", END])
+    graph.add_conditional_edges("call_model", after_model,
+                                ["call_model", "run_one_tool", stopped])
+    graph.add_conditional_edges("run_one_tool", after_tool,
+                                list({"call_model", "run_one_tool", answered, stopped}))
+    return graph
+
+
+def build_qa_graph(
+    nodes: EpisodeNodes, saver: BaseCheckpointSaver | None, *, write_answer: bool = True
+) -> CompiledStateGraph:
+    if not write_answer:
+        return _episode_graph(nodes, answered=END, stopped=END).compile(checkpointer=saver)
+    graph = _episode_graph(nodes, answered="write_answer", stopped=END)
+    graph.add_node("write_answer", nodes.write_answer)
     graph.add_edge("write_answer", END)
     return graph.compile(checkpointer=saver)
+
+
+def build_item_graph(
+    nodes: EpisodeNodes, extract: Callable[[EpisodeGraphState], EpisodeGraphState]
+) -> CompiledStateGraph:
+    """深度调研的一项：子 Agent 查资料，不管怎么停下的，最后都整理一次证据。
+
+    不传 saver：在别的图的节点里运行时，LangGraph 会用外面那张图的，断点按每一项分开存。
+    """
+    graph = _episode_graph(nodes, answered="extract", stopped="extract")
+    graph.add_node("extract", extract)
+    graph.add_edge("extract", END)
+    return graph.compile()
 
 
 def run_qa(
@@ -69,8 +93,7 @@ def run_qa(
     graph = build_qa_graph(nodes, saver, write_answer=write_answer)
     config: dict[str, Any] = {
         "configurable": {"thread_id": thread_id},
-        # 图最多走多少步，只用来防死循环：每次模型调用后面最多跟着这么多次工具，再加开头和结尾
-        "recursion_limit": (1 + MAX_CALLS_PER_TURN) * nodes.max_model_calls + 5,
+        "recursion_limit": nodes.recursion_limit,
     }
     saved = graph.get_state(config).values if saver is not None else {}
     if "corpus" not in saved:

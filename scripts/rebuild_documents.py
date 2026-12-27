@@ -6,6 +6,9 @@
     # 2. 切换到第 2 版；发现问题时 activate --version 1 切回去。切换后要重启 worker 才生效
     conda run -n margin --no-capture-output python scripts/rebuild_documents.py activate --version 2
 
+    # 3. 写上给人看的名字（public_document_names.json 手写的）：清单确认框里要认得出是哪份文件
+    conda run -n margin --no-capture-output python scripts/rebuild_documents.py name
+
 解析结果目录里，每份文档一个 <文档名>.json（MinerU 的 middle_json）。扫描页另外识别了两遍：
     scan_pages.json       {"text01.pdf": [280, 282, ...]}，哪些页没有文字层
     scan_ocr/<文档名>.json          MinerU OCR 的结果，页按上面的顺序排
@@ -101,6 +104,16 @@ def activate(engine: Engine, version: int) -> int:
                             .values(is_active=True)).rowcount
 
 
+def name(engine: Engine) -> int:
+    """写上给人看的名字，返回改了几份。名字不参与搜索，也不给自训模型看，所以不用重建索引。"""
+    names = json.loads((Path(__file__).parent / "public_document_names.json")
+                       .read_text(encoding="utf-8"))
+    with engine.begin() as conn:
+        return sum(conn.execute(
+            update(Document).where(Document.owner_id.is_(None), Document.doc_key == key)
+            .values(name=value)).rowcount for key, value in names.items())
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="command", required=True)
@@ -109,7 +122,11 @@ def main() -> None:
     load_args.add_argument("--pdf-dir", type=Path, required=True)
     load_args.add_argument("--redo", nargs="*", default=[], help="重写这些文档的新版本")
     commands.add_parser("activate").add_argument("--version", type=int, required=True)
+    commands.add_parser("name")
     args = parser.parse_args()
+    if args.command == "name":
+        print(f"{name(get_engine())} 份文档写上了名字，重启 worker 后生效")
+        return
     if args.command == "activate":
         print(f"{activate(get_engine(), args.version)} 份文档切到第 {args.version} 版，"
               "重启 worker 后生效")

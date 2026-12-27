@@ -35,6 +35,9 @@ class Settings(BaseSettings):
     # 不在表里的模型走上面的网关。
     # 环境变量写 JSON，例如 MARGIN_LOCAL_MODELS={"C2": ["http://127.0.0.1:18080/v1", "http://127.0.0.1:18081/v1"]}
     local_models: dict[str, list[str]] = {}
+    # 深度调研的子 Agent 用哪个模型查资料，要在上面的 local_models 里，例如 "C3"。
+    # 空 = 用主模型；配了但连不上时也会临时改用主模型
+    research_sub_model: str | None = None
     # Harness 协议版本（M5-6 协议对齐 A/B 对照）：
     # - "rc6c"（默认）：原版提示词 + 仅笔记文本压缩，与 C2/C3 训练和默认线上行为完全一致；
     # - "rc6c_v2"：紧凑四段式笔记提示词 + 压缩后附只读已读 block / cite 状态，对齐 G4 专项 RL。

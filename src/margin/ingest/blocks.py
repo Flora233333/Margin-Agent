@@ -228,6 +228,12 @@ def _add_table(
             and len(elements[-1].text) <= MAX_HEADING_CHARS:
         unit = elements.pop()
         caption = "\n".join(filter(None, [caption, unit.text]))
+    if elements and elements[-1].rows is not None:
+        # 也有认成上一张表的注的：上一张表的最后一行注是单位，就是这张表的
+        others, _, last = elements[-1].note.rpartition("\n")
+        if UNIT_LINE.match(last):
+            elements[-1].note = others
+            caption = "\n".join(filter(None, [caption, last]))
     elements.append(Element("table", "", [region], rows=rows, row_regions=[region] * len(rows),
                             caption=caption, note=note))
     return elements[-1]

@@ -36,12 +36,13 @@ def expire(db, attempt_id=1) -> None:
                         .values(lease_until=datetime.now(UTC) - timedelta(seconds=5)))
 
 
-def kill_worker_after(db, kill_at: str) -> None:
+def kill_worker_after(db, kill_at: str, *script: str) -> None:
     """起一个真的 worker 进程，在 kill_at（见 killed_worker.py）那次写库之后死掉。"""
     # 连接串里有密码：用环境变量传，不放在命令行参数里
     env = {**os.environ, "MARGIN_DATABASE_URL": connection_url(db)}
     done = subprocess.run(
-        [sys.executable, str(Path(__file__).parent / "killed_worker.py"), kill_at], env=env,
+        [sys.executable, str(Path(__file__).parent / "killed_worker.py"), kill_at, *script],
+        env=env,
         capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert done.returncode == 9, done.stderr
     expire(db)

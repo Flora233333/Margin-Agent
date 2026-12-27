@@ -99,7 +99,7 @@ def _spans(text: str, quote: str, level: str) -> list[tuple[int, int]]:
     ]
 
 
-def _cuts_number(text: str, start: int, end: int) -> bool:
+def cuts_number(text: str, start: int, end: int) -> bool:
     """即便逐字命中，也不能从负号后起引，或在小数点、百分号前截断。"""
     if text[start].isdigit():
         left = text[:start].rstrip()
@@ -139,7 +139,7 @@ def match_citation(block_text: str, visible_texts: list[str], quote: str) -> Cit
         if len(spans) > 1:
             return CitationMatch(False, "quote_ambiguous", level, None, None, None, None)
         start, end = spans[0]
-        if _cuts_number(block_text, start, end):
+        if cuts_number(block_text, start, end):
             continue
         matched = block_text[start:end]
         # 可见性：模型看到过的片段里必须也能找到这段原文。

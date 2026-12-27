@@ -6,6 +6,7 @@ import pytest
 
 from margin.harness.tools import TOOLS
 from margin.harness.tools.base import TOOL_SCHEMAS
+from margin.harness.tools.remind import with_reminders
 
 
 def run(registry, name, **args):
@@ -181,3 +182,39 @@ def test_evaluation_replay_is_never_reminded(make_registry):
 
     assert run(registry, "finalize", answers=["120.5"])["data"] == {
         "submitted": ["120.50"], "raw": ["120.5"]}
+
+
+def answer_once_reminded(make_registry, question: str, doc_id: str, quote: str, answer: str):
+    """查这份文档、引一句、交答案，返回交卷前提醒的结果。"""
+    registry = make_registry({"question": question, "answer_format": None})
+    registry.tools = {**TOOLS, "finalize": (with_reminders(TOOLS["finalize"][0]),
+                                            TOOLS["finalize"][1])}
+    block = {"doc_id": doc_id, "block_id": f"{doc_id}_b0001"}
+    run(registry, "search_docs", query=f"{question} {quote}")
+    run(registry, "read_section", **block)
+    assert run(registry, "cite", quote=quote, **block)["ok"]
+    result = run(registry, "finalize", answers=[answer])
+    # 不管第一次有没有退回，再交一次一定收下：提醒错了也不能卡住它
+    assert result["ok"] or run(registry, "finalize", answers=[answer])["ok"]
+    return result.get("error"), result.get("detail")
+
+
+def test_answer_citing_another_company_is_sent_back_once(make_registry):
+    """问的是 22乙债01，引用的是甲公司的年报：原文确实存在，cite 查不出来。"""
+    error, detail = answer_once_reminded(
+        make_registry, "22乙债01 的营业收入", "jia_2023", "营业收入120.5亿元", "120.5")
+    assert error == "citation_other_document"
+    assert [d["doc_id"] for d in detail["documents_matching_question"]] == ["yi_bond"]
+
+
+@pytest.mark.parametrize(("answer", "missing"), [
+    ("营业收入120.5亿元，净利润8.2亿元", ["8.2"]),
+    ("1205000万元", None),  # 换算过单位的不算漏引，否则它会白跑很多轮
+    ("0.01万亿元", None),
+    ("2023年为120.5亿元", None),  # 年份不用引
+])
+def test_numbers_missing_from_the_quotes_are_sent_back_once(make_registry, answer, missing):
+    error, detail = answer_once_reminded(
+        make_registry, "甲公司营业收入", "jia_2023", "营业收入120.5亿元", answer)
+    assert error == ("citation_incomplete" if missing else None)
+    assert missing is None or detail["numbers_without_citation"] == missing

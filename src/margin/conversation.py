@@ -18,6 +18,7 @@ from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
 from .budget import estimate_tokens
+from .harness.state import EpisodeState
 from .models import Attempt, Run
 
 Message = dict[str, Any]
@@ -39,7 +40,8 @@ class History:
         """新一轮开始时的工具进度：搜到过、读过什么沿用；引用、笔记和提交的答案从头来。"""
         if self.episode is None:
             return None
-        return {**self.episode, "citations": [], "citation_reminded": False, "note": None,
+        return {**self.episode, "citations": [], "citation_reminded": False,
+                "reminded": [], "note": None,
                 "note_revision": 0, "note_allowed": False, "terminal": None, "final_answers": []}
 
     def question_in_context(self, question: str) -> str:
@@ -74,6 +76,29 @@ def finished_context(
     this_round = [*state["messages"][prefix_length:], {"role": "assistant", "content": answer}]
     return {"rounds": [*history.rounds, this_round], "episode": state["episode"],
             "corpus": state["corpus"]}
+
+
+def research_context(question: str, state: dict[str, Any]) -> dict[str, Any]:
+    """深度调研写完初稿后存的上下文：追问时带上初稿和证据，不带子 Agent 各自的查找过程。
+
+    子 Agent 读过的段落合在一起沿用，追问时可以直接引用。
+    """
+    evidence = "\n\n".join(
+        f"[{source['no']}] {source['doc_id']} · {source['block_id']}：{source['match']}"
+        for source in state["final"]["sources"])
+    this_round = [
+        {"role": "user", "content": question},
+        {"role": "user", "content": f"下面是分项查到的原文，编号和初稿里的一致：\n\n{evidence}"},
+        {"role": "assistant", "content": state["written"].get("text", "（初稿没有写成）")},
+    ]
+    episodes = [EpisodeState.from_dict({}, result["episode"]) for result in state["results"]]
+    merged = EpisodeState({}, searched=True)
+    for episode in episodes:
+        merged.searched_doc_ids |= episode.searched_doc_ids
+        merged.located_pairs |= episode.located_pairs
+        for block, texts in episode.visible_texts.items():
+            merged.visible_texts.setdefault(block, []).extend(texts)
+    return {"rounds": [this_round], "episode": merged.to_dict(), "corpus": state["corpus"]}
 
 
 def load_history(engine: Engine, run_id: int, corpus: str) -> History:
