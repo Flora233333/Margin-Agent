@@ -28,6 +28,8 @@ x-app: &app
     MARGIN_CACHE_DIR: /app/.cache
     MARGIN_PUBLIC_FILES_DIR: /files/public
     MARGIN_UPLOAD_DIR: /files/uploads
+    # 解析上传文件的 MinerU 服务（在 GPU 服务器上，SSH 转发到宿主机）。留空 = 不开放上传
+    MARGIN_MINERU_BASE_URL: ${MARGIN_COMPOSE_MINERU_URL:-}
     # worker 的子进程数：worker 的 --concurrency 和 dispatcher 算空位用同一个值，要改只改 .env 这一处
     MARGIN_WORKER_CONCURRENCY: ${MARGIN_WORKER_CONCURRENCY:-8}
   # 容器里的 localhost 是容器自己；host.docker.internal 才是宿主机（Linux 上要这样声明）
@@ -151,6 +153,7 @@ services:
     volumes:
       # 公共文档的 PDF，点引用打开原页用；没有也能启动，只是打不开原页
       - ${MARGIN_COMPOSE_PUBLIC_FILES:-./files/public}:/files/public:ro
+      - ./files/uploads:/files/uploads
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -210,6 +213,17 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+
+  parser:
+    # 把用户上传的 PDF 交给 MinerU 解析、切段写库、补向量。只在设了 COMPOSE_PROFILES=upload 时启动
+    <<: *app
+    profiles: ["upload"]
+    command: python -m margin.ingest.parser
+    volumes:
+      - ./files/uploads:/files/uploads
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
 
   prometheus:
     # 定时抓取 api:8000/metrics 与 dispatcher:9101/metrics，每 5 秒评估一次告警规则（alerts.yml）

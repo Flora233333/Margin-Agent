@@ -34,7 +34,7 @@ from .budget import Budget
 from .citations import CitationNumbers
 from .conversation import finished_context, load_history, research_context
 from .db import get_engine
-from .graph.build import CorpusChanged, run_qa
+from .graph.build import run_qa
 from .graph.nodes import EpisodeNodes
 from .graph.saver import FencedSaver
 from .harness import TOOLS, Step, build_registry
@@ -60,6 +60,7 @@ from .llm import (
 from .research.graph import run_research
 from .research.nodes import ResearchNodes, SubAgentModel
 from .retrieval import Corpus, HybridRetriever
+from .retrieval.uploads import load_uploads, with_uploads
 from .semaphore import GovernedChatModel, ModelSemaphore, SlotWaitCancelled
 from .settings import get_settings
 from .understand import understand
@@ -369,13 +370,15 @@ def _tools_with(finalize: ToolFn) -> dict[str, Any]:
 
 
 def _only(
-    retriever: HybridRetriever, corpus: Corpus, document_ids: list[int]
-) -> HybridRetriever:
-    """只查用户选的这些文档。"""
+    engine: Engine, owner_id: int, corpus: Corpus, retriever: HybridRetriever,
+    document_ids: list[int],
+) -> tuple[Corpus, HybridRetriever]:
+    """只查用户选的这些文档。不在公共语料里的，就是他上传的文件。"""
     keys = [key for key, id_ in corpus.document_ids.items() if id_ in document_ids]
-    if len(keys) < len(document_ids):
-        raise CorpusChanged("选中的文档已经换了新版")
-    return retriever.scoped(keys)
+    others = set(document_ids) - {corpus.document_ids[key] for key in keys}
+    if not others:
+        return corpus, retriever.scoped(keys)
+    return with_uploads(retriever, keys, load_uploads(engine, owner_id, sorted(others)))
 
 
 def _citation_no(nodes: EpisodeNodes, step: Step) -> int | None:
@@ -438,7 +441,8 @@ class _Attempt:
         with self.keeper.phase("load", lease.LOAD_BUDGET_SECONDS):
             corpus, retriever = load()
             if self.held.document_ids is not None:
-                retriever = _only(retriever, corpus, self.held.document_ids)
+                return _only(self.engine, self.held.owner_id, corpus, retriever,
+                             self.held.document_ids)
         return corpus, retriever
 
     def save_step(self, corpus: Corpus, step: Step, citation_no: int | None = None) -> None:

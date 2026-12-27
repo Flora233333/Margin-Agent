@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
 import redis
-from sqlalchemy import Engine, Select, func, or_, select, text, update
+from sqlalchemy import Connection, Engine, Select, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.orm import Session, aliased, defer
 
@@ -147,7 +147,7 @@ def _enqueue_attempt(
     )
 
 
-def _lock_user(session: Session, owner_id: int) -> None:
+def lock_user(session: Session | Connection, owner_id: int) -> None:
     """锁住当前用户在 users 表的那一行，串行化同一个用户的并发提交。
 
     为什么要加这把锁：PG 默认的 READ COMMITTED 下，用户在 19/20 时手快同时双击发出两条请求，
@@ -171,7 +171,7 @@ def _check_quota(
     系统因上游网关临时故障自动发起的第 2 层重试（trigger='retry'）免扣用户配额（取舍 57）；
     用户首次提交（submit）和手动重新生成（regenerate）无论后续成败或取消均计入 1 次配额。
     时间取 clock_timestamp() 而不是 now()：PG 的 now() 返回的是“事务刚开始那一刻”的固定时间；
-    如果刚才在 _lock_user 等了一会儿锁，now() 就偏早了。先单独取出常量再传进 WHERE，
+    如果刚才在 lock_user 等了一会儿锁，now() 就偏早了。先单独取出常量再传进 WHERE，
     PG 才能走 ix_attempts_created_at 的 B+ 树范围索引（直接在 WHERE 里写 clock_timestamp()
     属于 VOLATILE 表达式，优化器不能拿它做索引区间条件）。统一转 UTC 再加减，不受会话时区影响。
     """
@@ -265,6 +265,16 @@ def _check_documents(session: Session, owner_id: int, document_ids: list[int]) -
         raise DocumentsUnavailable
 
 
+def _check_still_usable(session: Session, owner_id: int, document_ids: list[int] | None) -> None:
+    """追问、重新生成沿用以前选的文档，这段时间里上传的文件可能到期或删除了。"""
+    try:
+        if document_ids is not None:
+            _check_documents(session, owner_id, document_ids)
+    except DocumentsUnavailable as exc:
+        raise ConversationBusy(
+            "这个对话查的文件已经到期、删除或换了新版，请新建对话再提问") from exc
+
+
 def count_recent_attempts(engine: Engine, owner_id: int) -> int:
     """统计这个用户最近 1 小时已用的主动提交次数（排除系统自动重试，给 /auth/me 和侧栏配额条用）。
 
@@ -309,7 +319,7 @@ def create_run(
     -> 确认为新题后再查 1 小时配额 -> 写入 Run、Attempt 和 Outbox。
     """
     with Session(engine) as session, session.begin():
-        _lock_user(session, owner_id)
+        lock_user(session, owner_id)
         existing = session.execute(
             select(Run).where(Run.owner_id == owner_id, Run.idempotency_key == idempotency_key)
         ).scalar_one_or_none()
@@ -371,7 +381,7 @@ def follow_up(
     模型、标题、文档范围都沿用：换模型会让前面的上下文变成“别人说的话”，标题只在第一轮生成一次。
     """
     with Session(engine) as session, session.begin():
-        _lock_user(session, owner_id)
+        lock_user(session, owner_id)
         existing = session.execute(
             select(Run).where(Run.owner_id == owner_id, Run.idempotency_key == idempotency_key)
         ).scalar_one_or_none()
@@ -389,6 +399,7 @@ def follow_up(
                                .limit(1)).one()
         if last.status in ("queued", "running", "waiting"):
             raise ConversationBusy("上一轮还没有结束，请等它完成再追问")
+        _check_still_usable(session, owner_id, last.document_ids)
         has_context = session.scalar(
             select(func.count()).select_from(Attempt)
             .where(Attempt.run_id == last.id, Attempt.context.is_not(None)))
@@ -435,7 +446,7 @@ def regenerate(
     这样执行中误点重新生成仍优先提示“这道题还在执行中”，不存在的题也不会泄露配额状态。
     """
     with Session(engine) as session, session.begin():
-        _lock_user(session, owner_id)
+        lock_user(session, owner_id)
         run = session.execute(
             select(Run).where(Run.id == run_id, Run.owner_id == owner_id).with_for_update()
         ).scalar_one_or_none()
@@ -453,6 +464,7 @@ def regenerate(
                    Run.turn_no > run.turn_no))
         if later:
             raise ConversationBusy("后面已经有追问，只能重新生成最后一轮")
+        _check_still_usable(session, owner_id, run.document_ids)
         now = _check_quota(session, owner_id, hourly_limit, daily_limit)
         tokens = None
         if run.kind == "research":
@@ -487,7 +499,7 @@ def confirm_checklist(
     加锁顺序：用户 -> Attempt -> Run -> Outbox，和别处一致。
     """
     with Session(engine) as session, session.begin():
-        _lock_user(session, owner_id)
+        lock_user(session, owner_id)
         attempt = session.execute(
             select(Attempt).join(Run, Run.id == Attempt.run_id)
             .where(Attempt.run_id == run_id, Run.owner_id == owner_id, Run.kind == "research")

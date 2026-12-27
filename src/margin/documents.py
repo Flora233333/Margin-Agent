@@ -1,4 +1,4 @@
-"""文档：谁能看哪些文档，原始 PDF 在哪里。"""
+"""文档：谁能看哪些文档，原始 PDF 在哪里。上传、删除在 uploads.py。"""
 
 from __future__ import annotations
 
@@ -28,12 +28,19 @@ def searchable() -> ColumnElement[bool]:
 
 
 def list_named(engine: Engine, user_id: int) -> list[dict[str, Any]]:
-    """深度调研可以选的文档。库里的法规没有起名字，也不是哪家公司的文件，不列出来。"""
+    """深度调研可以选的公共文档，和这个用户上传的全部文件（没解析完、解析失败的也在内，页面要显示进度）。
+
+    库里的法规没有起名字，也不是哪家公司的文件，不列出来。
+    """
+    mine = (Document.owner_id == user_id) & (Document.status != "deleting") & (
+        Document.expires_at.is_(None) | (Document.expires_at > func.now()))
+    public = Document.is_active & Document.name.is_not(None)
     with engine.connect() as conn:
         rows = conn.execute(
-            select(Document.id, Document.name.label("title"), Document.pages)
-            .where(visible_to(user_id), searchable(), Document.name.is_not(None))
-            .order_by(Document.name)
+            select(Document.id, Document.name.label("title"), Document.pages,
+                   Document.owner_id.is_not(None).label("mine"), Document.status,
+                   Document.parsed_pages, Document.error, Document.expires_at)
+            .where(or_(mine, public)).order_by(Document.name, Document.id)
         ).mappings().all()
     return [dict(row) for row in rows]
 
@@ -43,7 +50,9 @@ def pdf_path(engine: Engine, settings: Settings, user_id: int, document_id: int)
     with engine.connect() as conn:
         document = conn.execute(
             select(Document.owner_id, Document.file_path)
-            .where(Document.id == document_id, visible_to(user_id))
+            .where(Document.id == document_id, visible_to(user_id),
+                   Document.status != "deleting",
+                   or_(Document.expires_at.is_(None), Document.expires_at > func.now()))
         ).one_or_none()
     if document is None or document.file_path is None:
         raise DocumentNotFound

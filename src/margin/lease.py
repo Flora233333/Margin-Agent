@@ -32,14 +32,14 @@ from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
 import redis
-from sqlalchemy import Engine, func, select, update
+from sqlalchemy import Engine, any_, func, or_, select, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from . import live
 from .harness import Step
 from .llm import LLMCallRecord
-from .models import Attempt, Event, LLMCall, Outbox, Run
+from .models import Attempt, Document, Event, LLMCall, Outbox, Run
 from .models import Step as StepRow
 from .runs import (
     _enqueue_attempt,
@@ -514,24 +514,30 @@ def wait_for_user(engine: Engine, lease: Lease) -> None:
 
 
 def cancel_unconfirmed(engine: Engine) -> list[int]:
-    """巡检：清单超过 24 小时没人确认，取消。返回取消了哪些 attempt。"""
+    """巡检：清单超过 24 小时没人确认，或者等确认时要查的文件没了，就取消。返回取消了哪些 attempt。
+
+    文件没了还留着的话，每人只能有一个的深度调研名额要白占到 24 小时。
+    """
+    file_gone = (select(Document.id).join(Run, Document.id == any_(Run.document_ids))
+                 .where(Run.id == Attempt.run_id, Document.status == "deleting").exists())
     with Session(engine) as session, session.begin():
-        overdue = session.scalars(
-            select(Attempt)
-            .where(Attempt.status == "waiting", Attempt.deadline_at < func.now())
+        overdue = session.execute(
+            select(Attempt, file_gone)
+            .where(Attempt.status == "waiting",
+                   or_(Attempt.deadline_at < func.now(), file_gone))
             .order_by(Attempt.id)
             # 等到锁以后 PG 会用最新的数据重新核对条件：刚好在这时确认了的，不会再被取消
-            .with_for_update()
+            .with_for_update(of=Attempt)
         ).all()
-        for attempt in overdue:
+        for attempt, gone in overdue:
             attempt.status = "cancelled"
-            attempt.error = "not_confirmed"
+            attempt.error = "documents_gone" if gone else "not_confirmed"
             attempt.finished_at = func.now()
             session.execute(
                 update(Run).where(Run.id == attempt.run_id).values(status="cancelled"))
             add_event(session, attempt.run_id, "attempt_cancelled",
-                      {"attempt_id": attempt.id, "error": "not_confirmed"})
-        return [attempt.id for attempt in overdue]
+                      {"attempt_id": attempt.id, "error": attempt.error})
+        return [attempt.id for attempt, _ in overdue]
 
 
 def renew(engine: Engine, lease: Lease) -> bool:

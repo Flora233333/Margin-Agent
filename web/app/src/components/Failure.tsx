@@ -8,6 +8,11 @@
 
 import { Icon } from './Icons'
 
+const CANCELLED: Record<string, string> = {
+  not_confirmed: '清单超过 24 小时没有确认，已经自动取消。',
+  documents_gone: '等你确认时，要查的文件到期删除了，已经自动取消。',
+}
+
 function failureMessage(error: string | null): string {
   if (error === 'worker_lost') {
     return '执行连续中断：多次尝试从断点接管恢复后仍未能完成，这次执行已停止。'
@@ -23,6 +28,9 @@ function failureMessage(error: string | null): string {
   }
   if (error === 'documents_updated') {
     return '文档已更新：执行到一半时文档换成了新版，前面读到的内容可能已经不对，这次执行已停止。'
+  }
+  if (error === 'documents_gone') {
+    return '选中的文档已经不能用了：上传的文件到期或已删除，或者公共文档换了新版。请重新选择文档再提问。'
   }
   const http = /^llm_http_(\d+)$/.exec(error ?? '')
   if (http) {
@@ -61,7 +69,7 @@ export function Cancelled({ steps, error }: { steps: number; error: string | nul
     <div className="cancelled-note" role="status">
       <Icon name="stop" />
       <div>
-        <p>{error === 'not_confirmed' ? '清单超过 24 小时没有确认，已经自动取消。' : '已停止这次执行。'}</p>
+        <p>{CANCELLED[error ?? ''] ?? '已停止这次执行。'}</p>
         <p className="failure-hint">
           {steps > 0 && '已完成的步骤保留在上面。'}可以点右上角“重新生成”从头再试一次。
         </p>

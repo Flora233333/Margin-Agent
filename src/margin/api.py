@@ -8,7 +8,9 @@
     GET  /runs/{run_id}/events      SSE 事件流，断线重连带 Last-Event-ID（或 ?after=）从断点补发
     POST /runs/{run_id}/checklist   确认深度调研的清单和文档范围
     GET  /research/checklist        深度调研的清单模板：有哪些项可以选
-    GET  /documents                 深度调研可以选的文档
+    GET  /documents                 深度调研可以选的文档，和自己上传的文件（带解析进度）
+    POST /documents                 上传一份 PDF，立即返回 202，后台解析
+    DELETE /documents/{id}          删除自己上传的文件，立即搜不到，后台清理
     GET  /documents/{id}/file       打开 PDF 原文（支持分段读取），点引用跳到原页用
     POST /auth/login                登录：用户名 + 密码，成功后下发 session cookie
     POST /auth/logout               退出：删掉这个 session，清掉 cookie
@@ -33,14 +35,24 @@ from functools import cache
 from typing import Annotated, Any, Literal, Self
 
 import redis
-from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request, Response
+from fastapi import (
+    Body,
+    Depends,
+    FastAPI,
+    Header,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+)
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import Engine
 
-from . import auth, documents, live, metrics, runs
+from . import auth, documents, live, metrics, runs, uploads
 from .auth import CurrentUser
 from .db import get_engine
 from .event_hub import NEW_EVENTS, EventHub
@@ -246,6 +258,16 @@ class DocumentOut(BaseModel):
     id: int
     title: str
     pages: int | None
+    mine: bool  # 自己上传的，不是公共文档
+    # 上传的：pending / parsing / embedding（已经能用）/ ready / failed
+    status: str
+    parsed_pages: int
+    error: str | None  # 失败原因，或 service_unavailable（解析服务连不上，会自动再试）
+    expires_at: datetime | None
+
+
+class DocumentAccepted(BaseModel):
+    id: int
 
 
 class LoginBody(BaseModel):
@@ -385,6 +407,11 @@ def not_found(request: Request, exc: RunNotFound) -> JSONResponse:
 @app.exception_handler(documents.DocumentNotFound)
 def document_not_found(request: Request, exc: documents.DocumentNotFound) -> JSONResponse:
     return JSONResponse({"detail": "找不到这份文件"}, status_code=404)
+
+
+@app.exception_handler(uploads.DocumentInUse)
+def document_in_use(request: Request, exc: uploads.DocumentInUse) -> JSONResponse:
+    return JSONResponse({"detail": "有任务正在用这份文件，请先停止任务再删除"}, status_code=409)
 
 
 @app.exception_handler(IdempotencyConflict)
@@ -615,6 +642,23 @@ def cancel_run(
 @app.get("/documents")
 def list_documents(db: DB, user: User) -> list[DocumentOut]:
     return [DocumentOut.model_validate(row) for row in documents.list_named(db, user.id)]
+
+
+@app.post("/documents", status_code=202)
+def upload_document(file: UploadFile, db: DB, user: User) -> DocumentAccepted:
+    settings = get_settings()
+    if not settings.mineru_base_url:
+        raise HTTPException(503, "这台服务器没有配置解析服务，不能上传文件")
+    try:
+        document_id = uploads.save_upload(db, settings, user.id, file.file, file.filename or "")
+    except uploads.UploadRejected as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return DocumentAccepted(id=document_id)
+
+
+@app.delete("/documents/{document_id}", status_code=204)
+def delete_document(document_id: int, db: DB, user: User) -> None:
+    uploads.delete_upload(db, user.id, document_id)
 
 
 @app.get("/documents/{document_id}/file")

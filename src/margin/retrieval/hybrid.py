@@ -15,6 +15,7 @@ RRF（Reciprocal Rank Fusion，倒数排名融合）：
 from __future__ import annotations
 
 import copy
+import logging
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -24,7 +25,9 @@ import numpy as np
 from .alias import AliasCatalog
 from .bm25 import BM25Index, top_indices
 from .corpus import Corpus
-from .dense import DenseSearcher
+from .dense import DenseSearcher, RetrievalTimeout
+
+log = logging.getLogger(__name__)
 
 RRF_K = 60
 FUSION_WINDOW = 8
@@ -56,6 +59,8 @@ class HybridRetriever:
             self.doc_rows.setdefault(str(block["doc_id"]), []).append(row)
         self.doc_rows = {k: np.asarray(v) for k, v in self.doc_rows.items()}
         self.out_of_scope: np.ndarray | None = None  # 限定了文档范围时：哪些行不能搜到（scoped）
+        # 向量服务不可用时只用关键词，不报错。查上传的文件时打开：页面在补向量之前就说可以提问了
+        self.dense_optional = False
 
     def scoped(self, doc_ids: Iterable[str]) -> HybridRetriever:
         """只查这些文档的检索器。索引共用，不重建。
@@ -101,7 +106,12 @@ class HybridRetriever:
                 row for row in self.aliases.search(query) if row["doc_id"] in self.doc_rows
             ][:ROUTE_LIMIT]
         if self.dense is not None:
-            routes["chroma_dense_block"] = self._dense_route(query)
+            try:
+                routes["chroma_dense_block"] = self._dense_route(query)
+            except RetrievalTimeout:
+                if not self.dense_optional:
+                    raise
+                log.warning("向量服务不可用，这次只用关键词搜索")
         return {"routes": routes, "results": rrf_fuse(routes, top_k)}
 
     def _bm25_route(self, query: str) -> list[dict[str, Any]]:

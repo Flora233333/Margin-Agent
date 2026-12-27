@@ -443,20 +443,20 @@ def _fail_undelivered(session: Session, attempt: Attempt, outbox: Outbox, now: d
     notify_outbox(session)
 
 
-def listen(database_url: str) -> psycopg.Connection:
-    """开一条专用连接，在上面 LISTEN outbox 频道。
+def listen(database_url: str, channel: str = OUTBOX_CHANNEL) -> psycopg.Connection:
+    """开一条专用连接，在上面 LISTEN 一个频道（解析进程也用它，听有没有新上传的文档）。
 
     为什么专用、不从连接池借：LISTEN 是“这条连接”在听，通知只会送到这条连接上；
     池里的连接用完就还回去给别人用了。另外 PG 只在连接不处于未提交的事务里时才把通知交出来，
     所以用自动提交（autocommit）模式：每条语句执行完就提交，连接永远不会卡在一个打开的事务里。
     """
     conn = psycopg.connect(database_url, autocommit=True)
-    conn.execute(f"LISTEN {OUTBOX_CHANNEL}")
+    conn.execute(f"LISTEN {channel}")
     return conn
 
 
 def wait_for_notify(listener: psycopg.Connection, timeout: float) -> bool:
-    """最多等 timeout 秒，收到 outbox 通知就立刻返回 True，超时返回 False。
+    """最多等 timeout 秒，收到通知就立刻返回 True，超时返回 False。
 
     notifies() 在等待期间不占 CPU（阻塞在 socket 上），和 time.sleep 一样省，但有通知时马上醒。
     连接断了（PG 重启）会抛 psycopg.OperationalError：不捕获，让进程退出、由 compose 重启，
@@ -514,7 +514,7 @@ def inspect_once(
         log.error("租约过期且已达接管或总时长上限，判为失败：attempt %s", expired_failed)
     unconfirmed = lease.cancel_unconfirmed(engine)
     if unconfirmed:
-        log.info("超过 24 小时没有确认清单，取消：attempt %s", unconfirmed)
+        log.info("没有等到确认清单（超过 24 小时，或文件已到期），取消：attempt %s", unconfirmed)
     queue = read_queue_state(broker_url)
     resent, failed = resend_lost(engine, queue)
     if resent:

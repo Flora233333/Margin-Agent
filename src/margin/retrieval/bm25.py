@@ -11,11 +11,12 @@ BM25 的直觉：一个词在这个 block 里出现得越多、在整个语料�
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 import shutil
 import uuid
-from collections import Counter
+from collections import ChainMap, Counter
 from pathlib import Path
 
 import jieba
@@ -50,7 +51,8 @@ class BM25Index:
         n_blocks = tf.shape[0]
         doc_len = np.asarray(tf.sum(axis=1)).ravel()
         # 每个 block 的长度惩罚项，提前算好，查询时直接用
-        self.norm = K1 * (1 - B + B * doc_len / doc_len.mean())
+        self.mean_len = doc_len.mean()
+        self.norm = K1 * (1 - B + B * doc_len / self.mean_len)
         # 文档频率 df：每个词出现在多少个 block 里
         df = np.diff(tf.indptr)
         idf = np.log((n_blocks - df + 0.5) / (df + 0.5))
@@ -61,18 +63,48 @@ class BM25Index:
     def build(cls, texts: list[str]) -> BM25Index:
         """从 block 文本建索引。真实语料（1.7 万个 block）首次构建需要几分钟。"""
         vocab: dict[str, int] = {}
+        return cls(cls._count(texts, {}, vocab), vocab)
+
+    @staticmethod
+    def _count(texts: list[str], known: dict[str, int], new: dict[str, int]) -> sparse.csc_matrix:
+        """数词频。known 里没有的词加进 new，编号接在 known 后面。"""
+        def number(token: str) -> int:
+            if (found := known.get(token)) is not None:
+                return found
+            return new.setdefault(token, len(known) + len(new))
+
         rows, cols, counts = [], [], []
         for row, text in enumerate(texts):
             counter = Counter(tokenize(text))
-            ids = [vocab.setdefault(token, len(vocab)) for token in counter]
+            ids = [number(token) for token in counter]
             rows.append(np.full(len(ids), row, dtype=np.int32))
             cols.append(np.asarray(ids, dtype=np.int32))
             counts.append(np.fromiter(counter.values(), dtype=np.float32, count=len(ids)))
-        tf = sparse.csc_matrix(
+        return sparse.csc_matrix(
             (np.concatenate(counts), (np.concatenate(rows), np.concatenate(cols))),
-            shape=(len(texts), len(vocab)),
+            shape=(len(texts), len(known) + len(new)),
         )
-        return cls(tf, vocab)
+
+    def with_texts(self, rows: np.ndarray, texts: list[str]) -> BM25Index:
+        """这个索引里的几行，后面接上几段新文字（用户上传的文件）。自己不变。
+
+        新文字也用原来的词频统计和平均长度，两边的分数才能直接比较。
+        原来没有的词（例如新公司的名字）按“只在 1 段里出现过”算：不能忽略，用户多半就是搜它。
+        """
+        new_words: dict[str, int] = {}
+        added = self._count(texts, self.vocab, new_words)
+        old = self.tf[rows].tocsc()
+        old.resize(len(rows), added.shape[1])
+        view = copy.copy(self)
+        view.vocab = ChainMap(new_words, self.vocab)  # 三十多万个词的词表不复制，查的时候两张一起看
+        view.tf = sparse.vstack([old, added], format="csc")
+        n_blocks = self.tf.shape[0]
+        view.idf = np.concatenate(
+            [self.idf, np.full(len(new_words), np.log((n_blocks - 0.5) / 1.5))])
+        added_len = np.asarray(added.sum(axis=1)).ravel()
+        view.norm = np.concatenate(
+            [self.norm[rows], K1 * (1 - B + B * added_len / self.mean_len)])
+        return view
 
     def scores(self, query: str) -> np.ndarray:
         """返回每个 block 对这个查询的 BM25 分数（长度 = block 数）。"""

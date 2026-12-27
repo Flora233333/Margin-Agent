@@ -40,6 +40,10 @@ dependencies = [
     "psycopg-pool>=3.2",
     # 读深度调研的清单模板 checklist.yaml（langgraph 本来就会装它，这里写明是直接用到的）
     "pyyaml>=6.0",
+    # FastAPI 接收上传的文件要用它解析表单（multipart/form-data）
+    "python-multipart>=0.0.20",
+    # 只用来看上传的 PDF 有几页、哪些页没有文字层；真正的解析在 GPU 服务器的 MinerU 上做
+    "pypdfium2>=5.0",
     # 暴露 /metrics 监控指标（API + Dispatcher 双端点），供 Prometheus 抓取与告警（M6，D36）
     "prometheus-client>=0.21",
 ]

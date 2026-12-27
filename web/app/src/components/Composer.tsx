@@ -8,22 +8,28 @@
  *
  * 在一道题的页面里默认是追问（conversationId）：后端把前面几轮的上下文一起交给模型。
  * 提新问题时，框里有一个“深度调研”按钮，按下去这次提交就是一次深度调研；追问没有这个按钮。
+ * 从“我的文件”页点“拿它提问”过来时，框里先放着这份文件（file），这道题只查它；可以去掉。
  */
 
 import { useRef, useState } from 'react'
 import { ApiError, createRun, getSessionVersion } from '../api'
+import type { DocumentRef } from '../timeline'
 import { Icon } from './Icons'
 
 export function Composer({
   onCreated,
   onQuotaChanged,
   conversationId,
+  file,
+  onRemoveFile,
   placeholder = '输入一个关于债券募集说明书的问题…',
   disabled = false,
 }: {
   onCreated: (runId: number) => void
   onQuotaChanged?: () => void
   conversationId?: number // 有它就是追问，没有就是一道新题
+  file?: DocumentRef
+  onRemoveFile?: () => void
   placeholder?: string
   disabled?: boolean // 现在不能提交（这一轮还没结束），可以先把问题打好
 }) {
@@ -45,9 +51,12 @@ export function Composer({
     setError('')
     try {
       const { run_id } = await createRun(
-        canResearch && research
-          ? { question: question.trim(), kind: 'research' }
-          : { question: question.trim(), conversation_id: conversationId },
+        {
+          question: question.trim(),
+          kind: canResearch && research ? 'research' : undefined,
+          conversation_id: conversationId,
+          document_ids: file && [file.id],
+        },
         keyRef.current,
       )
       if (getSessionVersion() !== version) {
@@ -98,7 +107,14 @@ export function Composer({
               <Icon name="research" />
               深度调研
             </button>
-            {research && <span className="composer-note">先列清单给你确认，再逐项查原文、写初稿</span>}
+            {file && (
+              <span className="chip composer-file" title={file.title}>
+                <Icon name="read" />
+                <span>{file.title}</span>
+                <button type="button" aria-label={`去掉 ${file.title}`} onClick={onRemoveFile}>×</button>
+              </span>
+            )}
+            {research && !file && <span className="composer-note">先列清单给你确认，再逐项查原文、写初稿</span>}
           </div>
         )}
         <button

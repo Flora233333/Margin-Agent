@@ -1,5 +1,5 @@
 /*
- * 左侧栏：新提问按钮 + 历史提问（GET /runs）+ 底部的账号和“退出”（M3a）。
+ * 左侧栏：新提问、我的文件两个按钮 + 历史提问（GET /runs）+ 底部的账号和“退出”（M3a）。
  * 简洁风下平时收成 56px 的图标栏，鼠标移上去展开（纯 CSS，见 styles/clean.css）。
  * 鼠标在历史条目之间移动时，一块底色滑到当前条目（.history-indicator），而不是每条各自变色。
  */
@@ -67,12 +67,13 @@ export interface Quota {
 interface Props {
   runs: RunSummary[]
   activeId: number | null
+  onFiles: boolean // 现在就在“我的文件”页
   username: string // 空串 = 还不知道是谁（打开页面时 API 连不上），不显示账号
   quota: Quota | null
   onLogout: () => void
 }
 
-export function Sidebar({ runs, activeId, username, quota, onLogout }: Props) {
+export function Sidebar({ runs, activeId, onFiles, username, quota, onLogout }: Props) {
   const today = runs.filter((r) => isToday(r.created_at))
   const earlier = runs.filter((r) => !isToday(r.created_at))
   const indicator = useRef<HTMLDivElement>(null)
@@ -102,6 +103,14 @@ export function Sidebar({ runs, activeId, username, quota, onLogout }: Props) {
       <button className="btn-new" type="button" onClick={() => navigate('/')}>
         <Icon name="plus" />
         <span className="label">新提问</span>
+      </button>
+      <button
+        className={onFiles ? 'btn-new btn-files is-active' : 'btn-new btn-files'}
+        type="button"
+        onClick={() => navigate('/files')}
+      >
+        <Icon name="read" />
+        <span className="label">我的文件</span>
       </button>
       <span className="rail-only rail-history" aria-hidden="true">
         <Icon name="clock" />

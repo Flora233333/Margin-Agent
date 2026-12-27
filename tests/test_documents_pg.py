@@ -61,7 +61,7 @@ def test_only_usable_named_documents_can_be_chosen_for_research(db, make_client)
     add(db, doc_key="law", is_active=True)
     mine = add(db, doc_key="u1", owner_id=owner_id, scope="library", name="自己上传的")
 
-    assert owner.get("/documents").json() == [
-        {"id": current, "title": "某公司 2024 年年度报告", "pages": 214},
-        {"id": mine, "title": "自己上传的", "pages": None}]
+    assert [(row["id"], row["title"], row["pages"], row["mine"])
+            for row in owner.get("/documents").json()] == [
+        (current, "某公司 2024 年年度报告", 214, False), (mine, "自己上传的", None, True)]
     assert [row["id"] for row in stranger.get("/documents").json()] == [current]

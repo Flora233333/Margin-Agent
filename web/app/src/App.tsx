@@ -15,6 +15,8 @@ import {
   bumpSession,
   getMe,
   getSessionVersion,
+  isUsable,
+  listDocuments,
   listRuns,
   logout,
   type Me,
@@ -28,24 +30,52 @@ import { type Quota, Sidebar } from './components/Sidebar'
 import { LoginPage } from './pages/LoginPage'
 import { NotFound } from './pages/NotFound'
 import { RunPage } from './pages/RunPage'
-import { matchRoute, navigate, usePath } from './router'
+import { FilesPage } from './pages/FilesPage'
+import { matchRoute, navigate, usePath, useSearchParam } from './router'
+import type { DocumentRef } from './timeline'
 
 function NewRunPage({
+  fileId,
   onCreated,
   onQuotaChanged,
 }: {
+  fileId: number // 从“我的文件”过来，这道题只查这一份；0 = 没选。换一份时整个组件重建
   onCreated: (runId: number) => void
   onQuotaChanged: () => void
 }) {
+  const [file, setFile] = useState<DocumentRef | null>() // null = 到期、删掉了，或者不是自己的
+  useEffect(() => {
+    if (fileId) {
+      listDocuments().then(
+        (all) => setFile(all.find((d) => d.id === fileId && isUsable(d)) ?? null),
+        (e) => console.warn('文档列表加载失败', e),
+      )
+    }
+  }, [fileId])
+
   return (
     <main className="main">
       <div className="thread">
         <div className="empty">
-          <h1 className="empty-title">问一个关于债券募集说明书的问题</h1>
-          <p>Margin 会检索原文、逐步核对，并给出可以点回原文的引用。</p>
+          <h1 className="empty-title">{file ? '问一个关于这份文件的问题' : '问一个关于债券募集说明书的问题'}</h1>
+          {file === null ? (
+            <>
+              <p role="alert">这份文件已经到期或删除，不能拿它提问了。</p>
+              <button className="btn-new" type="button" onClick={() => navigate('/files')}>看看我的文件</button>
+            </>
+          ) : (
+            <p>Margin 会检索原文、逐步核对，并给出可以点回原文的引用。</p>
+          )}
         </div>
       </div>
-      <Composer onCreated={onCreated} onQuotaChanged={onQuotaChanged} />
+      <Composer
+        onCreated={onCreated}
+        onQuotaChanged={onQuotaChanged}
+        file={file ?? undefined}
+        placeholder={fileId ? '只在这份文件里查，例如：最近一期的营业收入是多少？' : undefined}
+        disabled={fileId !== 0 && !file} // 文件还没找到，或者已经没了：不能改成去查全部公共文档
+        onRemoveFile={() => navigate('/', { replace: true })}
+      />
     </main>
   )
 }
@@ -65,6 +95,7 @@ function nextPage(): string {
 
 export function App() {
   const route = matchRoute(usePath())
+  const fileId = Number(useSearchParam('file'))
   const [who, setWho] = useState<Who>()
   const [quota, setQuota] = useState<Quota | null>(null)
   const [runs, setRuns] = useState<RunSummary[]>([])
@@ -195,11 +226,12 @@ export function App() {
       <Sidebar
         runs={runs}
         activeId={route.page === 'run' ? route.runId : null}
+        onFiles={route.page === 'files'}
         username={who}
         quota={quota}
         onLogout={onLogout}
       />
-      {route.page === 'new' && <NewRunPage onCreated={onCreated} onQuotaChanged={refreshQuota} />}
+      {route.page === 'new' && <NewRunPage key={fileId} fileId={fileId} onCreated={onCreated} onQuotaChanged={refreshQuota} />}
       {route.page === 'run' && (
         // key：换一道题或换账号时 RunPage 整个重建，题目、事件流（useRunStream）、“加载中…”的计时都从头开始
         <RunPage
@@ -211,6 +243,7 @@ export function App() {
           onQuotaChanged={refreshQuota}
         />
       )}
+      {route.page === 'files' && <FilesPage key={who} />}
       {route.page === 'not-found' && <NotFound />}
     </div>
   )

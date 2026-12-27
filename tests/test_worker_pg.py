@@ -153,7 +153,7 @@ def test_chosen_documents_limit_the_search_and_a_replaced_one_stops_the_run(
     searched, stopped = (runs.get_run(db, OWNER, n)["attempts"][0] for n in (1, 2))
     results = searched["steps"][0]["result"]["data"]["results"]
     assert [row["doc_id"] for row in results] == ["jia_2022"]
-    assert (stopped["status"], stopped["error"]) == ("failed", "documents_updated")
+    assert (stopped["status"], stopped["error"]) == ("failed", "documents_gone")
 
 
 def test_answer_format_comes_from_understanding_when_not_submitted(db, load,
