@@ -1,8 +1,9 @@
 # 整套服务，在 WSL 里运行（Docker 只装在 WSL）：
-#   wsl -d Ubuntu-22.04 -- bash -lc "cd /mnt/d/competition/margin-agent && docker compose up -d --build --wait"
+#   wsl -d Ubuntu-22.04 -- bash -lc "cd <仓库目录> && docker compose up -d --build --wait"
 # 端口只映射到 127.0.0.1，Windows 上的浏览器 / Python / 测试通过 localhost 连接。
 #
-#   基础服务  postgres、rabbitmq、redis、embedding（官方镜像）
+#   基础服务  postgres、rabbitmq、redis（官方镜像）
+#   可选      embedding：在本机算查询向量，默认不启动，见下面 embedding 服务的说明
 #   应用服务  migrate（执行迁移后退出）、api、worker、dispatcher（同一个应用镜像，命令不同）
 #   前端网关  web（React 静态包 + Nginx 反向代理，默认 http://localhost:8080）
 #   监控告警  prometheus（127.0.0.1:9090）、grafana（127.0.0.1:3000，自动加载五层容错大盘）
@@ -19,11 +20,17 @@ x-app: &app
     MARGIN_DATABASE_URL: postgresql://margin:${MARGIN_PG_PASSWORD:-margin_dev}@postgres:5432/margin
     MARGIN_REDIS_URL: redis://redis:6379/0
     MARGIN_BROKER_URL: amqp://margin:${MARGIN_MQ_PASSWORD:-margin_dev}@rabbitmq:5672//
-    MARGIN_EMBEDDING_BASE_URL: http://embedding:8080/v1
+    # 查询向量从哪算。留空 = 不开向量检索，只用关键词和别名两路。两种用法：
+    #   GPU 服务器：SSH 转发到宿主机，填 http://host.docker.internal:<端口>/v1
+    #   本机 CPU：  填 http://embedding:8080/v1，并设 COMPOSE_PROFILES=local-embedding
+    MARGIN_EMBEDDING_BASE_URL: ${MARGIN_COMPOSE_EMBEDDING_URL:-}
     MARGIN_ALIAS_PATH: /data/canonical/h1.1.0-rc/entity_alias_catalog.jsonl
     MARGIN_CACHE_DIR: /app/.cache
     # worker 的子进程数：worker 的 --concurrency 和 dispatcher 算空位用同一个值，要改只改 .env 这一处
     MARGIN_WORKER_CONCURRENCY: ${MARGIN_WORKER_CONCURRENCY:-4}
+  # 容器里的 localhost 是容器自己；host.docker.internal 才是宿主机（Linux 上要这样声明）
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
 
 services:
   postgres:
@@ -48,6 +55,8 @@ services:
       retries: 10
 
   embedding:
+    # 只在设了 COMPOSE_PROFILES=local-embedding 时启动（没有 GPU 服务器的机器用）
+    profiles: ["local-embedding"]
     # llama.cpp 官方 CPU 版服务镜像，只给“查询”算向量（文档向量已在 PG 里）。
     # 用摘要（digest）固定版本：标签 server 会随上游更新，摘要不会。对应 build 11371。
     image: ghcr.io/ggml-org/llama.cpp@sha256:460ff87b6dfd6b9e8ee0f4018540e007eb333a574994033b70dd6be46069de01
@@ -177,8 +186,6 @@ services:
       rabbitmq:
         condition: service_healthy
       redis:
-        condition: service_healthy
-      embedding:
         condition: service_healthy
 
   dispatcher:

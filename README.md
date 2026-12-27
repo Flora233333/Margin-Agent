@@ -151,7 +151,7 @@ flowchart LR
 1. **环境变量**：复制 [.env.example](.env.example) 为 `.env`，填入上游 OpenAI 兼容模型地址 `MARGIN_LLM_BASE_URL` 与密钥 `MARGIN_LLM_API_KEY`（绝不入库）。
 2. **语料、向量持久化索引与 Embedding 模型**：
    - 准备段落文件 `blocks.jsonl`、文档清单 `manifest.json` 和实体别名表 `entity_alias_catalog.jsonl`。前两个由下方脚本导入 PostgreSQL 一次；别名表仍是文件，`compose.yaml` 把相邻目录 `../finetune/data` 只读挂载到 `worker` 容器 `/data:ro`（宿主机直接跑脚本时读 `.env` 的 `MARGIN_ALIAS_PATH`）；
-   - 将 `Qwen3-Embedding-0.6B-Q8_0.gguf` 放入 `models/` 目录（`compose.yaml` 只读挂载给 `embedding` 容器）；
+   - 查询向量服务二选一：本机 CPU（`.env.example` 的默认值，把 `Qwen3-Embedding-0.6B-Q8_0.gguf` 放入 `models/`），或 GPU 服务器上同参数的 llama.cpp（改 `.env` 的 `MARGIN_COMPOSE_EMBEDDING_URL`）；
    - 准备离线预计算的文档块向量 Chroma 持久化目录（集合 `afacpt_canonical_blocks_v1`，默认路径 `.cache/chroma/rc6-local-qwen3emb06b-q8_0-v2/chroma`），供下方脚本一次性导入 PostgreSQL `pgvector`。
 3. **本地 Python 环境**（含一次性向量导入可选组 `dense` 与开发测试组 `dev`）：
    ```bash
