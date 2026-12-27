@@ -23,6 +23,12 @@ import type { StepEvent } from './timeline'
 const BEFORE_CHARS = 24
 const AFTER_CHARS = 60
 
+/** 引用的这一段在 PDF 里的位置：第几页，占页面宽高的比例 [左, 上, 右, 下] */
+export interface Region {
+  page: number
+  bbox: [number, number, number, number]
+}
+
 export interface Citation {
   no: number
   stepNo: number
@@ -31,6 +37,9 @@ export interface Citation {
   before: string // 引文前面的原文（可能为空）
   match: string
   after: string
+  quote: string // 没整理过的引文，用来在 PDF 的文字层里找
+  documentId: number | null // 原文件；旧题、旧版语料没有
+  regions: Region[]
 }
 
 type Json = Record<string, any>
@@ -85,11 +94,15 @@ export function citationsOf(steps: StepEvent[]): Citation[] {
       continue
     }
     const data: Json = step.result.data as Json
+    const source = step.result.source as Json | undefined // worker 写库时附上的出处
     citations.push({
       no: step.citation_no,
       stepNo: step.step_no,
       docId: data.doc_id,
       blockId: data.block_id,
+      quote: data.matched_text,
+      documentId: source?.document_id ?? null,
+      regions: source?.regions ?? [],
       ...withContext(textsOf(steps, data.doc_id, data.block_id), data.matched_text),
     })
   }

@@ -451,6 +451,11 @@ def execute(
             )
 
             def commit_with_budget(step: Any) -> None:
+                if step.tool_name == "cite" and step.result["ok"]:
+                    # 只写库、发给前端（点引用翻到原页），不进模型的上下文
+                    data = step.result["data"]
+                    source = corpus.source_of(data["doc_id"], data["block_id"])
+                    step.result = {**step.result, "source": source}
                 with keeper.phase("db", lease.FINISH_BUDGET_SECONDS):
                     lease.commit_step(
                         engine, held, step, numbers.number(step.tool_name, step.result)

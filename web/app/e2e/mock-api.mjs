@@ -39,6 +39,14 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
+import { makePdf } from './pdf.mjs'
+
+// 唯一的一份 PDF：num_short 引用的表格在第 2 页（固定数据里的 source.document_id 是 7）
+const PDF = makePdf([
+  [[60, 760, '某公司 2024 年年度报告']],
+  [[60, 760, '主要经营指标'], [60, 700, '新签合同总额'], [220, 700, '亿元人民币'], [330, 700, '45,027'],
+    [400, 700, '43,241'], [470, 700, '4.1']],
+])
 
 const PORT = Number(process.env.MOCK_PORT ?? 8100)
 const PING_MS = 10_000 // 和真 API 一样，10 秒没有数据发一个心跳
@@ -521,8 +529,12 @@ const server = createServer(async (request, response) => {
   }
   // 以下都要登录：没登录 401（前端跳登录页）
   const user = currentUser(request)
-  if (!user && (path === '/auth/me' || path.startsWith('/runs'))) {
+  if (!user && (path === '/auth/me' || path.startsWith('/runs') || path.startsWith('/documents'))) {
     return sendJson(response, 401, { detail: '请先登录' })
+  }
+  if (request.method === 'GET' && path === '/documents/7/file') {
+    response.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Length': PDF.length })
+    return response.end(PDF)
   }
   if (request.method === 'GET' && path === '/auth/me') {
     return sendJson(response, 200, meOf(user))

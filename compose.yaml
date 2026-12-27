@@ -26,6 +26,8 @@ x-app: &app
     MARGIN_EMBEDDING_BASE_URL: ${MARGIN_COMPOSE_EMBEDDING_URL:-}
     MARGIN_ALIAS_PATH: /data/canonical/h1.1.0-rc/entity_alias_catalog.jsonl
     MARGIN_CACHE_DIR: /app/.cache
+    MARGIN_PUBLIC_FILES_DIR: /files/public
+    MARGIN_UPLOAD_DIR: /files/uploads
     # worker 的子进程数：worker 的 --concurrency 和 dispatcher 算空位用同一个值，要改只改 .env 这一处
     MARGIN_WORKER_CONCURRENCY: ${MARGIN_WORKER_CONCURRENCY:-4}
   # 容器里的 localhost 是容器自己；host.docker.internal 才是宿主机（Linux 上要这样声明）
@@ -142,6 +144,9 @@ services:
       --proxy-headers --forwarded-allow-ips "${MARGIN_FORWARDED_ALLOW_IPS:-172.16.0.0/12,127.0.0.1}"
     ports:
       - "127.0.0.1:8000:8000"
+    volumes:
+      # 公共文档的 PDF，点引用打开原页用；没有也能启动，只是打不开原页
+      - ${MARGIN_COMPOSE_PUBLIC_FILES:-./files/public}:/files/public:ro
     depends_on:
       migrate:
         condition: service_completed_successfully

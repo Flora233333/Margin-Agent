@@ -1,9 +1,41 @@
+import { createReadStream, readdirSync, readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import react from '@vitejs/plugin-react'
+import type { Plugin } from 'vite'
 import { defineConfig } from 'vitest/config'
+
+/**
+ * pdf.js 显示中文 PDF 时要用到的字体和编码表。它运行时按文件名去取，不是 import 进来的，
+ * 打包工具看不到，所以自己放：开发时从 node_modules 直接读，打包时复制到 dist/pdfjs/。
+ */
+function pdfjsFiles(): Plugin {
+  const root = fileURLToPath(new URL('./node_modules/pdfjs-dist/', import.meta.url))
+  const folders = ['cmaps', 'standard_fonts', 'wasm']
+  return {
+    name: 'pdfjs-files',
+    configureServer(server) {
+      server.middlewares.use('/pdfjs', (req, res, next) => {
+        const match = /^\/(\w+)\/([\w.-]+)$/.exec(req.url ?? '')
+        if (!match || !folders.includes(match[1])) {
+          return next()
+        }
+        createReadStream(`${root}${match[1]}/${match[2]}`).on('error', () => next()).pipe(res)
+      })
+    },
+    generateBundle() {
+      for (const folder of folders) {
+        for (const name of readdirSync(root + folder)) {
+          const source = readFileSync(`${root}${folder}/${name}`)
+          this.emitFile({ type: 'asset', fileName: `pdfjs/${folder}/${name}`, source })
+        }
+      }
+    },
+  }
+}
 
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), pdfjsFiles()],
   server: {
     // 开发时前端（5173）和 API（8000）不同源。浏览器只请求同源的 /api/...，
     // 由 Vite 转发给 API 并去掉 /api 前缀，这样不用给 API 开 CORS。

@@ -118,6 +118,10 @@ def test_step_events_carry_citation_numbers(db, load, live_redis):
     assert [(s["tool_name"], s["citation_no"]) for s in steps] == [
         ("search_docs", None), ("read_section", None),
         ("cite", 1), ("cite", None), ("cite", 2), ("finalize", None)]
+    # 出处（哪份文件、哪几页）发给前端，但不进模型的上下文
+    assert steps[2]["result"]["source"] == {"document_id": None, "regions": None}
+    tool_messages = [m["content"] for m in llm.requests[3]["messages"] if m["role"] == "tool"]
+    assert "source" not in json.loads(tool_messages[-1])
 
 
 def test_answer_format_comes_from_understanding_when_not_submitted(db, load,

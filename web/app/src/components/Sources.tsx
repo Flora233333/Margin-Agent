@@ -16,9 +16,12 @@
  * 算法来自设计稿 web/design/demo.js 第 4 部分。
  */
 
-import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { lazy, type RefObject, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { Citation, SearchedDoc } from '../citations'
 import { Icon } from './Icons'
+
+// pdf.js 很大，点开“查看原页”时才加载
+const PdfPage = lazy(() => import('./PdfPage').then((m) => ({ default: m.PdfPage })))
 
 const GAP = 16 // 两张卡片之间至少隔开的距离
 const WIDE = '(min-width: 1181px)' // 与 clean.css 的窄屏断点一致
@@ -293,9 +296,10 @@ interface CardProps {
   linked: boolean
   flash: number // 每次点 [n] 加 1，卡片据此闪一下并展开
   onHover: (no: number | null) => void
+  onOpen: () => void
 }
 
-function SourceCard({ citation, linked, flash, onHover }: CardProps) {
+function SourceCard({ citation, linked, flash, onHover, onOpen }: CardProps) {
   // 用户最后一次手动展开 / 收起，以及当时的 flash 值。之后又点了 [n]（flash 变大）就展开，否则按用户的来
   const [toggled, setToggled] = useState({ open: false, flash: 0 })
   const expanded = flash > toggled.flash || toggled.open
@@ -337,7 +341,7 @@ function SourceCard({ citation, linked, flash, onHover }: CardProps) {
         <Icon name="chev" className="source-chev" />
       </button>
       <div className="source-loc">
-        {citation.blockId} · 第 {citation.stepNo} 步引用
+        {citation.regions.length > 0 ? pagesOf(citation) : citation.blockId} · 第 {citation.stepNo} 步引用
       </div>
       {/* 收起时只露 3 行（base.css 的 max-height），展开时的高度由上面的 effect 量出来 */}
       <div className="source-text" ref={text}>
@@ -347,8 +351,20 @@ function SourceCard({ citation, linked, flash, onHover }: CardProps) {
           {citation.after}
         </p>
       </div>
+      {citation.regions.length > 0 && (
+        <button className="source-open" type="button" onClick={onOpen}>
+          查看原页
+        </button>
+      )}
     </article>
   )
+}
+
+/** 例如“第 147 页”“第 147–148 页” */
+function pagesOf(citation: Citation): string {
+  const first = citation.regions[0].page
+  const last = citation.regions.at(-1)!.page
+  return first === last ? `第 ${first} 页` : `第 ${first}–${last} 页`
 }
 
 interface Props {
@@ -368,6 +384,7 @@ interface Props {
 export function Sources({ attemptId, citations, others, live, waiting, caughtUp, thread, linked, flash, onHover }: Props) {
   const line = useRef<SVGPathElement>(null)
   const [closed, setClosed] = useState(false)
+  const [opened, setOpened] = useState<Citation | null>(null) // 正在看哪条引用的原页
   // 收起状态是整个三栏布局的类（.app 在 App.tsx 里），这里直接加在 .app 上；离开这道题（组件卸载）时去掉
   useEffect(() => {
     const app = document.querySelector('.app')!
@@ -409,6 +426,7 @@ export function Sources({ attemptId, citations, others, live, waiting, caughtUp,
                     linked={linked === c.no}
                     flash={flash.no === c.no ? flash.count : 0}
                     onHover={onHover}
+                    onOpen={() => setOpened(c)}
                   />
                 </div>
               </div>
@@ -421,6 +439,17 @@ export function Sources({ attemptId, citations, others, live, waiting, caughtUp,
       <svg className="connector" aria-hidden="true">
         <path pathLength={1} ref={line} />
       </svg>
+      {opened && (
+        <Suspense>
+          <PdfPage
+            documentId={opened.documentId!}
+            title={opened.docId}
+            quote={opened.quote}
+            regions={opened.regions}
+            onClose={() => setOpened(null)}
+          />
+        </Suspense>
+      )}
     </>
   )
 }

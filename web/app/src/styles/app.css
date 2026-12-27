@@ -305,3 +305,34 @@
   flex-basis: auto;
   margin-bottom: 0;
 }
+
+/* ---- 引用的原页（PdfPage.tsx）：盖在页面上的窗口，里面是 PDF 的一页 ---- */
+.source-open { background: none; border: 0; padding: 0; font-family: inherit; cursor: pointer; justify-self: start; }
+.pdf {
+  width: min(960px, calc(100vw - 2 * var(--space-5)));
+  height: calc(100dvh - 2 * var(--space-5));
+  max-height: none;
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  color: var(--ink);
+  overflow: hidden;
+  animation: pdf-in 0.28s var(--ease);
+}
+.pdf[open] { display: flex; flex-direction: column; }
+.pdf::backdrop { background: color-mix(in srgb, var(--ink) 38%, transparent); animation: pdf-fade 0.28s var(--ease); }
+@keyframes pdf-in { from { opacity: 0; transform: translateY(12px); } }
+@keyframes pdf-fade { from { opacity: 0; } }
+.pdf-head { display: flex; align-items: center; gap: var(--space-4); padding: var(--space-2) var(--space-4); border-bottom: 1px solid var(--rule); font-size: var(--text-sm); }
+.pdf-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.pdf-nav { display: flex; align-items: center; gap: var(--space-1); color: var(--ink-soft); }
+.pdf-link { color: var(--accent); font-size: var(--text-xs); }
+.pdf-body { flex: 1; overflow: auto; padding: var(--space-4); background: var(--surface-2); }
+.pdf-hint { margin: 0 0 var(--space-3); color: var(--ink-soft); font-size: var(--text-sm); text-align: center; }
+.pdf-sheet { position: relative; }
+.pdf-sheet canvas { display: block; width: 100%; }
+/* 涂在白纸上，所以颜色不跟着深色主题变；multiply 让字透过来 */
+.pdf-mark { position: absolute; background: #ffd95a; mix-blend-mode: multiply; border-radius: 2px; }
+.pdf-mark.is-rough { background: none; mix-blend-mode: normal; border: 2px solid #c9552f; border-radius: 4px; }

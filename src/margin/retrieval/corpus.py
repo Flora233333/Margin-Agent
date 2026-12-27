@@ -49,6 +49,11 @@ class Corpus:
             return None
         return block
 
+    def source_of(self, doc_id: str, block_id: str) -> dict[str, Any]:
+        """这一段在哪份文件的哪几页（点引用时翻到原页）。旧版语料没有页码，regions 是空的。"""
+        return {"document_id": self.document_ids.get(doc_id),
+                "regions": self.by_id[block_id].get("regions")}
+
     @classmethod
     def load(cls, engine: Engine) -> Corpus:
         """读入正在使用的公共文档。两次查询放在同一个快照里，中间切换版本也不会读到一半新一半旧。"""
@@ -61,7 +66,7 @@ class Corpus:
             # 顺序就是 BM25 矩阵的行号：分数相同时按行号排，所以必须固定
             rows = conn.execute(
                 select(Document.doc_key.label("doc_id"), Block.block_id, Block.text,
-                       Block.section_id, Block.section_path, Block.has_table)
+                       Block.section_id, Block.section_path, Block.has_table, Block.regions)
                 .join(Document, Document.id == Block.document_id)
                 .where(in_use).order_by(Block.document_id, Block.ordinal)
             ).mappings().all()

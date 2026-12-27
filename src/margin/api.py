@@ -6,6 +6,7 @@
     POST /runs/{run_id}/regenerate  重新生成：新建一次执行
     POST /runs/{run_id}/cancel      停止当前正在排队或执行中的题目
     GET  /runs/{run_id}/events      SSE 事件流，断线重连带 Last-Event-ID（或 ?after=）从断点补发
+    GET  /documents/{id}/file       打开 PDF 原文（支持分段读取），点引用跳到原页用
     POST /auth/login                登录：用户名 + 密码，成功后下发 session cookie
     POST /auth/logout               退出：删掉这个 session，清掉 cookie
     GET  /auth/me                   当前登录的用户（前端判断“是否已登录”）
@@ -32,11 +33,11 @@ import redis
 from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import Engine
 
-from . import auth, live, metrics, runs
+from . import auth, documents, live, metrics, runs
 from .auth import CurrentUser
 from .db import get_engine
 from .event_hub import NEW_EVENTS, EventHub
@@ -305,6 +306,11 @@ def not_found(request: Request, exc: RunNotFound) -> JSONResponse:
     return JSONResponse({"detail": "run 不存在"}, status_code=404)
 
 
+@app.exception_handler(documents.DocumentNotFound)
+def document_not_found(request: Request, exc: documents.DocumentNotFound) -> JSONResponse:
+    return JSONResponse({"detail": "找不到这份文件"}, status_code=404)
+
+
 @app.exception_handler(IdempotencyConflict)
 def idempotency_conflict(request: Request, exc: IdempotencyConflict) -> JSONResponse:
     return JSONResponse({"detail": "同一个 Idempotency-Key 已用于提交另一道题"}, status_code=409)
@@ -466,6 +472,17 @@ def cancel_run(
         live_redis=_redis_client(redis_url),
     )
     return CancelResult(status=status, cancelled=cancelled)
+
+
+@app.get("/documents/{document_id}/file")
+def document_file(document_id: int, db: DB, user: User) -> FileResponse:
+    """PDF 原文。FileResponse 认识 Range 请求头：前端的 PDF 阅读器只取要看的那几页，
+    几十 MB 的年报不用整份下载。nosniff：让浏览器只按 PDF 处理，不去猜内容是不是网页。
+    no-cache：浏览器可以留着文件，但每次用之前要来问一次。换账号登录后，权限会重新检查。
+    """
+    path = documents.pdf_path(db, get_settings(), user.id, document_id)
+    return FileResponse(path, media_type="application/pdf", headers={
+        "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-cache"})
 
 
 @app.get("/runs/{run_id}/events")

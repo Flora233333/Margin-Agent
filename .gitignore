@@ -26,3 +26,6 @@ Thumbs.db
 
 # embedding 模型 GGUF（大文件，不进仓库；compose 只读挂载给 llama.cpp 容器）
 /models/
+
+# 公共文档的 PDF 和用户上传的文件
+/files/

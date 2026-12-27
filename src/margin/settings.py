@@ -46,6 +46,9 @@ class Settings(BaseSettings):
     # 段落原文和向量在数据库里（scripts/import_corpus.py 导入），别名表还是文件
     alias_path: Path
     cache_dir: Path = Path(".cache")  # BM25 索引缓存放在 cache_dir/bm25
+    # 公共文档的 PDF（只读）和用户上传的文件。documents.file_path 是相对这两个目录的路径
+    public_files_dir: Path = Path("files/public")
+    upload_dir: Path = Path("files/uploads")
 
     # ---- 基础服务 ----
     database_url: str

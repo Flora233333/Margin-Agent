@@ -877,6 +877,13 @@
       "grounded": true,
       "matched_text": "| 新签合同总额 | 亿元人民币 | 45,027 | 43,241 | 4.1 |"
      },
+     "source": {
+      "document_id": 7,
+      "regions": [
+       {"page": 1, "bbox": [0.1, 0.08, 0.6, 0.1]},
+       {"page": 2, "bbox": [0.1, 0.15, 0.9, 0.18]}
+      ]
+     },
      "response_version": "open-tools-response-h1.2.5-v4"
     },
     "step_no": 3,
