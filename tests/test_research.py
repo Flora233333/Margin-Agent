@@ -150,6 +150,22 @@ def test_similar_statement_lines_are_not_confused(wanted, row, same):
     assert (result["missing"] == []) is same
 
 
+@pytest.mark.parametrize("value, found", [("11.64", True), ("14.04", False)])
+def test_row_label_in_two_columns_is_read_as_a_whole(value, found):
+    """真跑过：模型只写了后一列“合并”，查对的资产负债率被丢掉，初稿写成“未找到”。
+    把母公司那一行说成合并口径的，仍然要丢掉。"""
+    block = {"doc_id": DOC, "block_id": "x", "section_path": [], "from_scan": False,
+             "text": "| 主要财务指标 | 主要财务指标 | 2025年6月30日 |\n| --- | --- | --- |\n"
+                     "| 资产负债率(%) | 母公司 | 14.04 |\n| 资产负债率(%) | 合并 | 11.64 |"}
+    documents = corpus(7)
+    documents.by_id["x"] = block
+    row = "合并" if found else "母公司"
+    reply = EvidenceReply(evidence=[fact(1, 1, "资产负债率", value, "%", row, "2025年6月30日")])
+    wanted = "2025 年 6 月末的资产负债率（合并口径）"
+    result = check_reply(reply, {**ITEM, "metrics": [wanted]}, [block], documents)
+    assert (result["missing"] == []) is found
+
+
 def test_later_evidence_never_renumbers_earlier_citations():
     """补查的结果不管从哪一项来，编号都接在后面；同一行原文只占一个编号。"""
     def result(item_no: int, round_: int, *lines: str) -> dict:

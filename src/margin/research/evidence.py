@@ -172,6 +172,15 @@ def _share_words(name: str, context: str) -> bool:
     return any(name[k:k + 4] in context for k in range(max(1, len(name) - 3)))
 
 
+def _full_label(row_label: str, line: str) -> str:
+    """行名占两列时（“资产负债率(%) | 合并”）模型常只写后一列，核对时连前面的一起看。"""
+    label = _norm(row_label)
+    if label in TOTAL_ROWS:
+        return label
+    cells = _cells(line)
+    return "".join(cells[:cells.index(label) + 1])
+
+
 def _is_line_of(metric: str, row_label: str) -> bool:
     """表格的这一行是不是要找的报表项目。
 
@@ -246,7 +255,7 @@ def check_reply(
             no_ = evidence.metric_no
             named = no_ and not item.get("own_names")
             wanted = item["metrics"][no_ - 1] if named else evidence.metric
-            if not _is_line_of(wanted, evidence.row_label):
+            if not _is_line_of(wanted, _full_label(evidence.row_label, match)):
                 match = None
         if match is None:
             # 不写内容：可能是用户上传的文件，日志不会跟着文件一起删
