@@ -131,8 +131,12 @@ def make_plan(llm: ChatModel, corpus: Corpus, question: str, doc_ids: list[str])
     if reply is not None:
         chosen = [doc_ids[no - 1] for no in dict.fromkeys(reply.documents)
                   if 1 <= no <= len(doc_ids)]
-        names = [name for name in dict.fromkeys(reply.items) if name in TEMPLATE]
+        # 模型有时把模板那一行连同后面的说明一起抄来（“盈利能力：合并口径的……”），只认冒号前的名字
+        copied = [item.split("：")[0].strip() for item in reply.items]
         own = _distinct(reply.own)
+        # 一项都没认出来时用默认清单，不能给用户一张空的
+        names = [name for name in dict.fromkeys(copied) if name in TEMPLATE] or (
+            [] if own else names)
     return {
         "title": reply.title if reply else question.strip()[:20],
         "proposed": [{"name": name} for name in names] + [item.model_dump() for item in own],

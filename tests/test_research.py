@@ -188,6 +188,21 @@ def test_items_with_the_same_name_keep_their_own_metrics():
     assert metrics[-3:] == [["甲"], ["乙"], ["2022 年度的营业收入"]]
 
 
+@pytest.mark.parametrize("items, expected", [
+    # 真跑过：8 次里有 2 次把模板的整行抄进来，按名字对不上，确认页上一项都没有
+    (["现金流：经营活动产生的现金流量净额，最近一期和最近两个完整年度"], ["现金流"]),
+    (["财务分析"], ["盈利能力", "偿债能力", "现金流", "有息债务", "对外担保", "诉讼和处罚"]),
+])
+def test_checklist_is_never_empty(items, expected):
+    class Model:
+        def complete(self, *_args, **_kwargs):
+            return LLMResponse(content=json.dumps(PLAN | {"items": items, "own": []}),
+                               reasoning=None, tool_calls=[], usage={})
+
+    proposed = make_plan(Model(), corpus(7), "？", [DOC])["proposed"]
+    assert [item["name"] for item in proposed] == expected
+
+
 def test_unanswered_questions_of_the_second_search_are_named():
     """一项最多补查 4 个问题。只说“没有找到”，主模型会以为没派出去的第 5 个也查过了。"""
     result = {"item_no": 1, "evidence": [], "derived": [], "missing": ["甲", "乙"]}
