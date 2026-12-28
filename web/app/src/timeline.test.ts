@@ -314,15 +314,16 @@ describe('深度调研', () => {
     expect(t.attempts[0].steps.map((s) => s.item_no)).toEqual([1, 2])
   })
 
-  test('补查找到的证据加在第一次的后面，还缺什么以补查之后的为准；标题跟着进度走', () => {
+  test('有没找到的指标也直接写初稿，标题不能停在“还在查”', () => {
     const first = play([...running, done(9, 1, 0, 4), done(10, 2, 0, 1, ['2023 年度'])])
     expect(researchLabel(play([...running, done(9, 1, 0, 4)]).attempts[0], 2)).toBe('正在查资料 · 1 / 2 项')
-    expect(researchLabel(first.attempts[0], 2)).toBe('正在补查没找到的内容…') // 还没派出去，也不能说在写初稿
-    const again = play([{ type: 'item_started', seq: 11, data: { attempt_id: 7, item_no: 2, round: 1 } }], first)
-    expect(researchLabel(again.attempts[0], 2)).toBe('正在补查没找到的内容…')
-    const t = play([done(12, 2, 1, 2)], again)
+    expect(researchLabel(first.attempts[0], 2)).toBe('正在写初稿…')
+  })
+
+  test('以前的记录里有自动补查（round 1）：证据加在一起，还缺什么以补查之后的为准', () => {
+    const t = play([...running, done(9, 1, 0, 4), done(10, 2, 0, 1, ['2023 年度']),
+      { type: 'item_started', seq: 11, data: { attempt_id: 7, item_no: 2, round: 1 } }, done(12, 2, 1, 2)])
     expect(t.attempts[0].items[2]).toEqual({ running: false, round: 1, evidence: 3, missing: [], violation: null })
-    expect(researchLabel(t.attempts[0], 2)).toBe('正在写初稿…')
   })
 
   test('审核时的标题跟着走：审核 → 修改 → 补查 → 再改 → 再审；审核要求的补查不改变还缺什么', () => {
@@ -331,7 +332,7 @@ describe('深度调研', () => {
       return { ...e, data: { ...e.data, item_no: 0, tool_name, result: { ok: true, data } } }
     }
     const events: StreamEvent[] = [
-      done(9, 1, 0, 4), done(10, 2, 1, 1, ['2023 年度']), main(11, 1, 'draft'),
+      done(9, 1, 0, 4), done(10, 2, 0, 1, ['2023 年度']), main(11, 1, 'draft'),
       main(12, 2, 'review', { issues: [{}] }),
       main(13, 3, 'reply', { replies: [{ action: 'search' }] }),
       { type: 'item_started', seq: 14, data: { attempt_id: 7, item_no: 2, round: 2 } },

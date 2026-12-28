@@ -1,7 +1,7 @@
 """深度调研的节点（图在 graph.py）。
 
     plan → confirm（停下等用户）→ prepare → 每项一个 search_item（最多同时 3 个）→ collect
-         → 有缺项的再各派一次 search_item → collect → write → review
+         → write → review
     review → 没有问题：finish
            → 有问题：reply（主模型逐条处理）→ review，最多打回两次。
              reply 里要求补查的，先派 search_item，查完再回到 reply
@@ -37,7 +37,7 @@ from ..llm import ChatModel, LLMResponse, OnDelta, is_retryable_for_attempt, llm
 from ..retrieval import Corpus, HybridRetriever
 from . import plan as planning
 from . import review as reviewing
-from .evidence import extract, shown
+from .evidence import extract
 from .skill import Message
 from .write import draft_request, number_citations, summarize, write_draft
 
@@ -51,7 +51,7 @@ class ResearchState(TypedDict, total=False):
     company: str
     chat: list[Message]  # 主模型的对话：列清单 → 写初稿 → 处理审核意见，每一步接着往下说
     items: list[dict[str, Any]]  # 每一项的编号、名字、问题、应该找到的指标
-    # 每查完一项（或补查完一项）追加一条。几个子 Agent 同时写，所以用“追加”，不能整体覆盖
+    # 每查完一项（审核时要求的补查也算）追加一条。几个子 Agent 同时写，所以用“追加”，不能整体覆盖
     results: Annotated[list[dict[str, Any]], add]
     text: str  # 初稿现在的样子，审核后会改
     error: str | None  # 初稿没写成的原因
@@ -72,7 +72,7 @@ class SearchJob(TypedDict):
 
     item: dict[str, Any]
     items: int  # 一共几项
-    round: int  # 0 第一次查，1 补查缺项，2 审核时要求的补查
+    round: int  # 0 第一次查，2 审核时要求的补查（1 是以前的自动补查，旧记录里有）
     first_step: int  # 步骤从几号开始记：补查接着排，不能盖掉第一次的
 
 
@@ -206,28 +206,6 @@ class ResearchNodes:
                        item_no=item["no"])
         return {"result": {**result, "next_step": state["step_no"] + 1,
                            "episode": state["episode"]}}
-
-    def missing_jobs(self, state: ResearchState) -> list[SearchJob]:
-        """还缺指标的项，各补查一次。已经补查过、或者查到一半额度就不够的，不再查。"""
-        results = state["results"]
-        if any(r["round"] == 1 for r in results):
-            return []
-        by_no = {r["item_no"]: r for r in results}
-        jobs: list[SearchJob] = []
-        for item in state["items"]:
-            result = by_no[item["no"]]
-            if not result["missing"] or result["violation"] == "out_of_budget":
-                continue
-            metrics = [m for m in item["metrics"] if shown(m) in result["missing"]]
-            question = (f"根据{state['company']}披露的文件，找出下面的内容，并引用原文："
-                        f"{'；'.join(metrics[:ASK_AGAIN])}。\n原来的问题：{item['question']}")
-            # 同样的问题多半会搜到同一段：上次读错了的要点名避开
-            question += "".join(f"\n{n['block_id']} 已经看过，不能用：{n['reason']}。"
-                                for n in result["not_usable"])
-            jobs.append({"item": {**item, "question": question, "metrics": metrics},
-                         "items": len(state["items"]), "round": 1,
-                         "first_step": result["next_step"]})
-        return jobs
 
     # -------------------------------------------------------------- 写初稿、审核
 

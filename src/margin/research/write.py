@@ -38,21 +38,23 @@ def number_citations(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def summarize(items: list[dict[str, Any]], results: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """每一项合起来找到了什么、还缺什么。补查过的，缺项以补查的为准。
+    """每一项合起来找到了什么、第一次查找还缺什么。
 
-    审核时要求的补查（round 2）只多带来证据：它找的不是清单里的指标，不影响还缺什么。
+    审核时要求的补查只多带来证据：它找的是一句话，不是清单里的指标，不好判断补上了哪个。
+    所以 missing 一直是第一次的结果，补查过的写明“第一次”，免得和后来找到的数对不上。
     """
     summary = []
     for item in items:
         mine = sorted((r for r in results if r["item_no"] == item["no"]), key=lambda r: r["round"])
-        last = [r for r in mine if r["round"] < 2][-1]
+        first = mine[0]
         summary.append({
             "no": item["no"], "name": item["name"],
             "evidence": [e for result in mine for e in result["evidence"]],
             "derived": [d for result in mine for d in result["derived"]],
-            "missing": last["missing"],
+            "missing": first["missing"],
+            "searched_again": len(mine) > 1,
             # 没有缺项就算查完，不管子 Agent 是不是正常交卷的
-            "finished": not last["missing"] or last["violation"] is None,
+            "finished": not first["missing"] or first["violation"] is None,
         })
     return summary
 
@@ -74,7 +76,8 @@ def evidence_text(summary: list[dict[str, Any]]) -> str:
         lines += [f"计算：{d['metric']} = {d['result']} {d['unit']}（算式 {d['formula']}，用到 "
                   f"{''.join(f'[{no}]' for no in d['uses'])}）" for d in item["derived"]]
         if item["missing"]:
-            lines.append(f"没有找到：{'、'.join(item['missing'])}")
+            when = "第一次查找时" if item["searched_again"] else ""
+            lines.append(f"{when}没有找到：{'、'.join(item['missing'])}")
         if not item["finished"]:
             lines.append("（这一项没查完）")
         parts.append("\n".join(lines))

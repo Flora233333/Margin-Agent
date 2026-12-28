@@ -265,13 +265,15 @@ function describeItem(progress: ItemProgress | undefined, active: boolean): stri
     return active ? '等待中' : '没有查'
   }
   if (progress.running) {
-    return active ? ['正在查', '补查没找到的内容', '按审核意见补查'][progress.round] : '没有查完'
+    return !active ? '没有查完' : progress.round === 2 ? '按审核意见补查' : '正在查'
   }
   const found = `${progress.evidence} 条证据`
   if (progress.violation === 'out_of_budget' && progress.missing.length > 0) {
     return `${found}，额度用完，没有查完`
   }
-  return progress.missing.length > 0 ? `${found}，没找到：${progress.missing.join('、')}` : found
+  // 审核时补查找到的，不知道补上了哪个指标：写明这是第一次查找的结果，免得和正文对不上
+  const missed = progress.round === 2 ? '第一次没找到' : '没找到'
+  return progress.missing.length > 0 ? `${found}，${missed}：${progress.missing.join('、')}` : found
 }
 
 /** 跳到初稿里这一项的小标题 */

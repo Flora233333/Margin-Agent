@@ -1,8 +1,10 @@
 """深度调研的图，以及从头或从断点运行它。
 
     START → plan → confirm → prepare → search_item × N → collect → write → review → finish → END
-                      └ 停下等用户            └── 有缺项的补查一次 ──┘        ↑  ↓ 有意见
+                      └ 停下等用户                                           ↑  ↓ 有意见
                                                                         reply（要补查的先查再改）
+
+第一次没查到的不自动再查一遍，初稿里写“未找到”。
 
 每个 search_item 里面又是一张小图（graph/build.py 的 build_item_graph）。
 """
@@ -30,10 +32,9 @@ def build_research_graph(
     def search(jobs: list[Any]) -> list[Send]:
         return [Send("search_item", job) for job in jobs]
 
-    def after_search(state: ResearchState) -> Any:
-        if "text" in state:  # 初稿已经写好了，这是处理审核意见时要求的补查
-            return "reply"
-        return search(nodes.missing_jobs(state)) or "write"
+    def after_search(state: ResearchState) -> str:
+        # 初稿已经写好了，说明这是处理审核意见时要求的补查
+        return "reply" if "text" in state else "write"
 
     def after_review(state: ResearchState) -> str:
         # 打回过两次，再审还有意见的，不再改了，交给用户确认
@@ -44,7 +45,7 @@ def build_research_graph(
     graph.add_node("confirm", nodes.confirm)
     graph.add_node("prepare", nodes.prepare)
     graph.add_node("search_item", nodes.search_item)
-    # 几个 search_item 都做完才会走到这里一次，再决定要不要补查
+    # 几个 search_item 都做完才会走到这里一次，再决定去哪
     graph.add_node("collect", lambda _state: {})
     graph.add_node("write", nodes.write)
     graph.add_node("review", nodes.review)
@@ -56,7 +57,7 @@ def build_research_graph(
     graph.add_conditional_edges("prepare", lambda state: search(nodes.first_jobs(state)),
                                 ["search_item"])
     graph.add_edge("search_item", "collect")
-    graph.add_conditional_edges("collect", after_search, ["search_item", "write", "reply"])
+    graph.add_conditional_edges("collect", after_search, ["write", "reply"])
     graph.add_conditional_edges("write", lambda state: "finish" if state["error"] else "review",
                                 ["review", "finish"])
     graph.add_conditional_edges("review", after_review, ["reply", "finish"])

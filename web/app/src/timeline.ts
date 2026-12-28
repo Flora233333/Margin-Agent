@@ -99,7 +99,7 @@ export interface Confirmed {
 /** 一项查到哪儿了 */
 export interface ItemProgress {
   running: boolean
-  round: number // 0 第一次查，1 补查缺的，2 审核时要求的补查
+  round: number // 0 第一次查，2 审核时要求的补查；1 是以前的自动补查，旧记录里有
   evidence: number // 核对通过的证据有几条
   missing: string[]
   violation: string | null // 不是正常查完的，是什么原因
@@ -420,15 +420,10 @@ export function workLabel(attempt: Attempt, atUserLimit = false): string {
   }
 }
 
-/** 这一项还要接着查：正在查；或者第一次查完有缺的，马上要补查（额度用完的不补，同后端 missing_jobs） */
-function isPending(item: ItemProgress): boolean {
-  return item.running || (item.round === 0 && item.missing.length > 0 && item.violation !== 'out_of_budget')
-}
-
-/** 深度调研：每一项都查完了（补查也做完了），正在写初稿 */
+/** 深度调研：每一项都查完了，正在写初稿 */
 export function isDrafting(attempt: Attempt, itemCount: number): boolean {
   const items = Object.values(attempt.items)
-  return attempt.status === 'running' && itemCount > 0 && items.length === itemCount && !items.some(isPending) &&
+  return attempt.status === 'running' && itemCount > 0 && items.length === itemCount && !items.some((item) => item.running) &&
     reviewSteps(attempt).length === 0 && !hasDraft(attempt)
 }
 
@@ -475,8 +470,5 @@ export function researchLabel(attempt: Attempt, itemCount: number, atUserLimit =
     return '正在写初稿…'
   }
   const items = Object.values(attempt.items)
-  if (items.length === itemCount && !items.some((i) => i.running && i.round === 0)) {
-    return '正在补查没找到的内容…'
-  }
   return `正在查资料 · ${items.filter((i) => !i.running).length} / ${itemCount} 项`
 }

@@ -1,4 +1,4 @@
-"""深度调研测试用的剧本：一份小文档，两项调研，其中一项第一次查漏了、要补查。
+"""深度调研测试用的剧本：一份小文档，两项调研，其中一项只找到一部分。
 
 几个子 Agent 同时在跑，不能像 FakeLLM 那样按先后顺序给回复。这里按“在问哪一项、已经说过几轮”
 决定回复，所以谁先谁后、中途换了 Worker 接着跑，结果都一样。
@@ -121,11 +121,10 @@ class ResearchLLM:
             derived = [{"metric": "资产负债率比上年末上升", "expression": "E1 - E2",
                         "unit": "个百分点"}]
             return json.dumps({"evidence": RATIO_FACTS, "derived": derived})
-        # 现金流：第一次漏了 2024 年度和 2023 年度，补查时找到 2024 年度
+        # 现金流：第一次漏了 2024 年度和 2023 年度，审核要求补查时找到 2024 年度
         facts = [{**CASH_FACTS[1], "metric_no": 1}] if "找出下面的内容" in content \
             else CASH_FACTS[:1]
-        wrong = [{"source": 1, "reason": "缺 2024 年度"}]
-        return json.dumps({"evidence": facts, "not_usable": wrong})
+        return json.dumps({"evidence": facts})
 
 
 def add_document(engine) -> int:

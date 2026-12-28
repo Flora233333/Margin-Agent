@@ -1,11 +1,10 @@
-"""深度调研从头跑到尾（真实 PostgreSQL、按剧本回复的模型）：确认、补查、中途换 Worker、额度用完。"""
+"""深度调研从头跑到尾（真实 PostgreSQL、按剧本回复的模型）：确认、审核、中途换 Worker、额度用完。"""
 
 import json
 
 import httpx
 import pytest
 from research_script import (
-    CASH,
     DRAFT,
     ITEMS,
     OWNER,
@@ -57,13 +56,13 @@ def result_of(db, run_id):
 SEARCH = ["search_docs", "read_section", "cite", "finalize", "evidence"]
 STEPS = [(0, 0, "plan"), (0, 1, "draft"), (0, 2, "review"),
          *[(1, i, name) for i, name in enumerate(SEARCH)],
-         *[(2, i, name) for i, name in enumerate(SEARCH * 2)]]  # 第 2 项补查，编号接着排
-PROGRESS = [("item_finished", 1, 0), ("item_finished", 2, 0), ("item_finished", 2, 1),
-            ("item_started", 1, 0), ("item_started", 2, 0), ("item_started", 2, 1)]
+         *[(2, i, name) for i, name in enumerate(SEARCH)]]
+PROGRESS = [("item_finished", 1, 0), ("item_finished", 2, 0),
+            ("item_started", 1, 0), ("item_started", 2, 0)]
 
 
-def test_confirmed_checklist_is_searched_topped_up_once_and_written(db, live_redis):
-    """列清单 → 用户确认 → 分项查 → 缺的补查一次 → 写初稿；账目要平，写完还能追问。"""
+def test_confirmed_checklist_is_searched_once_and_written(db, live_redis):
+    """列清单 → 用户确认 → 每项查一次 → 写初稿，没找到的如实告诉它；账目要平，写完还能追问。"""
     run_id = submit(db)
     first = run_worker(db, live_redis, semaphore=ModelSemaphore(live_redis, 5))
     run = runs.get_run(db, OWNER, run_id)
@@ -84,14 +83,12 @@ def test_confirmed_checklist_is_searched_topped_up_once_and_written(db, live_red
     assert attempt["final"]["written"]["text"] == DRAFT
     debt, cash = attempt["final"]["items"]
     assert (debt["derived"][0]["result"], debt["derived"][0]["uses"]) == ("1.38", [1])
-    # 同一行里的两个数共用一个编号；补查到的接在后面，不改变前面的编号
+    # 同一行里的两个数共用一个编号
     assert [(e["value"], e["no"]) for e in debt["evidence"]] == [
         ("32.72%", 1), ("31.34%", 1), ("1.70", 2), ("1.60", 3)]
-    assert [(e["value"], e["no"]) for e in cash["evidence"]] == [("-4,552.41", 4), ("4,992.60", 4)]
-    assert cash["missing"] == ["2023 年度的经营活动产生的现金流量净额"]
-    assert "没有找到：2023 年度的经营活动产生的现金流量净额" in second.inputs[-2]  # 写初稿时
-    # 补查时点名避开上次读错的那一段，否则多半又搜到同一段
-    assert f"{CASH} 已经看过，不能用：缺 2024 年度" in second.questions[-1]
+    assert [(e["value"], e["no"]) for e in cash["evidence"]] == [("-4,552.41", 4)]
+    assert cash["missing"] == [f"{year} 年度的经营活动产生的现金流量净额" for year in (2024, 2023)]
+    assert f"\n没有找到：{'、'.join(cash['missing'])}" in second.inputs[-2]  # 写初稿时
 
     with db.connect() as conn:
         left = conn.scalar(text("SELECT search_tokens_left + write_tokens_left FROM attempts"))
@@ -111,16 +108,16 @@ def test_item_written_by_the_model_is_searched_by_its_metrics(db, live_redis):
     runs.confirm_checklist(db, OWNER, run_id, 1, [{"name": "负债率"}], [document["id"]])
     llm = run_worker(db, live_redis)
     assert result_of(db, run_id)[0]["status"] == "completed"
-    assert llm.questions[0] == ("根据甲公司的募集说明书，找出下面的内容，并引用原文："
-                                "2025 年 6 月末的资产负债率")
+    assert set(llm.questions) == {"根据甲公司的募集说明书，找出下面的内容，并引用原文："
+                                  "2025 年 6 月末的资产负债率"}
 
 
 @pytest.mark.parametrize("kill_at", [
     "commit_step:4",  # 一个子 Agent 的步骤写进了库，断点还没存
     "save_progress:3",  # 有一项查完了，另一项还在查
-    "put:30",
-    "commit_step:16",  # 初稿写进了库，图还没走完
-    "commit_step:17",  # 审核结果写进了库
+    "put:20",  # 两项都查到一半
+    "commit_step:11",  # 初稿写进了库，图还没走完
+    "commit_step:12",  # 审核结果写进了库
 ])
 def test_killed_worker_is_taken_over_without_losing_or_repeating_items(db, live_redis, kill_at):
     run_id = ready_to_search(db, live_redis)
@@ -174,8 +171,9 @@ def test_reviewed_draft_is_fixed_searched_again_and_disputes_go_to_the_user(db, 
     assert (dispute["kind"], dispute["text"], dispute["answer"]) == (
         "dispute", "流动比率 1.70 倍[2]。", "[2] 就是 1.70")
     assert [p for p in progress if p[2] == 2] == [("item_started", 2, 2), ("item_finished", 2, 2)]
-    # 审核要求的补查只多带来证据，不改变清单上还缺什么
-    assert attempt["final"]["items"][1]["missing"] == ["2023 年度的经营活动产生的现金流量净额"]
+    # 审核要求的补查只多带来证据：缺项仍是第一次的结果，所以要标明补查过
+    cash = attempt["final"]["items"][1]
+    assert (len(cash["missing"]), cash["searched_again"]) == (2, True)
     main = [(s["step_no"], s["tool_name"]) for s in attempt["steps"] if s["item_no"] == 0]
     assert main == list(enumerate(
         ["plan", "draft", "review", "reply", "reply", "review", "reply", "review"]))
@@ -306,7 +304,7 @@ def test_main_model_outage_hands_over_instead_of_starting_again(db, live_redis):
     second = run_worker(db, live_redis, worker="worker-b")
     detail = runs.get_run(db, OWNER, run_id)
     assert [a["status"] for a in detail["attempts"]] == ["completed"]
-    assert second.requests.count(("现金流", 0)) == 1  # 第一次查找已经做完，只有补查那一次
+    assert ("现金流", 0) not in second.requests  # 查找已经做完，只重新整理证据
 
 
 class KeyRejected(ResearchLLM):
@@ -335,9 +333,8 @@ def test_running_out_of_search_budget_still_delivers_what_was_found(db, live_red
     with db.begin() as conn:
         conn.execute(text("UPDATE attempts SET search_tokens_left = 0"))
     llm = run_worker(db, live_redis, semaphore=ModelSemaphore(live_redis, 5))
-    attempt, _, progress = result_of(db, run_id)
+    attempt, _, _ = result_of(db, run_id)
     assert (attempt["status"], llm.requests) == ("completed", [])
     assert [item["finished"] for item in attempt["final"]["items"]] == [False, False]
-    assert ("item_started", 1, 1) not in progress  # 没有额度就不再补查
     assert "（这一项没查完）" in llm.inputs[-1]
 

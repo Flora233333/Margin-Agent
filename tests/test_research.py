@@ -159,7 +159,7 @@ def test_later_evidence_never_renumbers_earlier_citations():
 
     first = [result(2, 0, "丙"), result(1, 0, "甲", "乙", "甲")]
     assert [c["match"] for c in number_citations(first)] == ["甲", "乙", "丙"]
-    later = [*first, result(1, 1, "丁", "丙")]
+    later = [*first, result(1, 2, "丁", "丙")]
     assert [c["match"] for c in number_citations(later)] == ["甲", "乙", "丙", "丁"]
     assert [e["no"] for e in later[2]["evidence"]] == [4, 3]
 

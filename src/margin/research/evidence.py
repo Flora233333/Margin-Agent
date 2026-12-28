@@ -29,9 +29,10 @@ from .skill import ask_json, separate
 log = logging.getLogger(__name__)
 
 MAX_TOKENS = 16_000  # 思考 + 最多十来条证据的 JSON；8000 时真跑有截断，查到的东西就白丢了
-# 写作预算 30 万里，最多这么多用来给模型看原文，剩下的写初稿和审核。每一项可能整理两次（还有补查）
+# 写作预算 30 万里，最多这么多用来给模型看原文，剩下的写初稿和审核
 MATERIAL_TOKENS = 180_000
 MATERIAL_TOKENS_PER_ITEM = 25_000
+KEPT_FOR_REVIEW = 2  # 平分时多算两份，留给审核时要求的补查
 
 # 完整的数：“20.5”不会匹配到“120.5”里，“120”也不会匹配到“-120”
 NUMBER = re.compile(r"(?<![\d.])[-]?\d[\d,]*(?:\.\d+)?%?")
@@ -70,18 +71,10 @@ class Derived(BaseModel):
     unit: str
 
 
-class NotUsable(BaseModel):
-    """看起来像、其实不是要找的原文，例如子公司的财务数据。"""
-
-    source: int
-    reason: str
-
-
 class EvidenceReply(BaseModel):
     # 先按普通字典收下、再逐条检查：一条写得不对，不连累其他的
     evidence: list[dict[str, Any]]
     derived: list[dict[str, Any]] = []
-    not_usable: list[dict[str, Any]] = []
 
 
 def shown(metric: str) -> str:
@@ -233,7 +226,7 @@ def verify(evidence: Evidence, block: dict[str, Any]) -> str | None:
 def check_reply(
     reply: EvidenceReply, item: dict[str, Any], materials: list[dict[str, Any]], corpus: Corpus
 ) -> dict[str, Any]:
-    """核对模型整理的结果。返回 {evidence, derived, missing, not_usable}；对不上的丢掉。"""
+    """核对模型整理的结果。返回 {evidence, derived, missing}；对不上的丢掉。"""
     kept: list[dict[str, Any]] = []
     position: dict[str, int] = {}  # 证据的 id -> 留下来的第几条（从 0 开始）
     for no, raw in enumerate(reply.evidence, 1):
@@ -282,24 +275,7 @@ def check_reply(
         "derived": [d for raw in reply.derived if (d := _calculate(raw, kept, position))],
         "missing": [shown(metric) for no, metric in enumerate(item["metrics"], 1)
                     if no not in found],
-        "not_usable": _not_usable(reply, materials),
     }
-
-
-def _not_usable(
-    reply: EvidenceReply, materials: list[dict[str, Any]]
-) -> list[dict[str, Any]]:
-    """模型指出的“看起来像、其实不是”的段落。写得不对的那条不要，不影响别的。"""
-    kept = []
-    for raw in reply.not_usable:
-        try:
-            wrong = NotUsable.model_validate(raw)
-        except ValidationError:
-            continue
-        if 1 <= wrong.source <= len(materials):
-            kept.append({"block_id": materials[wrong.source - 1]["block_id"],
-                         "reason": wrong.reason})
-    return kept
 
 
 def _calculate(
@@ -383,10 +359,9 @@ def extract(
 
     没整理成时带上 violation：读到了、但没整理出来，不能说成“文件里没有”。
     """
-    share = min(MATERIAL_TOKENS_PER_ITEM, MATERIAL_TOKENS // (2 * items))
+    share = min(MATERIAL_TOKENS_PER_ITEM, MATERIAL_TOKENS // (items + KEPT_FOR_REVIEW))
     materials = materials_of(episode, corpus, share)
-    nothing = {"evidence": [], "derived": [], "missing": [shown(m) for m in item["metrics"]],
-               "not_usable": []}
+    nothing = {"evidence": [], "derived": [], "missing": [shown(m) for m in item["metrics"]]}
     if not materials:
         return nothing
     try:
