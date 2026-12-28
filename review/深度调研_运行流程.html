@@ -372,7 +372,7 @@ function agent(x, kind, c) {
   const t = thread('c3', x.round ? '子 Agent 补查' : '子 Agent 查原文', '看不到你的原话，也不知道其他几项在查什么')
   t.append(callLine(`${x.n} 轮调用`, x)); x.node = t
   t.append(row('system', part({ n: 4, l: '子 Agent 的固定提示词，每一项都一样', p: 'search' })))
-  const own = kind === 'own' && !x.round ? x.q.indexOf('：') + 1 : 0
+  const own = kind === 'own' && !x.round ? x.q.indexOf('这一项：') : 0
   t.append(row('user', ...(own
     ? [part({ n: 3, l: '程序补上的公司', t: x.q.slice(0, own) }), part({ n: 5, l: c.now ? '主模型写的指标' : '主模型自己写的问题', t: x.q.slice(own) })]
     : [part({ n: 3, l: x.round ? '程序拼的：还缺什么 + 原来的问题' : '模板填好的问题', t: x.q })])))
