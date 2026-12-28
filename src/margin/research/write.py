@@ -59,27 +59,48 @@ def summarize(items: list[dict[str, Any]], results: list[dict[str, Any]]) -> lis
     return summary
 
 
+def _found(source: dict[str, Any]) -> list[str]:
+    """查到的证据和算出来的数，一条一行。"""
+    lines = []
+    for e in source["evidence"]:
+        value = f"{e['value']} {e['unit']}" if e["unit"] else e["value"]
+        basis = "" if e["basis"] == "未写明" else f"{e['basis']}口径｜"
+        scan = "（扫描页上认出来的，没有核对过）" if e["from_scan"] else ""
+        lines.append(f"[{e['no']}] {e['subject']}｜{e['metric']}｜{e['period']}｜"
+                     f"{basis}{value}{scan}")
+        # 表格里的一行还有别的期间，不给，免得抄错列；文字结论的 value 就是原文
+        if not e["match"].startswith("|") and e["value"] != e["match"]:
+            lines.append(f"    原文：{e['match']}")
+    return lines + [
+        f"计算：{d['metric']} = {d['result']} {d['unit']}（算式 {d['formula']}，用到 "
+        f"{''.join(f'[{no}]' for no in d['uses'])}）" for d in source["derived"]]
+
+
+def new_evidence_text(items: list[dict[str, Any]], results: list[dict[str, Any]]) -> str:
+    """只写补查的结果。results 要先编好号：新查到的数可能和以前的在同一行，编号不一定是新的。"""
+    names = {item["no"]: item["name"] for item in items}
+    parts = []
+    for result in sorted(results, key=lambda r: r["item_no"]):
+        lines = [f"## {names[result['item_no']]}", *_found(result)]
+        if result["violation"] is not None:
+            lines.append("（这次补查没有做完，别的内容不能说成没有找到）")
+        elif not result["evidence"]:
+            lines.append("补查过了，没有找到。")
+        parts.append("\n".join(lines))
+    return "\n\n".join(parts)
+
+
 def evidence_text(summary: list[dict[str, Any]]) -> str:
     """证据写成给模型看的文字，一项一节。"""
     parts = []
     for item in summary:
-        lines = [f"## {item['name']}"]
-        for e in item["evidence"]:
-            value = f"{e['value']} {e['unit']}" if e["unit"] else e["value"]
-            basis = "" if e["basis"] == "未写明" else f"{e['basis']}口径｜"
-            scan = "（扫描页上认出来的，没有核对过）" if e["from_scan"] else ""
-            lines.append(f"[{e['no']}] {e['subject']}｜{e['metric']}｜{e['period']}｜"
-                         f"{basis}{value}{scan}")
-            # 表格里的一行还有别的期间，不给，免得抄错列；文字结论的 value 就是原文
-            if not e["match"].startswith("|") and e["value"] != e["match"]:
-                lines.append(f"    原文：{e['match']}")
-        lines += [f"计算：{d['metric']} = {d['result']} {d['unit']}（算式 {d['formula']}，用到 "
-                  f"{''.join(f'[{no}]' for no in d['uses'])}）" for d in item["derived"]]
-        if item["missing"]:
+        lines = [f"## {item['name']}", *_found(item)]
+        missing = "、".join(item["missing"])
+        if not item["finished"]:  # 不能说成没找到：可能是额度用完，也可能读到了、没整理出来
+            lines.append(f"（这一项没查完，还不知道有没有：{missing}）")
+        elif missing:
             when = "第一次查找时" if item["searched_again"] else ""
-            lines.append(f"{when}没有找到：{'、'.join(item['missing'])}")
-        if not item["finished"]:
-            lines.append("（这一项没查完）")
+            lines.append(f"{when}没有找到：{missing}")
         parts.append("\n".join(lines))
     return "\n\n".join(parts)
 

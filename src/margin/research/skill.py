@@ -34,18 +34,21 @@ Message = dict[str, Any]
 
 
 def prompt(step: str) -> str:
-    """这一步的提示词（plan / evidence / write / review / answer）。"""
+    """这一步的提示词（plan / evidence / write / review / review_again / answer）。"""
     return (SKILL_DIR / f"{step}.md").read_text(encoding="utf-8").strip()
 
 
 def separate(step: str, content: str) -> list[Message]:
-    """单独开一次对话，看不到主模型的对话。整理证据时几项同时进行，原文又长；审核要独立判断。"""
+    """单独开一次对话，看不到主模型的对话。整理证据用：几项同时进行，原文又长。"""
     return [{"role": "system", "content": f"{RULES}\n\n{prompt(step)}"},
             {"role": "user", "content": content}]
 
 
 def next_request(step: str, content: str) -> Message:
-    """主模型的对话里接着说的一句：列清单、写初稿、处理审核意见是同一个对话，前面做过什么它都看得到。"""
+    """同一个对话里接着说的一句，前面做过什么模型都看得到。
+
+    主模型的列清单、写初稿、处理审核意见是一个对话，审核模型的几轮审核是另一个。
+    """
     return {"role": "user", "content": f"{prompt(step)}\n\n{content}"}
 
 

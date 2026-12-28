@@ -6,14 +6,19 @@
     answer    主模型对每条意见选一种处理：改写这句、删掉这句、要求补查、反驳
 处理完再审一轮，因为改过的句子可能又有新问题。最多打回两次，还没谈拢的交给用户（待人工确认）。
 
-审核模型单独开一次对话，只看初稿和证据，看不到主模型的对话，免得被它带着走。
-主模型在自己的对话里处理意见：前面的证据和它写的初稿都看得到。
+审核模型有自己的对话，看不到主模型的，免得被它带着走。几轮审核是同一个对话：
+第 1 轮给全部证据和初稿，后面只给改了哪几句、哪几条意见不同意、补查到了什么。
+主模型也在自己的对话里处理意见，证据和初稿前面都有。
+
+第几句一直按最初的初稿算：一句改成两句仍是原来的编号，删掉的编号不再用。所以初稿本身不改，
+只记下每条意见是怎么处理的（handled），现在的稿子由 current_sentences / current_text 合出来。
 主模型被告知“意见可能有错”：不说的话它容易全部照改，把对的也改错。
 """
 
 from __future__ import annotations
 
 import calendar
+import json
 import logging
 import re
 from collections.abc import Iterator
@@ -28,7 +33,7 @@ from ..compose import CITE, MONEY_PLACES, NUMBER, plain_dates, plain_number
 from ..harness.answers import round_half_up
 from ..llm import ChatModel, is_retryable_for_attempt
 from .evidence import ADJUSTED
-from .skill import Message, ask_json, next_request, separate
+from .skill import RULES, Message, ask_json, next_request
 from .write import evidence_text
 
 log = logging.getLogger(__name__)
@@ -102,36 +107,37 @@ def split_sentences(text: str) -> list[dict[str, Any]]:
     return sentences
 
 
-def replace_sentences(text: str, new: dict[int, str]) -> tuple[str, dict[int, int]]:
-    """把第几句换成新写的，其他的一个字不动。返回新的初稿，和每句现在是第几句（删掉的不在里面）。
-
-    一句可能改成两句，也可能删掉，后面的编号都会变。不能按文字去找它现在是第几句：
-    开头的摘要和正文里可能有两句一模一样的。
-    """
-    count = 0  # 原来的第几句
-    total = 0  # 新的一共几句
-    numbers: dict[int, int] = {}
+def replace_sentences(text: str, new: dict[int, str]) -> str:
+    """把第几句换成新写的，空的就是删掉，其他的一个字不动。"""
+    count = 0
 
     def swap(match: re.Match[str]) -> str:
-        nonlocal count, total
+        nonlocal count
         if not match.group().strip():
             return match.group()
         count += 1
-        sentence = new.get(count, match.group())
-        if sentence:
-            numbers[count] = total + 1
-            total += len(split_sentences(sentence))
-        return sentence
+        return new.get(count, match.group())
 
     lines = [line if line.startswith("## ") else SENTENCE.sub(swap, line)
              for line in text.split("\n")]
-    # 整段删掉时会多出空行
-    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip(), numbers
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()  # 整段删掉时会多出空行
 
 
-def renumber(issues: list[dict[str, Any]], numbers: dict[int, int]) -> list[dict[str, Any]]:
-    """这几条意见说的句子没有动过，换成它们现在的编号。"""
-    return [{**issue, "sentence": numbers[issue["sentence"]]} for issue in issues]
+def _changes(handled: list[dict[str, Any]]) -> dict[int, str]:
+    """改过的句子现在是什么样，删掉的是空的。同一句改过几次，以最后一次为准。"""
+    return {r["sentence"]: r["new_text"] if r["action"] == "rewrite" else ""
+            for r in handled if r["action"] in ("rewrite", "delete")}
+
+
+def current_text(draft: str, handled: list[dict[str, Any]]) -> str:
+    return replace_sentences(draft, _changes(handled))
+
+
+def current_sentences(draft: str, handled: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """现在的每一句，编号是最初的。改成了两句的，text 里就是两句。"""
+    changes = _changes(handled)
+    return [{**s, "text": text} for s in split_sentences(draft)
+            if (text := changes.get(s["no"], s["text"]))]
 
 
 # ---------------------------------------------------------------- 程序核对
@@ -212,6 +218,7 @@ def check_numbers(
     """每句话里的数字，只和它自己引用的证据核对。返回对不上的，一句最多一条意见。
 
     “营业收入 80 亿元[1]”，而 80 其实在 [2] 里，也算错：用户点 [1] 会看不到这个数。
+    一个编号改成了两句的，拆开核对：前一句没写引用，不能拿后一句的引用作证。
     """
     by_no: dict[int, list[Number]] = {}
     derived: list[tuple[set[int], Number]] = []
@@ -225,14 +232,14 @@ def check_numbers(
                     for number in _derived_numbers(d)]
 
     issues = []
-    for sentence in sentences:
-        text = sentence["text"]
+    for no, text in [(s["no"], part["text"]) for s in sentences
+                     for part in split_sentences(s["text"])]:
         cited = {int(no) for no in CITE.findall(text)}
-        whole = [number for no in cited for number in by_no.get(no, [])]
+        whole = [number for c in cited for number in by_no.get(c, [])]
         computed = _computed(whole) + [number for uses, number in derived if uses <= cited]
         wrong = []
         for piece, nos in _segments(text):
-            sources = [number for no in nos for number in by_no.get(no, [])] if nos else whole
+            sources = [number for c in nos for number in by_no.get(c, [])] if nos else whole
             wrong += [f"{number[0]:,}{number[1]}" for number, negated in _claims(piece)
                       if not any(_same(number, s, negated) for s in [*sources, *computed])]
         unknown = [f"{year} 年" for year in YEAR.findall(text) if year not in years]
@@ -243,7 +250,7 @@ def check_numbers(
             problem = f"证据里没有 {'、'.join(unknown)} 的内容"
         else:
             continue
-        issues.append({"by": "program", "sentence": sentence["no"], "problem": problem,
+        issues.append({"by": "program", "sentence": no, "problem": problem,
                        "basis": sorted(cited)})
     return issues
 
@@ -261,26 +268,68 @@ def _numbered(sentences: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
-def review(
-    llm: ChatModel, company: str, text: str, items: list[dict[str, Any]],
-    rebuttals: list[dict[str, Any]], unhandled: list[dict[str, Any]],
-) -> dict[str, Any]:
-    """审一轮。返回 {issues, sentences, failed}；同一句的几条意见合成一条。
+def first_request(
+    company: str, sentences: list[dict[str, Any]], items: list[dict[str, Any]],
+    rebuttals: list[dict[str, Any]],
+) -> list[Message]:
+    """审核对话的开头：全部证据和现在的稿子。
 
-    rebuttals：上一轮主模型不同意的意见和它的依据，请审核模型重新判断。
-    unhandled：上一轮主模型没有处理的意见。这次没人再提，也不能算通过，接着要它处理。
-    failed：审核模型没有给出能用的结果（包括连不上），只有程序核对的意见，初稿照样交付。
+    前面的审核都没给出结果时，对话还是空的，也从这里开始；这时可能已经有反驳过的意见（程序核对的）。
     """
-    sentences = split_sentences(text)
-    found = check_numbers(sentences, items)
     content = (f"公司：{company}\n\n全部证据：\n\n{evidence_text(items)}\n\n\n"
                f"要审核的初稿：\n\n{_numbered(sentences)}")
     if rebuttals:
-        content += "\n\n\n上一轮的意见，写初稿的人不同意的：\n" + "\n".join(
-            f"- “{r['text']}”\n  意见：{r['problem']}\n  不同意的理由：{r['answer']}"
-            for r in rebuttals)
+        content += "\n\n\n前面提过的意见，写初稿的人不同意的：\n" + "\n".join(
+            _described(r) for r in rebuttals)
+    return [{"role": "system", "content": RULES}, next_request("review", content)]
+
+
+def again_request(news: list[dict[str, Any]], new_evidence: str) -> Message:
+    """再审一轮时接着说的一句：上次审完以后，每条意见是怎么处理的，补查到了什么。"""
+    handled = "\n".join(_described(r) for r in news) or "（都还没有处理）"
+    content = f"上一轮的意见是这样处理的：\n{handled}"
+    if new_evidence:
+        content += f"\n\n\n补查的结果：\n\n{new_evidence}"
+    return next_request("review_again", content)
+
+
+def _described(r: dict[str, Any]) -> str:
+    no = r["sentence"]
+    if r["action"] == "rebut":
+        return (f"- 第 {no} 句的意见不同意，保留现在的写法：“{r['text']}”\n"
+                f"  意见：{r['problem']}\n  不同意的理由：{r['reason']}")
+    done = f"改成：“{r['new_text']}”" if r["action"] == "rewrite" else "整句删掉了"
+    return f"- 第 {no} 句{done}\n  理由：{r['reason']}"
+
+
+def news_of(handled: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """审核模型还没看过的处理里，要告诉它的：每句最后改成了什么，和还等着它判断的反驳。
+
+    中间有一轮没审成时，同一句可能处理过两次：先改写、后来又反驳的，两件都要说；
+    先反驳、后来又改了的，反驳就不用再判断。
+    """
+    last = {r["sentence"]: r for r in handled}
+    changed = {r["sentence"]: r for r in handled if r["action"] != "rebut"}
+    return [*changed.values(), *(r for r in last.values() if r["action"] == "rebut")]
+
+
+def review(
+    llm: ChatModel, messages: list[Message], sentences: list[dict[str, Any]],
+    items: list[dict[str, Any]], rebuttals: list[dict[str, Any]],
+    unhandled: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """审一轮。messages：审核的对话，最后一条是这一轮的要求。
+
+    返回 {issues, sentences, failed}；同一句的几条意见合成一条。
+    rebuttals：上次审完以后主模型不同意的意见，正在等审核模型重新判断。
+    unhandled：主模型没有处理的意见。这次没人再提，也不能算通过，接着要它处理；
+    同一句又有了新意见的，合在一起，不能只留新的。
+    failed：审核模型没有给出能用的结果（包括连不上），只有程序核对的意见，初稿照样交付。
+    """
+    found = check_numbers(sentences, items)
+    by_no = {sentence["no"]: sentence for sentence in sentences}
     try:
-        reply = ask_json(llm, separate("review", content), MAX_TOKENS, ReviewReply)
+        reply = ask_json(llm, messages, MAX_TOKENS, ReviewReply)
     except OutOfBudget:
         reply = None
     except Exception as exc:
@@ -288,41 +337,51 @@ def review(
             raise
         log.warning("审核模型连不上，这一轮只核对数字：%s", exc)
         reply = None
-    if reply is not None:
+    if reply is None:
+        found = [*unhandled, *rebuttals, *found]  # 反驳还没有人判断过，不能当成谈拢了
+    else:
+        found = [*unhandled, *found]
         found += [{"by": "model", **issue.model_dump()} for issue in reply.issues
-                  if 1 <= issue.sentence <= len(sentences)]
-    flagged = {issue["sentence"] for issue in found}
-    found += [issue for issue in unhandled if issue["sentence"] not in flagged]
+                  if issue.sentence in by_no]
+    answers = {r["sentence"]: r["reason"] for r in rebuttals}
     merged: dict[int, dict[str, Any]] = {}
     for issue in found:
-        same = merged.get(issue["sentence"])
+        no = issue["sentence"]
+        same = merged.get(no)
         if same is None:
-            sentence = sentences[issue["sentence"] - 1]
-            merged[issue["sentence"]] = {**issue, "section": sentence["section"],
-                                         "text": sentence["text"]}
-        else:
+            merged[no] = {**issue, "section": by_no[no]["section"], "text": by_no[no]["text"]}
+            if no in answers:  # 到最后也没谈拢的话，请用户确认时两边的说法都要有
+                merged[no]["answer"] = answers[no]
+        elif issue["problem"] not in same["problem"]:  # 程序每一轮都会报同样的数字问题
             same["problem"] += f"；{issue['problem']}"
             same["basis"] = sorted({*same["basis"], *issue["basis"]})
     return {"issues": [merged[no] for no in sorted(merged)], "sentences": len(sentences),
             "failed": reply is None}
 
 
+def review_reply(issues: list[dict[str, Any]]) -> Message:
+    """这一轮的意见，作为审核模型说过的话接在它的对话里。
+
+    里面也有程序核对出来的。不存它的原话：换 Worker 接着跑时只有步骤表里合并过的意见，
+    这样两种情况拼出来的对话一样。
+    """
+    found = [{key: issue[key] for key in ("sentence", "problem", "basis")} for issue in issues]
+    return {"role": "assistant", "content": json.dumps({"issues": found}, ensure_ascii=False)}
+
+
 def answer_request(
-    chat: list[Message], text: str, items: list[dict[str, Any]], issues: list[dict[str, Any]],
-    *, can_search: bool,
+    issues: list[dict[str, Any]], new_evidence: str, *, can_search: bool
 ) -> Message:
-    """接在主模型对话后面的一句：初稿现在的样子和审核意见。"""
+    """接在主模型对话后面的一句：审核意见，和刚补查到的内容。证据和初稿它前面都看过，不再给一遍。"""
     asked = "\n".join(
-        f"意见 {no}（{'程序核对' if issue['by'] == 'program' else '审核模型'}）：第 "
-        f"{issue['sentence']} 句“{issue['text']}”\n  问题：{issue['problem']}"
+        f"意见 {no}（{'程序核对' if issue['by'] == 'program' else '审核模型'}）："
+        f"{issue['section'] or '开头'}，第 {issue['sentence']} 句“{issue['text']}”\n"
+        f"  问题：{issue['problem']}"
         + (f"\n  依据：{''.join(f'[{n}]' for n in issue['basis'])}" if issue["basis"] else "")
         for no, issue in enumerate(issues, 1))
+    found = f"补查的结果：\n\n{new_evidence}\n\n\n" if new_evidence else ""
     note = "" if can_search else "\n\n这一次不能再补查了，action 不能选 search。"
-    evidence = evidence_text(items)
-    if any(evidence in message["content"] for message in chat):
-        evidence = "没有变，就是前面给过的那些。"
-    return next_request("answer", f"全部证据：\n\n{evidence}\n\n\n初稿：\n\n"
-                        f"{_numbered(split_sentences(text))}\n\n\n审核意见：\n{asked}{note}")
+    return next_request("answer", f"{found}审核意见：\n{asked}{note}")
 
 
 def answer(
@@ -344,7 +403,7 @@ def _usable(handling: Handling | None, can_search: bool) -> dict[str, Any]:
             or (handling.action == "search" and not (can_search and handling.question))):
         return {"action": "none", "reason": handling.reason if handling else ""}
     done = handling.model_dump(include={"action", "text", "question", "reason"})
-    if handling.action == "rewrite":  # 只能是句子，不能带换行和标题，否则后面的句子会错位
+    if handling.action == "rewrite":  # 只能是句子，不能带换行和标题，否则会多出一节
         text = re.sub(r"\s*\n\s*(?:#+ *)?", "", done["text"].strip())
         # 少了句号，会和后面一句连成一句
         done["text"] = text if SENTENCE_END.search(text) else f"{text}。"

@@ -53,7 +53,7 @@ def said(metric: str, value: str, quote: str, unit: str | None = None) -> dict:
     {"source": 1, "metric": "缺字段"},
 ])
 def test_evidence_that_does_not_match_the_source_is_dropped(wrong):
-    """错的丢掉、记成缺项（会再补查一次），同一批里对的留下。"""
+    """错的丢掉、记成缺项，同一批里对的留下。"""
     right = fact(1, None, "资产负债率", "32.72%", None, "资产负债率(合并)", "2025.6.30")
     result = check(wrong, right)
     assert [e["value"] for e in result["evidence"]] == ["32.72%"]

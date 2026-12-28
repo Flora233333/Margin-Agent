@@ -2,10 +2,14 @@
 
 import pytest
 
+from margin.llm import LLMResponse
 from margin.research.review import (
     check_numbers,
-    renumber,
+    current_sentences,
+    current_text,
+    news_of,
     replace_sentences,
+    review,
     split_sentences,
     to_confirm,
 )
@@ -76,15 +80,62 @@ def test_replacing_a_sentence_leaves_everything_else_untouched():
     assert [(s["no"], s["section"]) for s in split_sentences(text)] == [
         (1, ""), (2, ""), (3, "盈利能力"), (4, "盈利能力")]
     assert replace_sentences(text, {2: "", 3: "改好了[2]。"}) == (
-        "开头一句[1]。\n\n## 盈利能力\n\n改好了[2]。\n\n最后没有句号", {1: 1, 3: 2, 4: 3})
+        "开头一句[1]。\n\n## 盈利能力\n\n改好了[2]。\n\n最后没有句号")
 
 
-def test_same_sentence_twice_keeps_its_own_place():
-    """开头的摘要和正文有一模一样的句子：说的是哪一句，改完别的句子以后还是那一句。"""
-    text = "负债率 32.72%[3]。\n\n## 偿债能力\n\n负债率 32.72%[3]。"
-    changed, numbers = replace_sentences(text + "其他。", {3: "一句。两句。"})
-    assert (changed, numbers) == (text + "一句。两句。", {1: 1, 2: 2, 3: 3})
-    assert renumber([{"sentence": 1}], numbers) == [{"sentence": 1}]
+def handled(sentence, action, new_text=None, **extra):
+    return {"by": "model", "sentence": sentence, "action": action, "new_text": new_text,
+            "problem": "？", "basis": [], "reason": "有依据", **extra}
+
+
+def test_comments_stay_on_their_sentence_after_others_are_split_or_deleted():
+    """前面的句子改成两句、删掉以后，意见说的还是原来那一句；一模一样的两句也不能弄混。"""
+    draft = "负债率 32.72%[3]。要删的。\n\n## 偿债能力\n\n负债率 32.72%[3]。最后一句。"
+    done = [handled(1, "rewrite", "一句。两句。"), handled(2, "delete", "模型多写的"),
+            handled(4, "rewrite", "改了一次。"), handled(4, "rewrite", "又改了一次。")]
+    assert current_text(draft, done) == (
+        "一句。两句。\n\n## 偿债能力\n\n负债率 32.72%[3]。又改了一次。")
+    sentences = current_sentences(draft, done)
+    assert [s["no"] for s in sentences] == [1, 3, 4]
+
+    class Reviewer:
+        def complete(self, *_args, **_kwargs):
+            return LLMResponse(content='{"issues": [{"sentence": 4, "problem": "错"},'
+                               ' {"sentence": 2, "problem": "已经删了"}]}',
+                               reasoning=None, tool_calls=[], usage={})
+
+    unhandled = [handled(1, "none"), handled(3, "none")]
+    issues = review(Reviewer(), [], sentences, ITEMS, [handled(3, "rebut")], unhandled)["issues"]
+    assert [(i["sentence"], i["section"], i["text"], i.get("answer")) for i in issues] == [
+        (1, "", "一句。两句。", None), (3, "偿债能力", "负债率 32.72%[3]。", "有依据"),
+        (4, "偿债能力", "又改了一次。", None)]
+
+
+def test_new_problem_does_not_push_out_an_unsettled_one():
+    """审核连不上的那一轮，程序又报了这句的数字：以前没谈拢的口径问题还要留着，数字问题也不重复写。"""
+    class Broken:
+        def complete(self, *_args, **_kwargs):
+            return LLMResponse(content="？", reasoning=None, tool_calls=[], usage={})
+
+    sentences = split_sentences("2024 年度营业收入为 99 万元[1]。")
+    [number] = check_numbers(sentences, ITEMS)
+    rebuttal = handled(1, "rebut", problem=f"{number['problem']}；口径写错了", basis=[1])
+    [issue] = review(Broken(), [], sentences, ITEMS, [rebuttal], [])["issues"]
+    assert (issue["problem"], issue["answer"]) == (rebuttal["problem"], "有依据")
+
+
+def test_reviewer_is_told_about_a_rewrite_even_if_a_later_comment_was_rebutted():
+    """改写以后那一轮没审成，后来又反驳了程序的意见：不能只说反驳，审核模型会以为这句没动过。"""
+    done = [handled(1, "rebut"), handled(1, "rewrite", "新写法。"), handled(1, "rebut"),
+            handled(2, "rebut"), handled(2, "delete")]
+    assert news_of(done) == [done[1], done[4], done[2]]
+
+
+def test_each_half_of_a_split_sentence_needs_its_own_citation():
+    """一句改成两句：前一句的数没写引用，不能因为后一句引用了同一个数就放过。"""
+    text = "营业收入为 80.35 亿元。2024 年度营业收入为 80.35 亿元[1]。"
+    [issue] = check_numbers([{"no": 7, "section": "", "text": text}], ITEMS)
+    assert (issue["sentence"], issue["problem"]) == (7, "80.35亿元 没有写引用")
 
 
 def test_only_real_conflicts_in_the_source_are_left_to_the_user():

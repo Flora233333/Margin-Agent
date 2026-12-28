@@ -34,7 +34,7 @@ def build_research_graph(
 
     def after_search(state: ResearchState) -> str:
         # 初稿已经写好了，说明这是处理审核意见时要求的补查
-        return "reply" if "text" in state else "write"
+        return "reply" if "draft" in state else "write"
 
     def after_review(state: ResearchState) -> str:
         # 打回过两次，再审还有意见的，不再改了，交给用户确认

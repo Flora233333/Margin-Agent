@@ -100,8 +100,9 @@ class ResearchLLM:
         # 主模型的对话里，提示词写在最后一句的开头；单独开的对话写在系统提示词里
         content = messages[-1]["content"]
         told = content if messages[0]["content"] == RULES else messages[0]["content"]
-        [step] = [name for name in ("plan", "evidence", "write", "review", "answer")
-                  if prompt(name) in told]
+        [step] = [name for name in ("plan", "evidence", "write", "review", "review_again",
+                                    "answer") if prompt(name) in told]
+        step = step.removesuffix("_again")
         self.dialogues.append(messages)
         self.completions.append(step)
         self.inputs.append(content)
@@ -125,6 +126,35 @@ class ResearchLLM:
         facts = [{**CASH_FACTS[1], "metric_no": 1}] if "找出下面的内容" in content \
             else CASH_FACTS[:1]
         return json.dumps({"evidence": facts})
+
+
+class Reviewed(ResearchLLM):
+    """审核提三条意见：第 1 句改写成两句，第 2 句不同意，第 3 句要补查；第 2 句两轮都没谈拢。
+
+    第几轮看对话里已经说过几次，不看自己被调用过几次：换了 Worker 就从头数了。
+    """
+
+    def reply(self, step, content):
+        said = sum(m["role"] == "assistant" for m in self.dialogues[-1])
+        if step == "review":
+            problems = {1: "没写口径", 2: "应为 1.60 倍", 3: "只有半年的数"} if said == 0 else {
+                2: "应为 1.60 倍"}
+            return json.dumps({"issues": [
+                {"sentence": no, "problem": problem} for no, problem in problems.items()]})
+        if step == "answer" and said == 2:  # 前面说过的是清单和初稿
+            return json.dumps({"replies": [
+                {"issue": 1, "action": "rewrite", "reason": "补上口径",
+                 "text": "甲公司 2025 年 6 月末合并资产负债率 32.72%[1]。\n上年末为 31.34%[1]。"},
+                {"issue": 2, "action": "rebut", "reason": "[2] 就是 1.70"},
+                {"issue": 3, "action": "search", "question": "2024 年度的经营现金流", "reason": ""},
+            ]})
+        if step == "answer" and said == 3:  # 补查回来，只剩那一条
+            return json.dumps({"replies": [{"issue": 1, "action": "rewrite", "reason": "查到了",
+                                            "text": "2024 年度为 4,992.60 万元[4]。"}]})
+        if step == "answer":
+            return json.dumps({"replies": [
+                {"issue": 1, "action": "rebut", "reason": "[2] 就是 1.70"}]})
+        return super().reply(step, content)
 
 
 def add_document(engine) -> int:

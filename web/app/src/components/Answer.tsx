@@ -310,7 +310,7 @@ export function Answer(props: Props) {
         </p>
       )}
       {!writing && attempt.written?.review?.failed && (
-        <p className="answer-note">审核模型没有给出结果，这份初稿只核对过数字，请多留意说法。</p>
+        <p className="answer-note">最后一轮审核没有完成，那一轮只核对了数字，请多留意说法。</p>
       )}
       {!writing && toConfirm.length > 0 && (
         <section className="to-confirm">

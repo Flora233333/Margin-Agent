@@ -268,8 +268,8 @@ function describeItem(progress: ItemProgress | undefined, active: boolean): stri
     return !active ? '没有查完' : progress.round === 2 ? '按审核意见补查' : '正在查'
   }
   const found = `${progress.evidence} 条证据`
-  if (progress.violation === 'out_of_budget' && progress.missing.length > 0) {
-    return `${found}，额度用完，没有查完`
+  if (progress.violation && progress.missing.length > 0) { // 没查完的不能说成没找到
+    return `${found}，${progress.violation === 'out_of_budget' ? '额度用完，' : ''}没有查完`
   }
   // 审核时补查找到的，不知道补上了哪个指标：写明这是第一次查找的结果，免得和正文对不上
   const missed = progress.round === 2 ? '第一次没找到' : '没找到'

@@ -3,9 +3,9 @@
 为什么要真的起一个进程：在测试进程里抛异常来模拟崩溃，with / finally 里的收尾代码还会执行，
 LangGraph 也有机会再写一次库；进程被杀时什么都来不及做。
 
-用法：python killed_worker.py <写库的函数>:<第几次> [research]，例如 commit_step:3 表示第 3 次
-commit_step 写完库后立刻死；any:N 表示不管哪个函数，第 N 次写库后死。加 research 就按深度调研的
-剧本执行（research_script.py）。数据库和 Redis 用环境变量里的配置。
+用法：python killed_worker.py <写库的函数>:<第几次> [ResearchLLM]，例如 commit_step:3 表示第 3 次
+commit_step 写完库后立刻死；any:N 表示不管哪个函数，第 N 次写库后死。加上 research_script.py 里
+模型的名字（ResearchLLM 或 Reviewed），就按那个剧本执行深度调研。数据库和 Redis 用环境变量里的配置。
 """
 
 import functools
@@ -59,8 +59,9 @@ if __name__ == "__main__":
                          (lease, "propose_checklist"), (lease, "save_progress"),
                          (lease, "wait_for_user")]:
         die_after(target, name, where, left)
-    if sys.argv[2:] == ["research"]:
-        research_script.run_worker(get_engine(), make_redis(get_settings().redis_url))
+    if sys.argv[2:]:
+        script = getattr(research_script, sys.argv[2])()
+        research_script.run_worker(get_engine(), make_redis(get_settings().redis_url), script)
         sys.exit()
     corpus = Corpus(BLOCKS, TITLES)
     llm = FakeLLM(SCRIPT, compose=ANSWER)

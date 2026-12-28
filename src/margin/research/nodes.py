@@ -13,7 +13,7 @@ search_item 里面是一张小图：子 Agent 查资料（和普通问答同样�
     主模型    从头到尾一个对话：列清单、写初稿、处理审核意见（状态里的 chat）
     子 Agent  每一项一个，只看得到自己那一项的问题
     整理证据  每一项一次，读子 Agent 读过的原文。原文长，几项又同时进行，不放进主模型的对话
-    审核      每一轮一次，只看初稿和证据
+    审核      几轮是同一个对话（状态里的 review_chat），只看初稿、证据和意见是怎么处理的
 """
 
 from __future__ import annotations
@@ -39,7 +39,13 @@ from . import plan as planning
 from . import review as reviewing
 from .evidence import extract
 from .skill import Message
-from .write import draft_request, number_citations, summarize, write_draft
+from .write import (
+    draft_request,
+    new_evidence_text,
+    number_citations,
+    summarize,
+    write_draft,
+)
 
 ASK_AGAIN = 4  # 补查时一次最多问几个指标（finalize 最多交 4 个答案）
 
@@ -53,16 +59,17 @@ class ResearchState(TypedDict, total=False):
     items: list[dict[str, Any]]  # 每一项的编号、名字、问题、应该找到的指标
     # 每查完一项（审核时要求的补查也算）追加一条。几个子 Agent 同时写，所以用“追加”，不能整体覆盖
     results: Annotated[list[dict[str, Any]], add]
-    text: str  # 初稿现在的样子，审核后会改
+    draft: str  # 最初的初稿，一直不改；现在的样子由它和 handled 合出来（review.py 的 current_text）
     error: str | None  # 初稿没写成的原因
     next_step: int  # 主流程下一步的步骤号
     reviews: int  # 审过几轮
     review_failed: bool  # 最近一轮审核模型没给出能用的结果
+    review_chat: list[Message]  # 审核模型的对话。没审成的那一轮不接进来，下次把没看过的一起给它
+    handled_seen: int  # handled 里前几条审核模型已经看过
+    results_seen: int  # results 里前几条审核模型已经看过
     issues: list[dict[str, Any]]  # 还没处理的意见
-    rebuttals: list[dict[str, Any]]  # 主模型不同意的意见和依据，下一轮给审核模型看
     unhandled: list[dict[str, Any]]  # 主模型没有处理的意见，下一轮接着要它处理
-    handled: Annotated[list[dict[str, Any]], add]  # 每条意见和它的处理，追问时给模型看
-    changed: int  # 一共改了几句
+    handled: Annotated[list[dict[str, Any]], add]  # 每条意见和它的处理，按先后
     final: dict[str, Any]
     written: dict[str, Any]
 
@@ -209,47 +216,65 @@ class ResearchNodes:
 
     # -------------------------------------------------------------- 写初稿、审核
 
-    def _summary(self, state: ResearchState) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-        """（每一项找到了什么，编好号的原文）。每次从 results 重算，补查的证据自动接在后面。"""
+    def _numbered(
+        self, state: ResearchState
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """（每次查找的结果，编好号的原文）。每次从 results 重算，补查的证据自动接在后面。"""
         results = copy.deepcopy(state["results"])
-        citations = number_citations(results)
-        return summarize(state["items"], results), citations
+        return results, number_citations(results)
 
     def write(self, state: ResearchState) -> ResearchState:
-        summary, citations = self._summary(state)
-        chat = [*state["chat"], draft_request(summary)]
+        results, citations = self._numbered(state)
+        chat = [*state["chat"], draft_request(summarize(state["items"], results))]
         written = self._saved(step_no=1)
         if written is None:
             with llm_call_scope("write"):
                 written = write_draft(self.main_llm, chat, citations, self.on_text)
             self._save("draft", {}, written, step_no=1)
         text = written.get("text", "")
-        return {"text": text, "error": written.get("error"), "next_step": 2,
+        return {"draft": text, "error": written.get("error"), "next_step": 2,
                 "chat": [*chat, {"role": "assistant", "content": text}],
-                "reviews": 0, "review_failed": False, "changed": 0,
-                "issues": [], "rebuttals": [], "unhandled": [], "handled": []}
+                "reviews": 0, "review_failed": False, "review_chat": [], "handled_seen": 0,
+                "results_seen": 0, "issues": [], "unhandled": [], "handled": []}
 
     def review(self, state: ResearchState) -> ResearchState:
-        """审一轮。不由主模型决定要不要送审：写完就审，改过就再审。"""
-        step_no = state["next_step"]
+        """审一轮。不由主模型决定要不要送审：写完就审，改过就再审。
+
+        对话在“结果已经在步骤表里”和“刚问完模型”两种情况下都要接上，所以拼对话的代码放在外面。
+        """
+        step_no, handled = state["next_step"], state["handled"]
+        results, _ = self._numbered(state)
+        summary = summarize(state["items"], results)
+        sentences = reviewing.current_sentences(state["draft"], handled)
+        news = reviewing.news_of(handled[state["handled_seen"]:])
+        rebuttals = [r for r in news if r["action"] == "rebut"]
+        if state["review_chat"]:
+            chat = [*state["review_chat"], reviewing.again_request(
+                news, new_evidence_text(state["items"], results[state["results_seen"]:]))]
+        else:
+            chat = reviewing.first_request(state["company"], sentences, summary, rebuttals)
         found = self._saved(step_no=step_no)
         if found is None:
-            summary, _ = self._summary(state)
             with llm_call_scope("review"):
-                found = reviewing.review(self.review_llm, state["company"], state["text"],
-                                         summary, state["rebuttals"], state["unhandled"])
+                found = reviewing.review(self.review_llm, chat, sentences, summary, rebuttals,
+                                         state["unhandled"])
             self._save("review", {"round": state["reviews"] + 1}, found, step_no=step_no)
-        return {"next_step": step_no + 1, "reviews": state["reviews"] + 1,
-                "issues": found["issues"], "review_failed": found["failed"]}
+        done: ResearchState = {
+            "next_step": step_no + 1, "reviews": state["reviews"] + 1,
+            "issues": found["issues"], "review_failed": found["failed"]}
+        if found["failed"]:
+            return done
+        return {**done, "review_chat": [*chat, reviewing.review_reply(found["issues"])],
+                "handled_seen": len(handled), "results_seen": len(results)}
 
     def reply(self, state: ResearchState) -> ResearchState:
         """主模型逐条处理意见。要求补查的留到补查以后再处理一次，其他的现在就改。"""
         step_no, issues = state["next_step"], state["issues"]
-        searched = any(r["round"] == 2 for r in state["results"])  # 整个调研只补查一次
+        results, _ = self._numbered(state)
+        searched = [r for r in results if r["round"] == 2]  # 整个调研只补查一次
         back_from_search = any(issue.get("action") == "search" for issue in issues)
-        summary, _ = self._summary(state)
-        chat = [*state["chat"], reviewing.answer_request(state["chat"], state["text"], summary,
-                                                         issues, can_search=not searched)]
+        new = new_evidence_text(state["items"], searched) if back_from_search else ""
+        chat = [*state["chat"], reviewing.answer_request(issues, new, can_search=not searched)]
         saved = self._saved(step_no=step_no)
         if saved is None:
             with llm_call_scope("reply"):
@@ -258,29 +283,21 @@ class ResearchNodes:
             saved = {"replies": [{**issue, **a, "text": issue["text"], "new_text": a.get("text")}
                                  for issue, a in zip(issues, answers, strict=True)]}
             self._save("reply", {"round": state["reviews"]}, saved, step_no=step_no)
-        by_action: dict[str, list[dict[str, Any]]] = {
-            action: [r for r in saved["replies"] if r["action"] == action]
-            for action in ("rewrite", "delete", "search", "rebut", "none")}
-        changes = ({r["sentence"]: r["new_text"] for r in by_action["rewrite"]}
-                   | {r["sentence"]: "" for r in by_action["delete"]})
-        text, numbers = reviewing.replace_sentences(state["text"], changes)
-        rebuttals = [{**r, "answer": r["reason"]} for r in by_action["rebut"]]
-        unhandled = by_action["none"]
-        if back_from_search:  # 这次只处理了要补查的那几条，补查之前留下的接着留
-            rebuttals += state["rebuttals"]
-            unhandled = unhandled + state["unhandled"]
+        replies = saved["replies"]
         done = [{"issue": no, "action": r["action"], "text": r["new_text"],
                  "question": r.get("question"), "reason": r["reason"]}
-                for no, r in enumerate(saved["replies"], 1) if r["action"] != "none"]
+                for no, r in enumerate(replies, 1) if r["action"] != "none"]
+        # 上一轮没审成、退回来的反驳不算：它还在 handled 里等着判断，再记一份就重了
+        unhandled = [r for issue, r in zip(issues, replies, strict=True)
+                     if r["action"] == "none" and issue.get("action") != "rebut"]
+        if back_from_search:  # 这次只处理了要补查的那几条，补查之前留下的接着留
+            unhandled += state["unhandled"]
         return {
             "chat": [*chat, {"role": "assistant",
                              "content": json.dumps({"replies": done}, ensure_ascii=False)}],
-            "next_step": step_no + 1, "text": text, "rebuttals": rebuttals,
-            # 前面的句子改长或删掉以后编号会变，没动过的那几句换成新的编号
-            "issues": reviewing.renumber(by_action["search"], numbers),
-            "unhandled": reviewing.renumber(unhandled, numbers),
-            "handled": [r for r in saved["replies"] if r["action"] not in ("search", "none")],
-            "changed": state["changed"] + len(changes),
+            "next_step": step_no + 1, "unhandled": unhandled,
+            "issues": [r for r in replies if r["action"] == "search"],
+            "handled": [r for r in replies if r["action"] not in ("search", "none")],
         }
 
     def requested_jobs(self, state: ResearchState) -> list[SearchJob]:
@@ -305,21 +322,21 @@ class ResearchNodes:
         return jobs
 
     def finish(self, state: ResearchState) -> ResearchState:
-        summary, citations = self._summary(state)
+        results, citations = self._numbered(state)
+        summary = summarize(state["items"], results)
         final = {"name": "research", "company": state["company"], "items": summary,
                  "sources": citations}
         if state["error"]:
             return {"final": final, "written": {"error": state["error"]}}
-        text = drop_invalid(state["text"], len(citations))
-        answers = {r["text"]: r["answer"] for r in state["rebuttals"]}
-        unsettled = [{**issue, "answer": answers.get(issue["text"], "")}
-                     for issue in state["issues"]]
+        text = drop_invalid(reviewing.current_text(state["draft"], state["handled"]),
+                            len(citations))
         return {"final": final, "written": {
             "text": text,
             "citations": sorted({int(no) for no in CITE.findall(text)}),
             "unverified": [],
-            "to_confirm": reviewing.to_confirm(text, summary, unsettled),
-            "review": {"rounds": state["reviews"], "changed": state["changed"],
+            "to_confirm": reviewing.to_confirm(text, summary, state["issues"]),
+            "review": {"rounds": state["reviews"],
+                       "changed": sum(r["action"] != "rebut" for r in state["handled"]),
                        "failed": state["review_failed"]},
         }}
 
