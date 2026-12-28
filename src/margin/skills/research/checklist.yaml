@@ -1,9 +1,8 @@
 # 深度调研可以查的项。查哪几项由模型按用户的要求选（plan.md 里列着这 9 项，改名字要一起改），用户确认时可以增减。
 # default: true 是常用的六项：模型没有给出能用的清单时用它们。
 #
-# question  交给子 Agent 的问题。一个问题最多问 4 个数：finalize 一次最多交 4 个答案。
-#           写清口径和顺序，问法是在两份募集说明书上试过的（计划 9.1）。
-# metrics   这一项应该找到什么。整理完证据还缺的，初稿里写“未找到”。
+# metrics   这一项要找什么，1 到 4 个。没有找到的，初稿里写“未找到”。
+# hint      给子 Agent 的补充说明：看哪张表、什么口径、容易认错什么。
 # report_lines  每个指标都是财务报表里的一行。证据来自表格时，程序会核对行名是不是这个指标，
 #           免得把归母净利润当成净利润、把营业总收入当成营业收入。
 #
@@ -15,7 +14,7 @@
 - name: 盈利能力
   default: true
   report_lines: true
-  question: 根据{company}的{doc_type}，合并利润表里{period}、{last_year}的营业收入、净利润分别是多少？要公司合并口径的，不要子公司、参股公司的。按“{period}营业收入、{period}净利润、{last_year}营业收入、{last_year}净利润”的顺序作答。
+  hint: 看合并利润表，要公司合并口径的，不要子公司、参股公司的。
   metrics:
     - "{period}的营业收入"
     - "{period}的净利润（不是归属于母公司股东的净利润）"
@@ -25,7 +24,7 @@
 - name: 偿债能力
   default: true
   report_lines: true
-  question: 根据{company}的{doc_type}，{period_end}的合并口径资产负债率、流动比率、速动比率分别是多少？如果披露了母公司口径的资产负债率，也一起回答。
+  hint: 披露了母公司口径的资产负债率的，也存一条。
   metrics:
     - "{period_end}的资产负债率（合并口径）"
     - "{period_end}的流动比率"
@@ -34,7 +33,7 @@
 - name: 现金流
   default: true
   report_lines: true
-  question: 根据{company}的{doc_type}，合并现金流量表里{period}、{last_year}、{year_before}的经营活动产生的现金流量净额分别是多少？
+  hint: 看合并现金流量表。
   metrics:
     - "{period}的经营活动产生的现金流量净额"
     - "{last_year}的经营活动产生的现金流量净额"
@@ -43,7 +42,7 @@
 - name: 有息债务
   default: true
   report_lines: true
-  question: 根据{company}的{doc_type}，合并资产负债表里{period_end}的短期借款、一年内到期的非流动负债、长期借款、应付债券分别是多少？没有的写“无”。
+  hint: 看合并资产负债表。原文写“-”的就是零，照抄“-”。
   metrics:
     - "{period_end}的短期借款"
     - "{period_end}的一年内到期的非流动负债"
@@ -52,27 +51,25 @@
 
 - name: 对外担保
   default: true
-  question: 根据{company}的{doc_type}，截至{period_end}，公司有没有为合并范围以外的单位提供担保？如果有，余额是多少？
+  hint: 给自己的子公司担保不算。
   metrics:
     - "{period_end}有没有为合并范围以外的单位提供担保；有的话，余额是多少"
 
 - name: 诉讼和处罚
   default: true
-  question: 根据{company}的{doc_type}，公司有没有尚未了结的重大诉讼、仲裁？报告期内有没有受到重大行政处罚？
+  hint: 带着限定条件的说法（例如“不存在对本次发行有重大影响的诉讼”）也算找到，连限定条件一起抄。
   metrics:
     - "有没有尚未了结的重大诉讼、仲裁"
     - "报告期内有没有受到重大行政处罚"
 
 - name: 募集资金用途
   default: false
-  question: 根据{company}的{doc_type}，这次募集资金的总额是多少？准备用在哪些方面，金额各是多少？
   metrics:
     - "这次募集资金的总额（或发行规模）"
     - "募集资金准备用在哪些方面，金额各是多少"
 
 - name: 信用评级
   default: false
-  question: 根据{company}的{doc_type}，公司的主体信用评级、这次债券的评级、评级展望分别是什么？由哪家评级机构给出？
   metrics:
     - "主体信用评级"
     - "这次债券的信用评级（没有评级也要写明）"
@@ -80,7 +77,7 @@
 
 - name: 受限资产
   default: false
-  question: 根据{company}的{doc_type}，截至{period_end}，公司所有权或使用权受到限制的资产一共有多少？主要是哪几类资产，因为什么受限？
+  hint: 因为什么受限，也存下。
   metrics:
     - "{period_end}受限资产的合计金额"
     - "主要是哪几类资产受限，金额各是多少"

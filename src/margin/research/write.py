@@ -51,7 +51,7 @@ def summarize(items: list[dict[str, Any]], results: list[dict[str, Any]]) -> lis
             "no": item["no"], "name": item["name"],
             "evidence": [e for result in mine for e in result["evidence"]],
             "derived": [d for result in mine for d in result["derived"]],
-            "missing": first["missing"],
+            "missing": first["missing"], "not_found": first["not_found"],
             "searched_again": len(mine) > 1,
             # 没有缺项就算查完，不管子 Agent 是不是正常交卷的
             "finished": not first["missing"] or first["violation"] is None,
@@ -65,15 +65,26 @@ def _found(source: dict[str, Any]) -> list[str]:
     for e in source["evidence"]:
         value = f"{e['value']} {e['unit']}" if e["unit"] else e["value"]
         basis = "" if e["basis"] == "未写明" else f"{e['basis']}口径｜"
+        if e["opposite"]:
+            value += f"（负数，实际是{e['opposite']}）"
         scan = "（扫描页上认出来的，没有核对过）" if e["from_scan"] else ""
         lines.append(f"[{e['no']}] {e['subject']}｜{e['metric']}｜{e['period']}｜"
                      f"{basis}{value}{scan}")
         # 表格里的一行还有别的期间，不给，免得抄错列；文字结论的 value 就是原文
         if not e["match"].startswith("|") and e["value"] != e["match"]:
             lines.append(f"    原文：{e['match']}")
+        if e["note"]:
+            lines.append(f"    查找时写的说明（不是原文）：{e['note']}")
     return lines + [
         f"计算：{d['metric']} = {d['result']} {d['unit']}（算式 {d['formula']}，用到 "
         f"{''.join(f'[{no}]' for no in d['uses'])}）" for d in source["derived"]]
+
+
+def _absent(source: dict[str, Any]) -> str:
+    """没找到的指标，子 Agent 说明了查过哪里的一起写上。"""
+    reasons = {n["metric"]: n["reason"] for n in source["not_found"]}
+    return "；".join(f"{metric}（{reasons[metric]}）" if metric in reasons else metric
+                    for metric in source["missing"])
 
 
 def new_evidence_text(items: list[dict[str, Any]], results: list[dict[str, Any]]) -> str:
@@ -85,7 +96,7 @@ def new_evidence_text(items: list[dict[str, Any]], results: list[dict[str, Any]]
         if result["missing"]:  # 写明问的是哪几个：一项最多补查 4 个问题，多出来的没有查过
             finished = result["violation"] is None
             outcome = "补查过，没有找到" if finished else "补查没有做完，还不知道有没有"
-            lines.append(f"{outcome}：{'；'.join(result['missing'])}")
+            lines.append(f"{outcome}：{_absent(result)}")
         parts.append("\n".join(lines))
     return "\n\n".join(parts)
 
@@ -95,8 +106,8 @@ def evidence_text(summary: list[dict[str, Any]]) -> str:
     parts = []
     for item in summary:
         lines = [f"## {item['name']}", *_found(item)]
-        missing = "、".join(item["missing"])
-        if not item["finished"]:  # 不能说成没找到：可能是额度用完，也可能读到了、没整理出来
+        missing = _absent(item)
+        if not item["finished"]:  # 不能说成没找到：可能是轮数或额度用完
             lines.append(f"（这一项没查完，还不知道有没有：{missing}）")
         elif missing:
             when = "第一次查找时" if item["searched_again"] else ""

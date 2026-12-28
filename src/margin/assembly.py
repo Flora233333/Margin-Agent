@@ -35,13 +35,17 @@ def build_retriever(settings: Settings) -> tuple[Corpus, HybridRetriever]:
 # （Harness 默认 8192、理解题目 2000、撰写回答 4000），三处都按训练时的 5000
 LOCAL_SAMPLING = {"temperature": 0.6, "max_tokens": 5000,
                   "chat_template_kwargs": {"enable_thinking": True}}
+# 自己部署的通用模型（Qwen4）：长度按各步骤传的来，思考强度在启动服务时定
+DEPLOYED_SAMPLING = {"temperature": 0.6, "chat_template_kwargs": {"enable_thinking": True}}
 
 
 def build_llm(settings: Settings, model: str, replica: int = 0) -> OpenAICompatibleClient:
     """replica：自训模型有几个副本（一张卡一个）时用哪一个，按序号取余；网关的模型不用它。"""
     urls = settings.local_models.get(model)
     if urls:
-        return OpenAICompatibleClient(urls[replica % len(urls)], model, extra_body=LOCAL_SAMPLING)
+        trained = model in settings.trained_models
+        return OpenAICompatibleClient(urls[replica % len(urls)], model, parallel_tools=not trained,
+                                      extra_body=LOCAL_SAMPLING if trained else DEPLOYED_SAMPLING)
     return OpenAICompatibleClient(
         settings.llm_base_url, model, settings.llm_api_key.get_secret_value(), parallel_tools=True,
         extra_body={"reasoning_effort": settings.llm_reasoning_effort},
@@ -50,4 +54,4 @@ def build_llm(settings: Settings, model: str, replica: int = 0) -> OpenAICompati
 
 def harness_version_of(settings: Settings, model: str) -> HarnessVersion:
     """自训模型用训练时的提示词（一轮一个工具）；通用大模型一轮可以调用多个工具。"""
-    return settings.harness_version if model in settings.local_models else "multi_tool"
+    return settings.harness_version if model in settings.trained_models else "multi_tool"

@@ -158,6 +158,41 @@ function describe(step: StepEvent, citeNo?: number): Card {
         title: '放弃作答',
         detail: `${args.reason_code}：${args.detail}`,
       }
+    case 'save_evidence': {
+      const saved: Json[] = data.saved ?? []
+      const rejected: Json[] = data.rejected ?? []
+      return {
+        icon: <Icon name="cite" />,
+        title: saved.length > 0 ? `存下 ${saved.length} 条和原文核对一致的证据` : '证据和原文对不上，退回重写',
+        body: (
+          <ul className="issues">
+            {saved.map((e) => (
+              <li key={e.id}>{e.metric}（{e.period}）{e.value} {e.unit}{e.notice && `，${e.notice}`}</li>
+            ))}
+            {rejected.map((r) => <li key={`r${r.index}`}>第 {r.index} 条退回：{r.reason}</li>)}
+          </ul>
+        ),
+      }
+    }
+    case 'save_calculation':
+      return {
+        icon: <Icon name="calc" />,
+        title: `计算：${args.metric}`,
+        detail: data.result && `${data.formula} = ${data.result} ${data.unit}`,
+      }
+    case 'finish': {
+      const absent: Json[] = data.not_found ?? []
+      if (step.result.error === 'undecided') {
+        const left = step.result.detail as string[]
+        return { icon: <Icon name="search" />, title: '还有内容没查完，接着查', detail: `还缺：${left.join('、')}` }
+      }
+      return {
+        icon: CHECK,
+        title: `这一项查完了，共 ${data.evidence} 条证据`,
+        detail: absent.length > 0 ? `文件里没有：${absent.map((n) => n.metric).join('、')}` : undefined,
+      }
+    }
+    // 去掉“整理证据”那一步之前的调研里才有
     case 'evidence': {
       const missing: string[] = data.missing ?? []
       return {
@@ -256,7 +291,8 @@ const ERROR_TEXT: Record<string, string> = {
 
 export function ToolItem({ step, current, citeNo }: ToolProps) {
   const card = describe(step, citeNo)
-  const failed = step.result.ok === false
+  // 没查完就想结束，被点名退回：不是出错，按普通一步显示还缺什么
+  const failed = step.result.ok === false && step.result.error !== 'undecided'
   const isCheck = step.tool_name === 'finalize' && !failed
   return (
     <li className={current ? 'step is-current' : 'step'} data-cite={citeNo}>

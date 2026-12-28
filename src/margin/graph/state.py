@@ -51,4 +51,4 @@ class EpisodeGraphState(TypedDict, total=False):
     final: dict[str, Any] | None  # 提交的答案，或者放弃作答的原因
     violation: str | None  # 没有正常结束时，触发了哪个停止条件
     written: dict[str, Any] | None  # 撰写好的回答
-    result: dict[str, Any]  # 深度调研的一项：整理好的证据（research/nodes.py）
+    result: dict[str, Any]  # 深度调研的一项：存下的证据和缺项（research/nodes.py）

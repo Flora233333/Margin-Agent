@@ -33,11 +33,13 @@ class Settings(BaseSettings):
     llm_api_key: SecretStr = SecretStr("")
     # 上面这个接口的模型思考多深，所有步骤共用。不传时 DeepSeek 默认是 high；自训模型不看这一项
     llm_reasoning_effort: Literal["low", "high", "max"] = "low"
-    # 自训模型（GPU 服务器上的 vLLM）：模型名 -> 地址列表，一张卡一个副本一个地址。
+    # 自己部署的模型（GPU 服务器上的 llama.cpp 或 vLLM）：模型名 -> 地址列表，一个副本一个地址。
     # 不在表里的模型走上面的网关。
     # 环境变量写 JSON，例如 MARGIN_LOCAL_MODELS={"C2": ["http://127.0.0.1:18080/v1", "http://127.0.0.1:18081/v1"]}
     local_models: dict[str, list[str]] = {}
-    # 深度调研的子 Agent 用哪个模型查资料，要在上面的 local_models 里，例如 "C3"。
+    # 上面这些里，哪些是自己训练的：按训练时的提示词和采样参数调用，一轮只用一个工具
+    trained_models: list[str] = ["C2", "C3"]
+    # 深度调研的子 Agent 用哪个模型查资料，要在上面的 local_models 里，例如 "Qwen4-35B"。
     # 空 = 用主模型；配了但连不上时也会临时改用主模型
     research_sub_model: str | None = None
     # 审核初稿用哪个模型；空 = 用主模型，另开一次对话

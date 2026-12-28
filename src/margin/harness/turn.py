@@ -11,7 +11,7 @@ RC6-C 相比普通 ReAct 循环的两个关键设计：
    每轮 assistant 消息带上 reasoning_content，下一轮请求时模型能看到自己之前的思考。
 
 一轮能调用几个工具，看提示词版本：自训模型（rc6c、rc6c_v2）按“一轮一个”训练，多了就停；
-通用大模型（multi_tool）可以一轮调用多个，按顺序逐个执行，结果一起交回。
+通用大模型（multi_tool、research）可以一轮调用多个，按顺序逐个执行，结果一起交回。
 
 停止条件（violation 的取值）：
     max_turns                       调用了工具的轮数用完（只写笔记的轮不算）
@@ -42,7 +42,7 @@ from .tools.base import error_result
 
 MAX_FORMAT_RETRIES = 6
 MAX_CALLS_PER_TURN = 10  # 一轮最多执行几个工具，多出来的当作没调用（实测最多一轮 10 个）
-FINAL_TOOLS = {"finalize", "escalate"}
+FINAL_TOOLS = {"finalize", "escalate", "finish"}  # finish 是深度调研的子 Agent 用的
 
 # 单轮模型调用超时或流式半截断开时，允许从本轮开头原地重做 1 次（PLAN §5.2，M4-1 / M5-8）。
 # 注意：M3b 的第 1 层重试只管“还没收到 200 响应头”的建连/429/502/503；一旦跨过 200 响应头进入流式
@@ -155,15 +155,23 @@ def not_executed(call: dict[str, Any], stopped: str | None) -> dict[str, Any]:
     if stopped is not None:
         return tool_message(call, error_result("not_executed", f"stopped: {stopped}", "stop"))
     return tool_message(call, error_result(
-        "not_executed", "a finalize or escalate call came earlier in the same turn",
-        "call finalize or escalate alone; issue other tools in a separate turn"))
+        "not_executed", "a finalize, escalate or finish call came earlier in the same turn",
+        "call it alone; issue other tools in a separate turn"))
 
 
 def compacted_messages(
     initial: list[dict[str, Any]], state: EpisodeState, harness_version: str
 ) -> list[dict[str, Any]]:
-    """写完笔记后的上下文：历史全部丢弃，只留题目和最新笔记（rc6c_v2 额外附已读段落和引用条数）。"""
+    """写完笔记后的上下文：历史全部丢弃，只留题目和最新笔记。
+
+    rc6c_v2 额外附已读段落和引用条数；深度调研附上已经存下的证据，免得忘了又找一遍。
+    """
     assert state.note is not None
+    if harness_version == "research":
+        saved = "\n".join(f"{e['id']} {e['metric']}｜{e['period']}｜{e['value']} {e['unit'] or ''}"
+                          for e in state.evidence) or "（还没有）"
+        return [*initial, note_message(state.note_revision,
+                                       f"{state.note}\n\n已经存下的证据：\n{saved}")]
     if harness_version != "rc6c_v2":
         return [*initial, note_message(state.note_revision, state.note)]
     read_blocks = [format_read_block_label(*pair) for pair in state.visible_texts]

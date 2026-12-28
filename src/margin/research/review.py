@@ -55,6 +55,7 @@ PERIOD_WORDS = re.compile(
 NEGATIVE_WORDS = re.compile(
     r"(?:流出|亏损|减少|下降|降低|降幅|回落|低于)[^，；、\d]{0,8}"
     r"(?:[\d,.]+[^，；\d]{0,8}[、和及]\s*)*$")  # “净流出分别为 1.2 亿元、3.4 亿元”
+POSITIVE_WORDS = re.compile("收益|盈利|流入")  # “由亏损转为收益 120”说的是收益
 PARENTHESES = re.compile(r"[（(][^()（）]*[)）]")
 PARTS_OF_YEAR = (("上半年|半年度?", "1-6月"), ("前三季度", "1-9月"), ("第?一季度", "1-3月"))
 
@@ -150,8 +151,9 @@ def _claims(text: str) -> Iterator[tuple[Number, bool]]:
         unit = (match[2] or "").replace("％", "%")
         if re.match(r"\s*个?百分点", text[match.end():]):
             unit = POINTS
+        negative = NEGATIVE_WORDS.search(text[:match.start()])
         yield ((Decimal(plain_number(match[1])), unit),
-               bool(NEGATIVE_WORDS.search(text[:match.start()])))
+               negative is not None and not POSITIVE_WORDS.search(negative[0]))
 
 
 def _numbers(text: str) -> list[Number]:
@@ -221,11 +223,17 @@ def check_numbers(
     一个编号改成了两句的，拆开核对：前一句没写引用，不能拿后一句的引用作证。
     """
     by_no: dict[int, list[Number]] = {}
+    opposite: dict[int, list[tuple[Number, str]]] = {}  # 负的“亏损”这类，和它实际的意思
     derived: list[tuple[set[int], Number]] = []
     years: set[str] = set()
     for item in items:
         for entry in item["evidence"]:
-            by_no.setdefault(entry["no"], []).extend(_evidence_numbers(entry))
+            numbers = _evidence_numbers(entry)
+            by_no.setdefault(entry["no"], []).extend(numbers)
+            if entry["opposite"]:  # 只说挑出来的那个数：同一句里还可能有负的净利润，那是真亏
+                [(value, _)] = _numbers(entry["value"])
+                opposite.setdefault(entry["no"], []).extend(
+                    (number, entry["opposite"]) for number in numbers if number[0] == value)
             years |= set(YEAR.findall(f"{entry['period']} {entry['match']}"))
         years |= set(YEAR.findall(" ".join(item["missing"])))  # “所选文件中未找到 2021 年度的……”
         derived += [(set(d["uses"]), number) for d in item["derived"]
@@ -237,13 +245,23 @@ def check_numbers(
         cited = {int(no) for no in CITE.findall(text)}
         whole = [number for c in cited for number in by_no.get(c, [])]
         computed = _computed(whole) + [number for uses, number in derived if uses <= cited]
-        wrong = []
+        wrong, reversed_ = [], []
         for piece, nos in _segments(text):
             sources = [number for c in nos for number in by_no.get(c, [])] if nos else whole
-            wrong += [f"{number[0]:,}{number[1]}" for number, negated in _claims(piece)
-                      if not any(_same(number, s, negated) for s in [*sources, *computed])]
+            turned = [pair for c in (nos or sorted(cited)) for pair in opposite.get(c, [])]
+            for number, negated in _claims(piece):
+                shown = f"{number[0]:,}{number[1]}"
+                meaning = next((word for source, word in turned
+                                if _same((-number[0], number[1]), source)), None)
+                if meaning is not None:  # 去掉负号写的：说成收益才对，说成亏损就反了
+                    if negated:
+                        reversed_.append(f"{shown} 在原文里是负数，实际是{meaning}，方向写反了")
+                elif not any(_same(number, s, negated) for s in [*sources, *computed]):
+                    wrong.append(shown)
         unknown = [f"{year} 年" for year in YEAR.findall(text) if year not in years]
-        if wrong:
+        if reversed_:
+            problem = "；".join(reversed_)
+        elif wrong:
             problem = "、".join(wrong) + (" 在它引用的证据里找不到，算也算不出来" if cited
                                        else " 没有写引用")
         elif unknown:

@@ -59,6 +59,7 @@ from .llm import (
 )
 from .research.graph import run_research
 from .research.nodes import ResearchNodes, SubAgentModel
+from .research.tools import build_item_registry
 from .retrieval import Corpus, HybridRetriever
 from .retrieval.uploads import load_uploads, with_uploads
 from .semaphore import GovernedChatModel, ModelSemaphore, SlotWaitCancelled
@@ -299,7 +300,7 @@ class _SupervisedRegistry(ToolRegistry):
     """给每个工具执行套上监督者阶段预算（检索 35s 硬兜底，其余工具 60s）与 HTTP 可中断开关。"""
 
     def __init__(self, base: ToolRegistry, keeper: lease.LeaseKeeper) -> None:
-        super().__init__(base.ctx, base.tools)
+        super().__init__(base.ctx, base.tools, base.schemas)
         self.keeper = keeper
 
     def execute(self, name: str, raw_args: str) -> dict[str, Any]:
@@ -519,16 +520,14 @@ def _research(
     load: Callable[[], tuple[Corpus, HybridRetriever]],
     sub_model: str | None,
     review_model: str | None,
-    sub_version: HarnessVersion,
 ) -> bool:
     """深度调研。停下来等用户确认清单时返回 False。"""
     engine, held, keeper = job.engine, job.held, job.keeper
     main_llm = job.model(held.model)
     corpus, retriever = job.load(load)
 
-    def make_registry(task: dict[str, Any]) -> ToolRegistry:
-        tools = _tools_with(with_reminders(TOOLS["finalize"][0]))
-        return _SupervisedRegistry(build_registry(task, corpus, retriever, tools), keeper)
+    def make_registry(item: dict[str, Any]) -> ToolRegistry:
+        return _SupervisedRegistry(build_item_registry(item, corpus, retriever), keeper)
 
     failures: list[Exception] = []
 
@@ -554,7 +553,6 @@ def _research(
         corpus=corpus,
         retriever=retriever,
         make_registry=make_registry,
-        harness_version=sub_version,
         read_checklist=partial(lease.read_checklist, engine, held),
         propose=partial(lease.propose_checklist, engine, held),
         save_step=partial(job.save_step, corpus),
@@ -630,11 +628,7 @@ def execute(
     with keeper, ThreadPoolExecutor(max_workers=1) as pool:
         try:
             if held.kind == "research":
-                # 改用主模型查资料时，也守自训模型的规则：一轮一个工具
-                sub_version = (harness_version_of(research_sub_model) if research_sub_model
-                               else "rc6c")
-                if not _research(job, load, research_sub_model, research_review_model,
-                                 sub_version):
+                if not _research(job, load, research_sub_model, research_review_model):
                     log.info("attempt %s 列好了清单，等用户确认", attempt_id)
                     return
             else:

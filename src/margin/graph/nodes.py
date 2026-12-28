@@ -16,7 +16,12 @@ from typing import Any
 from ..budget import OutOfBudget
 from ..compose import compose
 from ..conversation import History
-from ..harness.prompt import PROTOCOL_REPAIR_MESSAGE, initial_messages
+from ..harness.prompt import (
+    ONE_TOOL_PER_TURN,
+    PROTOCOL_REPAIR_MESSAGE,
+    RESEARCH_REPAIR_MESSAGE,
+    initial_messages,
+)
 from ..harness.state import EpisodeState
 from ..harness.tools import ToolRegistry
 from ..harness.turn import (
@@ -36,6 +41,8 @@ from ..harness.turn import (
 )
 from ..llm import ChatModel, llm_call_scope
 from .state import EpisodeGraphState, Message, replace_messages
+
+WARN_AT = 5  # 深度调研的子 Agent 还剩几轮时提醒它收尾
 
 
 @dataclass
@@ -81,7 +88,7 @@ class EpisodeNodes:
             "corpus": self.registry.ctx.corpus.fingerprint,
             "messages": self.initial(self.harness_version),
             "tool_choice": "auto",
-            "episode": self.history.new_episode() or EpisodeState(self.task).to_dict(),
+            "episode": self.history.new_episode() or self.registry.state.to_dict(),
             "turn": -1,
             "calls": [],
             "next_call": 0,
@@ -114,7 +121,7 @@ class EpisodeNodes:
             return {"violation": exc.error_code}
         self.usage.append(response.usage)
         calls = standard_calls(response, turn)
-        too_many = len(calls) > 1 and state["harness_version"] != "multi_tool"
+        too_many = len(calls) > 1 and state["harness_version"] in ONE_TOOL_PER_TURN
         assistant: Message = {"role": "assistant", "content": response.content}
         if calls:  # 没有工具调用时不带这个字段：DeepSeek 官方接口收到空列表会返回 400
             assistant["tool_calls"] = calls[:1] if too_many else calls
@@ -136,7 +143,9 @@ class EpisodeNodes:
             if no_tool_rounds >= 2:
                 update["violation"] = "provider_protocol_retry_exhausted"
             else:
-                update["messages"] += [{"role": "user", "content": PROTOCOL_REPAIR_MESSAGE}]
+                repair = (RESEARCH_REPAIR_MESSAGE if state["harness_version"] == "research"
+                          else PROTOCOL_REPAIR_MESSAGE)
+                update["messages"] += [{"role": "user", "content": repair}]
                 update["tool_choice"] = "required"  # 下一轮强制调用工具
         elif too_many:
             update["violation"] = "multiple_tool_calls"
@@ -153,8 +162,15 @@ class EpisodeNodes:
         check_stop(self.should_stop)
 
         counters, violation = count_result(state["counters"], name, raw_args, result)
-        messages = [tool_message(call, result)]
         next_call = index + 1
+        left = self.max_turns - counters["non_note_turns"] - 1
+        if state["harness_version"] == "research" and next_call == len(calls) \
+                and left in (WARN_AT, 1):
+            # 只写进发给模型的结果，步骤表里不记。不另发一条 user 消息：Qwen 会因此丢掉前面的思考
+            told = {**result, "notice": f"还能再调用 {left} 轮工具。把找到的存下，调用 finish 收尾"}
+        else:
+            told = result
+        messages = [tool_message(call, told)]
         if name in FINAL_TOOLS or violation is not None:
             messages += [not_executed(skipped, violation) for skipped in calls[next_call:]]
             next_call = len(calls)

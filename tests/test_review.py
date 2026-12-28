@@ -18,7 +18,7 @@ from margin.research.review import (
 def entry(no, metric, value, unit, period="2024 年末", **extra):
     return {"no": no, "subject": "甲公司", "metric": metric, "value": value, "unit": unit,
             "period": period, "basis": "合并", "match": f"| {metric} | {value} | 99 |",
-            "report_line": True, "from_scan": False, **extra}
+            "report_line": True, "from_scan": False, "opposite": None, **extra}
 
 
 ITEMS = [{
@@ -27,8 +27,11 @@ ITEMS = [{
         entry(2, "净利润", "-1,234,567.89", "元", "2024 年度"),
         entry(3, "资产负债率", "32.72%", None, "2025-06-30"),
         entry(4, "资产负债率", "31.34%", None, "2024-12-31"),
+        entry(6, "净汇兑亏损", "-5,347.73", "万元", "2024 年度", opposite="收益"),
         entry(5, "行政处罚", "报告期内有 10 项行政处罚，罚款合计 3.5 万元。", None, "报告期内",
               match="报告期内有 10 项行政处罚，罚款合计 3.5 万元。"),
+        entry(7, "净汇兑亏损", "-100", "万元", "2024 年度", opposite="收益",
+              match="净汇兑亏损为-100万元，净利润为-20万元"),
     ],
     "derived": [{"result": "2.57", "unit": "倍", "uses": [1, 2]}],
     "missing": ["2021 年度的营业收入"],
@@ -49,6 +52,9 @@ def problems(text):
     "两项合计 803,376.74 万元[1][2]，净亏损分别为 123.46 万元、123.46 万元[2]。",
     "2021—2024 年资产负债率稳中有降，报告期为 5 个月[3]。",  # 说时间长短的，不是要核对的数
     "所选文件中未找到 2021 年度的营业收入。",
+    "2024 年度净汇兑收益 5,347.73 万元[6]。",
+    "2024 年度净汇兑收益 100 万元，净亏损 20 万元[7]。",  # 同一句里两个负数，意思不一样
+    "2024 年度净汇兑亏损为 -5,347.73 万元[6]，由亏损转为收益 0.53 亿元[6]。",
 ])
 def test_numbers_stated_or_computed_from_the_cited_evidence_pass(sentence):
     assert problems(sentence) == []
@@ -68,6 +74,9 @@ def test_numbers_stated_or_computed_from_the_cited_evidence_pass(sentence):
     ("处罚金额为 10 亿元[5]。", "10亿元"),  # 原文的 10 是“10 项”
     ("罚款合计 7 万元[5]。", "7万元"),  # 原句和挑出来的数是同一个，不能加成两倍
     ("营业收入为 80.35 亿元。", "80.35亿元 没有写引用"),
+    # 真跑过两次：原文是负的亏损，写成了亏损
+    ("2024 年度净汇兑亏损 5,347.73 万元[6]。",
+     "5,347.73万元 在原文里是负数，实际是收益，方向写反了"),
     ("2023 年末资产负债率为 31.34%[4]。", "证据里没有 2023 年"),
 ])
 def test_numbers_that_do_not_match_their_own_citation_are_reported(sentence, wrong):

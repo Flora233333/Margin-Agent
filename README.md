@@ -59,7 +59,7 @@ margin 有两个意思：一是页边，读书人在这里批注；二是金融�
 要看一家公司的财务状况和主要风险，一个问题问不完。深度调研把它拆成一张清单，逐项查原文，写成一份能逐句核对的初稿：
 
 1. **列清单**：给出要查的文档和要查的项目（盈利、偿债、现金流、有息债务等），由你确认或增减后再开始。
-2. **分头查**：每一项由一个子 Agent 查原文，几项同时进行。子 Agent 用自训的 4B 模型，长原文都由它读。
+2. **分头查**：每一项由一个子 Agent 查原文，几项同时进行。子 Agent 可以用自己部署的模型，长原文都由它读；找到一条存一条，程序当场和原文核对，对不上的退回去改。
 3. **写初稿**：主模型只看整理好的证据，写出带引用的初稿；比率由程序计算。
 4. **逐句审核**：程序核对每个数字，另开的审核模型核对说法。有问题的句子打回去改写、删除或补查，谈不拢的列出来请你核对。
 
@@ -173,7 +173,7 @@ flowchart LR
    - 上面的导入脚本只给普通问答用。深度调研按名字认公共文档，需要再用 `scripts/rebuild_documents.py` 依次执行 `load`、`activate --version 2`、`name`：
      写入 MinerU 的解析结果和 PDF 路径、切换到新版、写上给人看的文件名（用法见脚本开头）。只上传自己的 PDF 来查，可以不做；
    - 主模型用能一轮调用多个工具的接口，例如 DeepSeek 官方接口（地址 `https://api.deepseek.com`，模型 `deepseek-flash`）；
-   - 子 Agent 默认也用主模型。有自训模型时，填 `MARGIN_LOCAL_MODELS` 和 `MARGIN_RESEARCH_SUB_MODEL`；
+   - 子 Agent 默认也用主模型。有自己部署的模型时，填 `MARGIN_LOCAL_MODELS` 和 `MARGIN_RESEARCH_SUB_MODEL`；
    - 开放上传需要一个 MinerU 接口服务（`mineru-api`）：填 `MARGIN_COMPOSE_MINERU_URL`，并在 `COMPOSE_PROFILES` 里加上 `upload`，解析进程才会启动。
 4. **本地 Python 环境**（含一次性向量导入可选组 `dense` 与开发测试组 `dev`）：
    ```bash
@@ -217,7 +217,7 @@ conda run -n margin --no-capture-output python scripts/create_user.py dev
 src/margin/
   harness/       Agent 十工具循环、提示词协议（rc6c / rc6c_v2 / multi_tool）与单轮重做
   graph/         用 LangGraph 执行普通问答：断点存 PostgreSQL，旧 Worker 醒来写不进断点
-  research/      深度调研：列清单、分项查找、整理证据、写初稿、逐句审核
+  research/      深度调研：列清单、分项查找、核对证据、写初稿、逐句审核
   ingest/        解析结果切成段落；解析进程（领取上传的 PDF、调用 MinerU、写库、补向量）
   retrieval/     BM25 + 实体别名 + pgvector 向量三路 RRF 检索（30s 端到端截止预算）
   llm/           OpenAI 兼容流式客户端（180s 硬截止、0.5s 可中断读片、TTFT 采集）

@@ -5,6 +5,7 @@ import json
 import httpx
 import pytest
 from research_script import (
+    DOC,
     DRAFT,
     ITEMS,
     OWNER,
@@ -54,9 +55,10 @@ def result_of(db, run_id):
     return attempt, steps, progress
 
 
-SEARCH = ["search_docs", "read_section", "cite", "finalize", "evidence"]
+SEARCH = ["search_in_document", "read_section", "save_evidence", "finish"]
+DEBT = [*SEARCH[:3], "save_calculation", "finish"]  # 存证据和计算在同一轮里
 STEPS = [(0, 0, "plan"), (0, 1, "draft"), (0, 2, "review"),
-         *[(1, i, name) for i, name in enumerate(SEARCH)],
+         *[(1, i, name) for i, name in enumerate(DEBT)],
          *[(2, i, name) for i, name in enumerate(SEARCH)]]
 PROGRESS = [("item_finished", 1, 0), ("item_finished", 2, 0),
             ("item_started", 1, 0), ("item_started", 2, 0)]
@@ -75,9 +77,8 @@ def test_confirmed_checklist_is_searched_once_and_written(db, live_redis):
     confirm(db, run_id)
     second = run_worker(db, live_redis, semaphore=ModelSemaphore(live_redis, 5))
     assert "plan" not in second.completions  # 确认以后不重新列清单，也不再问一遍公司和报告期
-    # 写初稿接在列清单的对话后面；整理证据和审核各开各的
-    assert [[m["role"] for m in d] for step, d in
-            zip(second.completions, second.dialogues, strict=True) if step != "evidence"] == [
+    # 写初稿接在列清单的对话后面；审核另开一个。主模型只被调用这两次
+    assert [[m["role"] for m in d] for d in second.dialogues] == [
         ["system", "user", "assistant", "user"], ["system", "user"]]
     attempt, steps, progress = result_of(db, run_id)
     assert (attempt["status"], sorted(steps), sorted(progress)) == ("completed", STEPS, PROGRESS)
@@ -89,7 +90,8 @@ def test_confirmed_checklist_is_searched_once_and_written(db, live_redis):
         ("32.72%", 1), ("31.34%", 1), ("1.70", 2), ("1.60", 3)]
     assert [(e["value"], e["no"]) for e in cash["evidence"]] == [("-4,552.41", 4)]
     assert cash["missing"] == [f"{year} 年度的经营活动产生的现金流量净额" for year in (2024, 2023)]
-    assert f"\n没有找到：{'、'.join(cash['missing'])}" in second.inputs[-2]  # 写初稿时
+    reason = "（现金流量表里只有两期）"
+    assert f"\n没有找到：{'；'.join(m + reason for m in cash['missing'])}" in second.inputs[-2]
 
     with db.connect() as conn:
         left = conn.scalar(text("SELECT search_tokens_left + write_tokens_left FROM attempts"))
@@ -110,19 +112,20 @@ def test_item_written_by_the_model_is_searched_by_its_metrics(db, live_redis):
     llm = run_worker(db, live_redis)
     [item] = result_of(db, run_id)[0]["final"]["items"]
     assert ([e["value"] for e in item["evidence"]], item["missing"]) == (["32.72%"], [])
-    assert set(llm.questions) == {"根据甲公司的募集说明书，找出下面的内容，并引用原文："
-                                  "2025 年 6 月末的资产负债率"}
+    assert set(llm.questions) == {
+        "公司：甲公司\n这一项：负债率\n要找的内容：\n1. 2025 年 6 月末的资产负债率"
+        f"\n\n能查的文件：\n- {DOC}：甲公司募集说明书"}
 
 
-LEFT_TO_ASK = {"commit_step:11": ["review"], "commit_step:12": []}  # 接管以后还要问主模型什么
+LEFT_TO_ASK = {"commit_step:10": ["review"], "commit_step:11": []}  # 接管以后还要问主模型什么
 
 
 @pytest.mark.parametrize("kill_at", [
     "commit_step:4",  # 一个子 Agent 的步骤写进了库，断点还没存
     "save_progress:3",  # 有一项查完了，另一项还在查
     "put:20",  # 两项都查到一半
-    "commit_step:11",  # 初稿写进了库，图还没走完
-    "commit_step:12",  # 审核结果写进了库
+    "commit_step:10",  # 初稿写进了库，图还没走完
+    "commit_step:11",  # 审核结果写进了库
 ])
 def test_killed_worker_is_taken_over_without_losing_or_repeating_items(db, live_redis, kill_at):
     run_id = ready_to_search(db, live_redis)
@@ -132,6 +135,12 @@ def test_killed_worker_is_taken_over_without_losing_or_repeating_items(db, live_
     attempt, steps, progress = result_of(db, run_id)
     assert (attempt["status"], attempt["final"]["written"]["text"]) == ("completed", DRAFT)
     assert (sorted(steps), sorted(progress)) == (STEPS, PROGRESS)
+    # 存下的证据、算出来的数、为什么没找到，都不能在换 Worker 时丢掉
+    debt, cash = attempt["final"]["items"]
+    assert [(e["id"], e["no"]) for e in debt["evidence"]] == [
+        ("E1", 1), ("E2", 1), ("E3", 2), ("E4", 3)]
+    assert [(d["result"], d["uses"]) for d in debt["derived"]] == [("1.38", [1])]
+    assert [n["reason"] for n in cash["not_found"]] == ["现金流量表里只有两期"] * 2
     # 已经存下来的模型回复不再请求。从头重跑的话，查找要问 8 次
     assert len(second.requests) < 8
     if kill_at in LEFT_TO_ASK:
@@ -186,10 +195,10 @@ def test_reviewed_draft_is_fixed_searched_again_and_disputes_go_to_the_user(db, 
 
 
 @pytest.mark.parametrize(("kill_at", "reviews_left", "answers_left"), [
-    ("commit_step:12", 2, 3),  # 第一轮审核的结果写进了库，断点还没存
-    ("commit_step:13", 2, 2),  # 第一次处理意见
-    ("commit_step:19", 2, 1),  # 补查回来，处理完剩下的那条
-    ("commit_step:20", 1, 1),  # 第二轮审核
+    ("commit_step:11", 2, 3),  # 第一轮审核的结果写进了库，断点还没存
+    ("commit_step:12", 2, 2),  # 第一次处理意见
+    ("commit_step:17", 2, 1),  # 补查回来，处理完剩下的那条
+    ("commit_step:18", 1, 1),  # 第二轮审核
 ])
 def test_review_goes_on_with_the_same_dialogue_after_a_worker_dies(
     db, live_redis, kill_at, reviews_left, answers_left
@@ -221,7 +230,7 @@ def test_changed_documents_are_recognised_again(db, live_redis):
 
     llm = run_worker(db, live_redis)
     assert llm.completions[0] == "plan"
-    assert all("根据甲公司" in question for question in llm.questions)
+    assert all("公司：甲公司" in question for question in llm.questions)
     assert result_of(db, run_id)[0]["final"]["company"] == "甲公司"
     [writing] = [d for step, d in zip(llm.completions, llm.dialogues, strict=True)
                  if step == "write"]
@@ -356,26 +365,17 @@ class Unreachable(ResearchLLM):
         raise httpx.ConnectError("连不上")
 
 
-class ManyCalls(ResearchLLM):
-    """通用模型爱一轮调几个工具。"""
-
-    def chat(self, *args, **kwargs):
-        response = super().chat(*args, **kwargs)
-        response.tool_calls = response.tool_calls * 2
-        return response
-
-
-def test_sub_agents_fall_back_to_the_main_model_and_keep_one_tool_per_turn(db, live_redis):
-    """自训模型的服务没开：改用主模型查完，一轮仍然只执行一个工具。"""
+def test_sub_agents_fall_back_to_the_main_model(db, live_redis):
+    """辅助模型的服务没开：改用主模型查完。"""
     run_id = ready_to_search(db, live_redis)
-    run_worker(db, live_redis, ManyCalls(), sub=Unreachable())
+    run_worker(db, live_redis, sub=Unreachable())
     attempt, steps, _ = result_of(db, run_id)
     assert (attempt["status"], sorted(steps)) == ("completed", STEPS)
 
 
-class DownWhileExtracting(ResearchLLM):
+class DownWhileWriting(ResearchLLM):
     def complete(self, messages, *args, **kwargs):
-        if "清单里的这一项：现金流" in messages[1]["content"]:
+        if len(messages) == 4:  # 写初稿
             request = httpx.Request("POST", "http://x")
             raise httpx.HTTPStatusError("502", request=request,
                                         response=httpx.Response(502, request=request))
@@ -385,7 +385,7 @@ class DownWhileExtracting(ResearchLLM):
 def test_main_model_outage_hands_over_instead_of_starting_again(db, live_redis):
     """主模型临时不通：不判失败、不从头重来（要多花一整份预算），交给下一个 Worker 从断点接着做。"""
     run_id = ready_to_search(db, live_redis)
-    run_worker(db, live_redis, DownWhileExtracting())
+    run_worker(db, live_redis, DownWhileWriting())
     with Session(db) as session:
         attempt = session.get(Attempt, 1)
         assert (attempt.status, attempt.error) == ("running", None)
@@ -394,7 +394,7 @@ def test_main_model_outage_hands_over_instead_of_starting_again(db, live_redis):
     second = run_worker(db, live_redis, worker="worker-b")
     detail = runs.get_run(db, OWNER, run_id)
     assert [a["status"] for a in detail["attempts"]] == ["completed"]
-    assert ("现金流", 0) not in second.requests  # 查找已经做完，只重新整理证据
+    assert second.requests == []  # 查找已经做完，只重新写初稿
 
 
 class KeyRejected(ResearchLLM):
@@ -414,7 +414,7 @@ def test_fatal_error_in_one_sub_agent_stops_the_others_and_is_reported(db, live_
     run_worker(db, live_redis, KeyRejected())
     attempt, steps, _ = result_of(db, run_id)
     assert (attempt["status"], attempt["error"]) == ("failed", "llm_http_401")
-    assert (1, 4, "evidence") not in steps
+    assert attempt["final"] is None and (0, 1, "draft") not in steps
 
 
 def test_running_out_of_search_budget_still_delivers_what_was_found(db, live_redis):

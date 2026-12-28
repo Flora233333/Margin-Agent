@@ -71,11 +71,12 @@ def error_result(code: str, detail: Any, hint: str, state_changed: bool = False)
 class ToolRegistry:
     """一道题的工具集合：持有本题的 ToolContext，负责校验参数、执行工具、包装结果。"""
 
-    def __init__(self, ctx: ToolContext, tools: dict[str, tuple[ToolFn, type[BaseModel]]]) -> None:
+    def __init__(self, ctx: ToolContext, tools: dict[str, tuple[ToolFn, type[BaseModel]]],
+                 schemas: list[dict[str, Any]] = TOOL_SCHEMAS) -> None:
         self.ctx = ctx
         self.tools = tools  # 工具名 -> (实现函数, 参数模型)
-        self.schemas = TOOL_SCHEMAS
-        self.names = [s["function"]["name"] for s in TOOL_SCHEMAS]
+        self.schemas = schemas  # 发给模型的工具说明
+        self.names = [s["function"]["name"] for s in schemas]
 
     @property
     def state(self) -> EpisodeState:
@@ -88,7 +89,7 @@ class ToolRegistry:
             return error_result("episode_terminated", f"episode already terminated by "
                                 f"{state.terminal}", "do not issue another tool call")
         if name not in self.tools:
-            return error_result("unknown_tool", name, "use one of the ten published tools")
+            return error_result("unknown_tool", name, "use one of the published tools")
 
         fn, args_model = self.tools[name]
         try:

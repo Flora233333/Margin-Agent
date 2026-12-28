@@ -35,8 +35,14 @@ class EpisodeState:
     note_revision: int = 0
     note_allowed: bool = False  # 上次写笔记之后，是否又有非 write_note 工具成功返回
 
+    # ---- 深度调研的子 Agent 存下的证据（research/tools.py）----
+    evidence: list[dict[str, Any]] = field(default_factory=list)
+    evidence_no: int = 0  # 证据编号用到了几，退回的也占一个
+    derived: list[dict[str, Any]] = field(default_factory=list)  # 用证据算出来的数
+    not_found: list[dict[str, Any]] = field(default_factory=list)  # 说明了文件里没有的指标
+
     # ---- 终止 ----
-    terminal: str | None = None  # "finalize" / "escalate"
+    terminal: str | None = None  # "finalize" / "escalate" / "finish"
     final_answers: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
@@ -60,6 +66,10 @@ class EpisodeState:
             "note": self.note,
             "note_revision": self.note_revision,
             "note_allowed": self.note_allowed,
+            "evidence": copy.deepcopy(self.evidence),
+            "evidence_no": self.evidence_no,
+            "derived": copy.deepcopy(self.derived),
+            "not_found": copy.deepcopy(self.not_found),
             "terminal": self.terminal,
             "final_answers": list(self.final_answers),
         }
@@ -82,6 +92,10 @@ class EpisodeState:
             note=data["note"],
             note_revision=int(data["note_revision"]),
             note_allowed=bool(data["note_allowed"]),
+            evidence=copy.deepcopy(data.get("evidence", [])),  # 这四项也是后来加的
+            evidence_no=int(data.get("evidence_no", 0)),
+            derived=copy.deepcopy(data.get("derived", [])),
+            not_found=copy.deepcopy(data.get("not_found", [])),
             terminal=data["terminal"],
             final_answers=list(data["final_answers"]),
         )

@@ -42,23 +42,23 @@ PLAN = {"title": "甲公司调研初稿", "documents": [1], "items": ["盈利能
         "period_end": "2025 年 6 月末", "last_year": 2024}
 
 
-def fact(source: int, metric_no: int | None, metric: str, value: str, unit: str | None,
+def fact(block_id: str, metric_no: int | None, metric: str, value: str, unit: str | None,
          row: str, column: str) -> dict:
-    return {"id": "E1", "source": source, "metric_no": metric_no, "subject": "甲公司",
+    return {"doc_id": DOC, "block_id": block_id, "metric_no": metric_no, "subject": "甲公司",
             "metric": metric, "value": value, "unit": unit, "period": column, "basis": "合并",
             "row_label": row, "column_label": column, "quote": None}
 
 
 RATIO_FACTS = [
-    fact(1, 1, "资产负债率", "32.72%", None, "资产负债率(合并)", "2025.6.30"),
-    fact(1, None, "资产负债率", "31.34%", None, "资产负债率(合并)", "2024.12.31") | {"id": "E2"},
-    fact(1, 2, "流动比率", "1.70", "倍", "流动比率(倍)", "2025.6.30") | {"id": "E3"},
-    fact(1, 3, "速动比率", "1.60", "倍", "速动比率(倍)", "2025.6.30") | {"id": "E4"},
+    fact(RATIOS, 1, "资产负债率", "32.72%", None, "资产负债率(合并)", "2025.6.30"),
+    fact(RATIOS, None, "资产负债率", "31.34%", None, "资产负债率(合并)", "2024.12.31"),
+    fact(RATIOS, 2, "流动比率", "1.70", "倍", "流动比率(倍)", "2025.6.30"),
+    fact(RATIOS, 3, "速动比率", "1.60", "倍", "速动比率(倍)", "2025.6.30"),
 ]
 CASH_FACTS = [
-    fact(1, 1, "经营活动产生的现金流量净额", "-4,552.41", "万元", "经营活动产生的现金流量净额",
+    fact(CASH, 1, "经营活动产生的现金流量净额", "-4,552.41", "万元", "经营活动产生的现金流量净额",
          "2025年1-6月"),
-    fact(1, 2, "经营活动产生的现金流量净额", "4,992.60", "万元", "经营活动产生的现金流量净额",
+    fact(CASH, 2, "经营活动产生的现金流量净额", "4,992.60", "万元", "经营活动产生的现金流量净额",
          "2024年度"),
 ]
 DRAFT = ("甲公司 2025 年 6 月末资产负债率 32.72%[1]。\n\n## 偿债能力\n流动比率 1.70 倍[2]。\n\n"
@@ -82,26 +82,43 @@ class ResearchLLM:
     def chat(self, messages, _tools, _max_tokens, _tool_choice, on_delta=None) -> LLMResponse:
         question = messages[1]["content"]
         turn = sum(m["role"] == "assistant" for m in messages)
-        assert turn < 4, messages[-1]["content"]  # 交卷被退回了，看退回的原因
+        assert turn < 4, messages[-1]["content"]  # finish 被退回了，看退回的原因
         item = "偿债能力" if "资产负债率" in question else "现金流"
         self.requests.append((item, turn))
         self.questions.append(question)
         block = RATIOS if item == "偿债能力" else CASH
-        quote = ("| 资产负债率(合并) | 32.72% | 31.34% |" if item == "偿债能力"
-                 else "| 经营活动产生的现金流量净额 | -4,552.41 | 4,992.60 |")
         return [
-            call("search_docs", query=quote),
+            call("search_in_document", doc_id=DOC, query=item),
             call("read_section", doc_id=DOC, block_id=block),
-            call("cite", doc_id=DOC, block_id=block, quote=quote),
-            call("finalize", answers=["32.72%" if item == "偿债能力" else "-4,552.41"]),
+            self.save(question),
+            call("finish", not_found=self.absent(question)),
         ][turn]
 
+    def save(self, question: str) -> LLMResponse:
+        """存证据，偿债能力那一项同一轮里再算一个数。"""
+        if "这一项：偿债能力" in question:
+            both = call("save_evidence", evidence=RATIO_FACTS)
+            both.tool_calls += call("save_calculation", metric="资产负债率比上年末上升",
+                                    metric_no=None, expression="E1 - E2",
+                                    unit="个百分点").tool_calls
+            return both
+        if "这一项：负债率" in question:
+            return call("save_evidence", evidence=RATIO_FACTS[:1])
+        # 现金流：第一次漏了 2024 年度和 2023 年度，审核要求补查时找到 2024 年度
+        return call("save_evidence", evidence=(
+            [{**CASH_FACTS[1], "metric_no": 1}] if "初稿写好以后" in question
+            else CASH_FACTS[:1]))
+
+    def absent(self, question: str) -> list[dict]:
+        if "这一项：现金流" not in question or "初稿写好以后" in question:
+            return []
+        return [{"metric_no": no, "reason": "现金流量表里只有两期"} for no in (2, 3)]
+
     def complete(self, messages, _max_tokens, on_delta=None) -> LLMResponse:
-        # 主模型的对话里，提示词写在最后一句的开头；单独开的对话写在系统提示词里
-        content = messages[-1]["content"]
-        told = content if messages[0]["content"] == RULES else messages[0]["content"]
-        [step] = [name for name in ("plan", "evidence", "write", "review", "review_again",
-                                    "answer") if prompt(name) in told]
+        content = told = messages[-1]["content"]  # 提示词写在最后一句的开头
+        assert messages[0]["content"] == RULES
+        [step] = [name for name in ("plan", "write", "review", "review_again", "answer")
+                  if prompt(name) in told]
         step = step.removesuffix("_again")
         self.dialogues.append(messages)
         self.completions.append(step)
@@ -116,18 +133,7 @@ class ResearchLLM:
             return json.dumps(PLAN)
         if step == "write":
             return DRAFT
-        if step == "review":
-            return json.dumps({"issues": []})
-        if "清单里的这一项：偿债能力" in content:
-            derived = [{"metric": "资产负债率比上年末上升", "expression": "E1 - E2",
-                        "unit": "个百分点"}]
-            return json.dumps({"evidence": RATIO_FACTS, "derived": derived})
-        if "清单里的这一项：负债率" in content:
-            return json.dumps({"evidence": RATIO_FACTS[:1]})
-        # 现金流：第一次漏了 2024 年度和 2023 年度，审核要求补查时找到 2024 年度
-        facts = [{**CASH_FACTS[1], "metric_no": 1}] if "找出下面的内容" in content \
-            else CASH_FACTS[:1]
-        return json.dumps({"evidence": facts})
+        return json.dumps({"issues": []})
 
 
 class Reviewed(ResearchLLM):

@@ -1,6 +1,7 @@
 """读 skills/research/：清单模板 checklist.yaml、总规则 SKILL.md 和每一步的提示词。
 
-只有深度调研的主流程读它，普通问答和子 Agent（自训模型）的提示词不变。
+只有深度调研读它，普通问答的提示词在 harness/prompts/。
+子 Agent 的提示词 search.md 由 harness/prompt.py 读。
 """
 
 from __future__ import annotations
@@ -34,14 +35,8 @@ Message = dict[str, Any]
 
 
 def prompt(step: str) -> str:
-    """这一步的提示词（plan / evidence / write / review / review_again / answer）。"""
+    """这一步的提示词（plan / write / review / review_again / answer）。"""
     return (SKILL_DIR / f"{step}.md").read_text(encoding="utf-8").strip()
-
-
-def separate(step: str, content: str) -> list[Message]:
-    """单独开一次对话，看不到主模型的对话。整理证据用：几项同时进行，原文又长。"""
-    return [{"role": "system", "content": f"{RULES}\n\n{prompt(step)}"},
-            {"role": "user", "content": content}]
 
 
 def next_request(step: str, content: str) -> Message:

@@ -70,15 +70,15 @@ def build_qa_graph(
 
 
 def build_item_graph(
-    nodes: EpisodeNodes, extract: Callable[[EpisodeGraphState], EpisodeGraphState]
+    nodes: EpisodeNodes, collect: Callable[[EpisodeGraphState], EpisodeGraphState]
 ) -> CompiledStateGraph:
-    """深度调研的一项：子 Agent 查资料，不管怎么停下的，最后都整理一次证据。
+    """深度调研的一项：子 Agent 查资料，不管怎么停下的，最后都收下它存的证据。
 
     不传 saver：在别的图的节点里运行时，LangGraph 会用外面那张图的，断点按每一项分开存。
     """
-    graph = _episode_graph(nodes, answered="extract", stopped="extract")
-    graph.add_node("extract", extract)
-    graph.add_edge("extract", END)
+    graph = _episode_graph(nodes, answered="collect", stopped="collect")
+    graph.add_node("collect", collect)
+    graph.add_edge("collect", END)
     return graph.compile()
 
 

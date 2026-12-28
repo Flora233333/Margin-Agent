@@ -6,13 +6,12 @@
            → 有问题：reply（主模型逐条处理）→ review，最多打回两次。
              reply 里要求补查的，先派 search_item，查完再回到 reply
 
-search_item 里面是一张小图：子 Agent 查资料（和普通问答同样的节点），查完马上整理这一项的证据。
-子 Agent 用自训的检索模型，提示词、10 个工具、一轮一个工具都和训练时一样。
+search_item 里面是一张小图：子 Agent 查资料（和普通问答同样的节点），找到一条就存一条证据，
+程序当场核对（tools.py）。主模型看不到原文，只看得到核对过的证据和子 Agent 写的说明。
 
-一共四种对话，互相看不到：
+一共三种对话，互相看不到：
     主模型    从头到尾一个对话：列清单、写初稿、处理审核意见（状态里的 chat）
-    子 Agent  每一项一个，只看得到自己那一项的问题
-    整理证据  每一项一次，读子 Agent 读过的原文。原文长，几项又同时进行，不放进主模型的对话
+    子 Agent  每一项一个，只看得到自己那一项要找什么
     审核      几轮是同一个对话（状态里的 review_chat），只看初稿、证据和意见是怎么处理的
 """
 
@@ -37,7 +36,7 @@ from ..llm import ChatModel, LLMResponse, OnDelta, is_retryable_for_attempt, llm
 from ..retrieval import Corpus, HybridRetriever
 from . import plan as planning
 from . import review as reviewing
-from .evidence import extract
+from .evidence import found_metrics, shown
 from .skill import Message
 from .write import (
     draft_request,
@@ -47,7 +46,7 @@ from .write import (
     write_draft,
 )
 
-ASK_AGAIN = 4  # 补查时一次最多问几个指标（finalize 最多交 4 个答案）
+ASK_AGAIN = 4  # 补查时一次最多问几个
 
 
 class ResearchState(TypedDict, total=False):
@@ -56,7 +55,7 @@ class ResearchState(TypedDict, total=False):
     corpus: str  # 语料的标识，和普通问答的 corpus 一样用来发现文档换过版本
     company: str
     chat: list[Message]  # 主模型的对话：列清单 → 写初稿 → 处理审核意见，每一步接着往下说
-    items: list[dict[str, Any]]  # 每一项的编号、名字、问题、应该找到的指标
+    items: list[dict[str, Any]]  # 每一项的编号、名字、问题、要找的指标
     # 每查完一项（审核时要求的补查也算）追加一条。几个子 Agent 同时写，所以用“追加”，不能整体覆盖
     results: Annotated[list[dict[str, Any]], add]
     draft: str  # 最初的初稿，一直不改；现在的样子由它和 handled 合出来（review.py 的 current_text）
@@ -78,16 +77,12 @@ class SearchJob(TypedDict):
     """派给一个子 Agent 的活。"""
 
     item: dict[str, Any]
-    items: int  # 一共几项
     round: int  # 0 第一次查，2 审核时要求的补查（1 是以前的自动补查，旧记录里有）
     first_step: int  # 步骤从几号开始记：补查接着排，不能盖掉第一次的
 
 
 class SubAgentModel:
-    """子 Agent 的模型：先用辅助模型（自训的检索模型），它连不上就改用主模型，这次执行里不再换回来。
-
-    改用主模型后规则不变，仍是一轮一个工具（提示词是按这个写的），多给的调用去掉。
-    """
+    """子 Agent 的模型：先用辅助模型，它连不上就改用主模型，这次执行里不再换回来。"""
 
     def __init__(self, sub: ChatModel | None, main: ChatModel) -> None:
         self.sub = sub
@@ -102,9 +97,7 @@ class SubAgentModel:
                 if not is_retryable_for_attempt(exc):
                     raise
                 self.sub = None
-        response = self.main.chat(messages, tools, max_tokens, tool_choice, on_delta)
-        response.tool_calls = response.tool_calls[:1]
-        return response
+        return self.main.chat(messages, tools, max_tokens, tool_choice, on_delta)
 
 
 @dataclass
@@ -118,7 +111,6 @@ class ResearchNodes:
     corpus: Corpus
     retriever: HybridRetriever  # 确认以后只查得到用户选的文档
     make_registry: Callable[[dict[str, Any]], ToolRegistry]  # 给一个子 Agent 建一套自己的工具
-    harness_version: str  # 子 Agent 用哪版提示词
     read_checklist: Callable[[], dict[str, Any] | None]  # 读 runs.checklist
     propose: Callable[[dict[str, Any]], None]  # 存下列好的清单，通知页面
     save_step: Callable[[Step], None]
@@ -160,11 +152,9 @@ class ResearchNodes:
                                               subject)}
 
     def first_jobs(self, state: ResearchState) -> list[SearchJob]:
-        items = state["items"]
-        return [{"item": item, "items": len(items), "round": 0, "first_step": 0}
-                for item in items]
+        return [{"item": item, "round": 0, "first_step": 0} for item in state["items"]]
 
-    # -------------------------------------------------------------- 查找和整理
+    # -------------------------------------------------------------- 查找
 
     def search_item(self, job: SearchJob) -> ResearchState:
         """一个子 Agent 查一项。在自己的线程里执行，几项同时进行。"""
@@ -173,7 +163,7 @@ class ResearchNodes:
             self.emit("item_started", {"item_no": item["no"], "round": job["round"]})
             nodes = self._sub_agent(item)
             state: EpisodeGraphState = build_item_graph(
-                nodes, lambda state: self._extract(job, state)
+                nodes, lambda state: self._collect(job, state)
             ).invoke({**nodes.first_state(), "step_no": job["first_step"]},
                      {"recursion_limit": nodes.recursion_limit})
             result = state["result"]
@@ -186,33 +176,35 @@ class ResearchNodes:
         return {"results": [result]}
 
     def _sub_agent(self, item: dict[str, Any]) -> EpisodeNodes:
-        task = {"question": item["question"], "options": None, "answer_format": "text",
-                "require_citation": True}
+        files = "\n".join(f"- {doc_id}：{self.corpus.name_of(doc_id)}"
+                          for doc_id in self.retriever.doc_rows)
+        task = {**item, "question": f"{item['question']}\n\n能查的文件：\n{files}"}
 
         def on_step(step: Step) -> None:
             step.item_no = item["no"]
             self.save_step(step)
 
         return EpisodeNodes(
-            task, self.sub_llm, self.make_registry(task), self.harness_version,
+            task, self.sub_llm, self.make_registry(task), "research",
             item_no=item["no"],
             on_delta=lambda *_: None,  # 走流式才能及时发现卡住；子 Agent 的思考不逐字推给页面
             on_step=on_step, should_stop=self.should_stop,
         )
 
-    def _extract(self, job: SearchJob, state: EpisodeGraphState) -> EpisodeGraphState:
-        """子 Agent 停下以后（交卷、放弃、轮数或额度用完都一样），整理它读过的原文。"""
-        item = job["item"]
-        result = self._saved(step_no=state["step_no"], item_no=item["no"])
-        if result is None:
-            with llm_call_scope("evidence", item_no=item["no"]):
-                found = extract(self.main_llm, self.corpus, item, state["episode"], job["items"])
-            result = {"item_no": item["no"], "round": job["round"],
-                      "violation": state["violation"], **found}
-            self._save("evidence", {"round": job["round"]}, result, step_no=state["step_no"],
-                       item_no=item["no"])
-        return {"result": {**result, "next_step": state["step_no"] + 1,
-                           "episode": state["episode"]}}
+    def _collect(self, job: SearchJob, state: EpisodeGraphState) -> EpisodeGraphState:
+        """子 Agent 停下以后（查完、轮数或额度用完都一样），收下它存的证据和还缺什么。
+
+        没查完的带着 violation：缺的那几个只能说“没查完”，不能说成“文件里没有”。
+        """
+        item, episode = job["item"], state["episode"]
+        found = found_metrics(episode["evidence"], episode["derived"])
+        return {"result": {
+            "item_no": item["no"], "round": job["round"], "violation": state["violation"],
+            "evidence": episode["evidence"], "derived": episode["derived"],
+            "missing": [shown(metric) for no, metric in enumerate(item["metrics"], 1)
+                        if no not in found],
+            "not_found": episode["not_found"],
+            "next_step": state["step_no"], "episode": episode}}
 
     # -------------------------------------------------------------- 写初稿、审核
 
@@ -316,11 +308,12 @@ class ResearchNodes:
             if item["no"] not in wanted:
                 continue
             questions = wanted[item["no"]][:ASK_AGAIN]
-            question = planning.find_request(f"{state['company']}披露的文件", questions)
+            question = planning.item_request(state["company"], item["name"], questions,
+                                             "初稿写好以后发现还缺这几点，只查它们。")
             jobs.append({
                 # 要找的是一句话，不是报表项目：核对行名时用证据自己写的指标名
                 "item": {**item, "question": question, "metrics": questions, "own_names": True},
-                "items": len(state["items"]), "round": 2,
+                "round": 2,
                 "first_step": max(r["next_step"] for r in state["results"]
                                   if r["item_no"] == item["no"])})
         return jobs
@@ -346,13 +339,13 @@ class ResearchNodes:
                        "failed": state["review_failed"]},
         }}
 
-    def _saved(self, *, step_no: int, item_no: int = 0) -> dict[str, Any] | None:
+    def _saved(self, *, step_no: int) -> dict[str, Any] | None:
         """库里已经有这一步的结果就直接用：步骤写完、断点还没存时 Worker 死了，不用再问一次模型。"""
-        step = self.prior_steps.get((item_no, step_no))
+        step = self.prior_steps.get((0, step_no))
         return step.result["data"] if step else None
 
-    def _save(self, name: str, arguments: dict[str, Any], data: dict[str, Any], *, step_no: int,
-              item_no: int = 0) -> None:
+    def _save(self, name: str, arguments: dict[str, Any], data: dict[str, Any], *,
+              step_no: int) -> None:
         """主流程的一步也写进步骤表，和工具调用放在一起，详情页能看到每一步的结果。"""
         self.save_step(Step(step_no, step_no, None, name, json.dumps(arguments, ensure_ascii=False),
-                            {"ok": "error" not in data, "data": data}, item_no=item_no))
+                            {"ok": "error" not in data, "data": data}))

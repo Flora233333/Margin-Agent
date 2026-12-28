@@ -31,7 +31,7 @@ export interface Region {
 
 export interface Citation {
   no: number
-  stepNo: number | null // 哪一步引用的；深度调研的来源是整理证据时定的，不属于某一步
+  stepNo: number | null // 哪一步引用的；深度调研的来源写初稿前统一编号，不属于某一步
   usedIn: string // 卡片上写的出处说明：“第 3 步引用”，或者深度调研里哪几项用了它
   docId: string
   title: string // 给人看的文档名；旧题没有，显示文档编号

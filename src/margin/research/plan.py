@@ -199,13 +199,15 @@ def conversation(
             {"role": "assistant", "content": json.dumps(reply, ensure_ascii=False)}]
 
 
-def find_request(source: str, wanted: list[str]) -> str:
-    """没有现成问法时，给子 Agent 的问题都用这一种句式。它只看得到这一句，所以要写明是谁的文件。"""
-    return f"根据{source}，找出下面的内容，并引用原文：{'；'.join(wanted)}"
+def item_request(company: str, name: str, metrics: list[str], hint: str = "") -> str:
+    """交给子 Agent 的一项。它只看得到这些，所以要写明是哪家公司。"""
+    wanted = "\n".join(f"{no}. {metric}" for no, metric in enumerate(metrics, 1))
+    return (f"公司：{company}\n这一项：{name}\n要找的内容：\n{wanted}"
+            + (f"\n说明：{hint}" if hint else ""))
 
 
 def confirmed_items(checklist: dict[str, Any], subject: Subject) -> list[dict[str, Any]]:
-    """用户确认的每一项，要问的问题和应该找到的指标都填好。编号从 1 开始，0 留给主流程。
+    """用户确认的每一项，要找的指标和交给子 Agent 的话都填好。编号从 1 开始，0 留给主流程。
 
     模板里没有的项有两种：模型写的，指标存在 proposed 里，确认时只传名字；
     用户自己加的，要查什么就是他写的那句话，长的放在 question 里，name 是前 30 个字。
@@ -215,13 +217,14 @@ def confirmed_items(checklist: dict[str, Any], subject: Subject) -> list[dict[st
     for no, chosen in enumerate(checklist["confirmed"], 1):
         name = chosen["name"]
         if name in TEMPLATE:
-            question = subject.fill(TEMPLATE[name]["question"])
+            hint = TEMPLATE[name].get("hint", "")
             if TEMPLATE[name].get("report_lines") and RESTRUCTURING.search(subject.doc_type):
-                question += OWN_REPORTS
+                hint += OWN_REPORTS
             metrics = [subject.fill(metric) for metric in TEMPLATE[name]["metrics"]]
         else:
+            hint = ""
             metrics = own.get(name) or [chosen.get("question") or name]
-            question = find_request(f"{subject.company}的{subject.doc_type}", metrics)
-        items.append({"no": no, "name": name, "question": question, "metrics": metrics,
+        items.append({"no": no, "name": name, "metrics": metrics,
+                      "question": item_request(subject.company, name, metrics, hint),
                       "report_lines": TEMPLATE.get(name, {}).get("report_lines", False)})
     return items
