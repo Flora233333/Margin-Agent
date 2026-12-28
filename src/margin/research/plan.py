@@ -32,7 +32,6 @@ from .skill import (
 )
 
 MAX_CANDIDATES = 8
-MAX_OWN_ITEMS = 2
 MAX_TOKENS = 4000  # 思考 + 一小段 JSON
 # 释义表里的“报告期、最近三年及一期 | 指 | 2022 年度……及 2025 年 1-6 月”
 REPORT_PERIOD = re.compile(r"[^\n]{0,30}报告期[^\n]{0,20}指[^\n]{0,80}")
@@ -49,10 +48,9 @@ OWN_REPORTS = "要本次交易前上市公司自己的数，不要标的公司�
 
 
 class OwnItem(BaseModel):
-    """模型按用户的问题自己加的一项。"""
+    """模板里没有、模型自己写的一项。只写要找哪几个指标，问题由程序拼（confirmed_items）。"""
 
-    name: str = Field(min_length=1, max_length=30)
-    question: str = Field(min_length=1, max_length=300)
+    name: str = Field(min_length=1, max_length=20)  # 重名时要加序号，确认接口最多收 30 个字
     metrics: list[str] = Field(min_length=1, max_length=4)
 
 
@@ -69,7 +67,7 @@ class SubjectReply(BaseModel):
 class PlanReply(SubjectReply):
     title: str = Field(min_length=1, max_length=40)
     documents: list[int]
-    optional: list[str] = []
+    items: list[str]  # 从模板里选的
     own: list[OwnItem] = []
 
 
@@ -129,9 +127,8 @@ def make_plan(llm: ChatModel, corpus: Corpus, question: str, doc_ids: list[str])
     if reply is not None:
         chosen = [doc_ids[no - 1] for no in dict.fromkeys(reply.documents)
                   if 1 <= no <= len(doc_ids)]
-        names += [name for name in dict.fromkeys(reply.optional)
-                  if name in TEMPLATE and name not in names]
-        own = [item for item in reply.own if item.name not in TEMPLATE][:MAX_OWN_ITEMS]
+        names = [name for name in dict.fromkeys(reply.items) if name in TEMPLATE]
+        own = _distinct(reply.own)
     return {
         "title": reply.title if reply else question.strip()[:20],
         "proposed": [{"name": name} for name in names] + [item.model_dump() for item in own],
@@ -139,6 +136,18 @@ def make_plan(llm: ChatModel, corpus: Corpus, question: str, doc_ids: list[str])
         "candidates": [_reference(corpus, doc_id) for doc_id in doc_ids],
         "subject": reply and reply.model_dump(include=set(Subject.__dataclass_fields__)),
     }
+
+
+def _distinct(own: list[OwnItem]) -> list[OwnItem]:
+    """重名的加上序号。之后都按名字找这一项，重名会查错指标：模型把一项拆成两项时可能起一样的名字，
+    查别的年份的营业收入时可能还叫“盈利能力”。"""
+    taken = set(TEMPLATE)
+    for item in own:
+        name, no = item.name, 2
+        while item.name in taken:
+            item.name, no = f"{name}（{no}）", no + 1
+        taken.add(item.name)
+    return own
 
 
 def _reference(corpus: Corpus, doc_id: str) -> dict[str, Any]:
@@ -166,26 +175,34 @@ def subject_of(
 
 
 def conversation(
-    corpus: Corpus, question: str, doc_ids: list[str], checklist: dict[str, Any], subject: Subject
+    corpus: Corpus, question: str, doc_ids: list[str], items: list[dict[str, Any]],
+    subject: Subject,
 ) -> list[Message]:
     """确认以后，主模型的对话从这里接着往下说：它列清单时看到的和答的，加上用户最后确认的结果。
 
     按确认的内容重新拼，不用当时的原文：没选中的候选去掉，用户改过的以改后的为准；
-    重新生成和换 Worker 接着跑时，拼出来的也一样。
+    重新生成和换 Worker 接着跑时，拼出来的也一样。items：confirmed_items 整理好的。
     """
-    own = {item["name"]: item["question"] for item in checklist["proposed"] if "question" in item}
-    # 自己加的项把问题也写上：名字可能只是问题的前 30 个字
-    items = [{"name": item["name"], "question": asked}
-             if (asked := item.get("question") or own.get(item["name"])) else item["name"]
-             for item in checklist["confirmed"]]
-    reply = {"documents": list(range(1, len(doc_ids) + 1)), "items": items, **asdict(subject)}
+    # 模板里没有的项把指标也写上：用户加的那种，名字可能只是一句话的前 30 个字
+    chosen = [item["name"] if item["name"] in TEMPLATE
+              else {"name": item["name"], "metrics": item["metrics"]} for item in items]
+    reply = {"documents": list(range(1, len(doc_ids) + 1)), "items": chosen, **asdict(subject)}
     return [*_opening(corpus, question, doc_ids),
             {"role": "assistant", "content": json.dumps(reply, ensure_ascii=False)}]
 
 
+def find_request(source: str, wanted: list[str]) -> str:
+    """没有现成问法时，给子 Agent 的问题都用这一种句式。它只看得到这一句，所以要写明是谁的文件。"""
+    return f"根据{source}，找出下面的内容，并引用原文：{'；'.join(wanted)}"
+
+
 def confirmed_items(checklist: dict[str, Any], subject: Subject) -> list[dict[str, Any]]:
-    """用户确认的每一项，要问的问题和应该找到的指标都填好。编号从 1 开始，0 留给主流程。"""
-    own = {item["name"]: item for item in checklist["proposed"] if "question" in item}
+    """用户确认的每一项，要问的问题和应该找到的指标都填好。编号从 1 开始，0 留给主流程。
+
+    模板里没有的项有两种：模型写的，指标存在 proposed 里，确认时只传名字；
+    用户自己加的，要查什么就是他写的那句话，长的放在 question 里，name 是前 30 个字。
+    """
+    own = {item["name"]: item["metrics"] for item in checklist["proposed"] if "metrics" in item}
     items = []
     for no, chosen in enumerate(checklist["confirmed"], 1):
         name = chosen["name"]
@@ -195,12 +212,8 @@ def confirmed_items(checklist: dict[str, Any], subject: Subject) -> list[dict[st
                 question += OWN_REPORTS
             metrics = [subject.fill(metric) for metric in TEMPLATE[name]["metrics"]]
         else:
-            planned = own.get(name, {})
-            question = chosen.get("question") or planned.get("question") or name
-            metrics = planned.get("metrics") or [name]
-            # 自己加的题目里可能没写公司名，子 Agent 只看得到这一句话
-            if subject.company not in question:
-                question = f"根据{subject.company}的{subject.doc_type}：{question}"
+            metrics = own.get(name) or [chosen.get("question") or name]
+            question = find_request(f"{subject.company}的{subject.doc_type}", metrics)
         items.append({"no": no, "name": name, "question": question, "metrics": metrics,
                       "report_lines": TEMPLATE.get(name, {}).get("report_lines", False)})
     return items

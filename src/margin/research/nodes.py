@@ -147,10 +147,10 @@ class ResearchNodes:
         with llm_call_scope("subject"):
             subject = planning.subject_of(self.main_llm, self.corpus, self.question, doc_ids,
                                           checklist)
-        return {"company": subject.company,
-                "chat": planning.conversation(self.corpus, self.question, doc_ids, checklist,
-                                              subject),
-                "items": planning.confirmed_items(checklist, subject)}
+        items = planning.confirmed_items(checklist, subject)
+        return {"company": subject.company, "items": items,
+                "chat": planning.conversation(self.corpus, self.question, doc_ids, items,
+                                              subject)}
 
     def first_jobs(self, state: ResearchState) -> list[SearchJob]:
         items = state["items"]
@@ -317,8 +317,7 @@ class ResearchNodes:
             if item["no"] not in wanted:
                 continue
             questions = wanted[item["no"]][:ASK_AGAIN]
-            question = (f"根据{state['company']}披露的文件，找出下面的内容，并引用原文："
-                        f"{'；'.join(questions)}")
+            question = planning.find_request(f"{state['company']}披露的文件", questions)
             jobs.append({
                 # 要找的是一句话，不是报表项目：核对行名时用证据自己写的指标名
                 "item": {**item, "question": question, "metrics": questions, "own_names": True},

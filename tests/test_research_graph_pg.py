@@ -9,6 +9,7 @@ from research_script import (
     DRAFT,
     ITEMS,
     OWNER,
+    PLAN,
     QUESTION,
     ResearchLLM,
     add_document,
@@ -68,8 +69,8 @@ def test_confirmed_checklist_is_searched_topped_up_once_and_written(db, live_red
     run = runs.get_run(db, OWNER, run_id)
     assert (run["status"], run["title"], first.completions) == (
         "waiting", "甲公司调研初稿", ["plan"])
-    assert [item["name"] for item in run["checklist"]["proposed"]] == [
-        "盈利能力", "偿债能力", "现金流", "有息债务", "对外担保", "诉讼和处罚"]
+    assert run["checklist"]["proposed"] == [  # 模型选了几项就是几项，不补成固定的六项
+        {"name": "盈利能力"}, {"name": "现金流"}, *PLAN["own"]]
 
     confirm(db, run_id)
     second = run_worker(db, live_redis, semaphore=ModelSemaphore(live_redis, 5))
@@ -100,6 +101,18 @@ def test_confirmed_checklist_is_searched_topped_up_once_and_written(db, live_red
     follow_up, _ = runs.follow_up(db, OWNER, "r2", run_id, "母公司口径呢？")
     with Session(db) as session:
         assert session.get(Attempt, 1).context["rounds"][0][-1]["content"] == DRAFT
+
+
+def test_item_written_by_the_model_is_searched_by_its_metrics(db, live_redis):
+    """确认时页面只传名字，要查什么从当时列的清单里取：取不到的话，子 Agent 只会拿名字去查。"""
+    run_id = submit(db)
+    run_worker(db, live_redis)
+    [document] = runs.get_run(db, OWNER, run_id)["checklist"]["documents"]
+    runs.confirm_checklist(db, OWNER, run_id, 1, [{"name": "负债率"}], [document["id"]])
+    llm = run_worker(db, live_redis)
+    assert result_of(db, run_id)[0]["status"] == "completed"
+    assert llm.questions[0] == ("根据甲公司的募集说明书，找出下面的内容，并引用原文："
+                                "2025 年 6 月末的资产负债率")
 
 
 @pytest.mark.parametrize("kill_at", [

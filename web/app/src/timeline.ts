@@ -77,7 +77,8 @@ export interface DocumentRef {
 
 export interface ChecklistItem {
   name: string
-  question?: string // 模板里有的项只有名字
+  question?: string // 用户自己加的，长的话完整的一句在这里，name 是前 30 个字
+  metrics?: string[] // 模型自己写的，要找哪几个指标
 }
 
 /** 系统列出来的清单 */

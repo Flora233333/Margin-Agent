@@ -1,5 +1,6 @@
 /*
- * 深度调研：按钮启动 → 右栏确认清单 → 看进度 → 初稿和来源。回放的是一次真实运行（fixtures/research.json）。
+ * 深度调研：按钮启动 → 右栏确认清单 → 看进度 → 初稿和来源。回放的是一次真实运行（fixtures/research.json），
+ * 只在清单里手工加了一项“研发投入”：录的时候清单还是固定的六项，没有模型自己写的。
  */
 
 import { expect } from '@playwright/test'
@@ -21,6 +22,9 @@ test('改清单、换文档后确认，等确认时刷新不丢；写完后点�
   await page.reload() // 清单在库里，等确认时刷新、换电脑都能接着确认
   await expect(page.locator('.work-label')).toHaveText('清单列好了，等你确认')
 
+  // 模型自己写的项要看得到查哪几个指标；确认时只传名字，多传后端会拒绝
+  await expect(box.getByText('2025 年 1-9 月的研发费用、2024 年度的研发费用')).toBeVisible()
+
   // 去掉一项、勾上一项、自己加一项、多加一份文档
   await box.getByLabel('现金流').uncheck()
   await box.getByLabel('募集资金用途').check()
@@ -35,6 +39,7 @@ test('改清单、换文档后确认，等确认时刷新不丢；写完后点�
   const names = sent.items.map((item: { name: string }) => item.name)
   expect(names).not.toContain('现金流')
   expect(names).toEqual(expect.arrayContaining(['盈利能力', '募集资金用途', '应收账款的变化']))
+  expect(sent.items).toContainEqual({ name: '研发投入' })
   expect(sent.document_ids).toEqual([626, 635])
 
   await expect(page.locator('.answer-foot')).toBeVisible({ timeout: 120_000 })

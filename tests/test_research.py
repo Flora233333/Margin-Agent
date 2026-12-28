@@ -1,12 +1,13 @@
 """深度调研里由程序把关的部分：证据和原文逐条核对、算式、引用编号、清单模板。不联网、不用数据库。"""
 
+import json
 
 import pytest
-from research_script import CASH, DOC, RATIOS, corpus, fact
+from research_script import CASH, DOC, PLAN, RATIOS, corpus, fact
 
 from margin.llm import LLMResponse
 from margin.research.evidence import EvidenceReply, check_reply, materials_of
-from margin.research.plan import confirmed_items
+from margin.research.plan import confirmed_items, conversation, make_plan
 from margin.research.skill import CHECKLIST, Subject
 from margin.research.write import number_citations, write_draft
 
@@ -172,18 +173,39 @@ def test_long_materials_keep_cited_paragraphs_first():
     assert [b["block_id"] for b in materials_of(episode, documents, 100)] == [RATIOS]
 
 
+def test_items_with_the_same_name_keep_their_own_metrics():
+    """六个指标拆成两项、名字却一样：以前后一项会盖掉前一项，前三个指标悄悄没人查。"""
+    class Model:
+        def complete(self, *_args, **_kwargs):
+            own = [{"name": "研发", "metrics": ["甲"]}, {"name": "研发", "metrics": ["乙"]},
+                   {"name": "盈利能力", "metrics": ["2022 年度的营业收入"]}]
+            return LLMResponse(content=json.dumps(PLAN | {"own": own}), reasoning=None,
+                               tool_calls=[], usage={})
+
+    proposed = make_plan(Model(), corpus(7), "？", [DOC])["proposed"]
+    checklist = {"proposed": proposed, "confirmed": [{"name": p["name"]} for p in proposed]}
+    metrics = [item["metrics"] for item in confirmed_items(checklist, SUBJECT)]
+    assert metrics[-3:] == [["甲"], ["乙"], ["2022 年度的营业收入"]]
+
+
 def test_every_checklist_item_becomes_a_complete_question():
     """模板写错花括号、一题问太多，子 Agent 会查错或交不了卷（finalize 最多交 4 个答案）。"""
-    own = {"name": "应收账款", "question": "应收账款账面价值是多少？", "metrics": ["应收账款"]}
+    own = {"name": "应收账款", "metrics": ["2025 年 6 月末的应收账款", "2024 年度的坏账损失"]}
     checklist = {"proposed": [own],
                  "confirmed": [{"name": item["name"]} for item in CHECKLIST] + [
-                     {"name": "应收账款"}, {"name": "用户自己加的", "question": "有几家子公司？"}]}
+                     {"name": "应收账款"}, {"name": "有几家", "question": "有几家子公司？"}]}
     items = confirmed_items(checklist, SUBJECT)
     assert [item["no"] for item in items] == list(range(1, len(CHECKLIST) + 3))
     for item in items:
         assert "甲公司" in item["question"] and "{" not in item["question"]
         assert 1 <= len(item["metrics"]) <= 4
-    assert items[-2]["question"] == "根据甲公司的募集说明书：应收账款账面价值是多少？"
+    assert [item["question"] for item in items[-2:]] == [
+        "根据甲公司的募集说明书，找出下面的内容，并引用原文："
+        "2025 年 6 月末的应收账款；2024 年度的坏账损失",
+        "根据甲公司的募集说明书，找出下面的内容，并引用原文：有几家子公司？"]
+    # 写初稿的模型也要看到用户的整句话，不能只看到前 30 个字的名字
+    said_before = conversation(corpus(7), "写初稿", [DOC], items, SUBJECT)[-1]["content"]
+    assert "有几家子公司？" in said_before and "2024 年度的坏账损失" in said_before
 
 
 @pytest.mark.parametrize(("replies", "expected"), [

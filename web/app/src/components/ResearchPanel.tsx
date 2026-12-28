@@ -131,7 +131,7 @@ function ChecklistForm({ runId, attemptNo, checklist, onConfirmed }: FormProps) 
             <input type="checkbox" checked={picked.has(item.name)} onChange={() => toggle(item.name)} />
             <span>
               {item.name}
-              {item.question && <small>{item.question}</small>}
+              {(item.metrics || item.question) && <small>{item.metrics?.join('、') ?? item.question}</small>}
             </span>
           </label>
         ))}
@@ -165,7 +165,7 @@ function ChecklistForm({ runId, attemptNo, checklist, onConfirmed }: FormProps) 
   )
 }
 
-/** 系统自己加的项，问题存在清单里，只传名字；用户自己加的要把问题带上 */
+/** 系统列的项，要查什么存在清单里，只传名字；用户自己加的要把问题带上 */
 function ownQuestion(item: ChecklistItem, checklist: Checklist): ChecklistItem {
   return checklist.proposed.includes(item) ? { name: item.name } : item
 }

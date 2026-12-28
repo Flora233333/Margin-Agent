@@ -36,7 +36,8 @@ BLOCKS = [
       for n, body in ((3, "本公司、发行人指甲公司。"), (4, "保荐机构指乙证券。"))),
 ]
 ITEMS = [{"name": "偿债能力"}, {"name": "现金流"}]
-PLAN = {"title": "甲公司调研初稿", "documents": [1], "optional": [], "own": [],
+PLAN = {"title": "甲公司调研初稿", "documents": [1], "items": ["盈利能力", "现金流"],
+        "own": [{"name": "负债率", "metrics": ["2025 年 6 月末的资产负债率"]}],
         "company": "甲公司", "doc_type": "募集说明书", "period": "2025 年 1-6 月",
         "period_end": "2025 年 6 月末", "last_year": 2024}
 

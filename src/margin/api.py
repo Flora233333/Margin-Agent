@@ -251,7 +251,7 @@ class ChecklistBody(BaseModel):
 
 class TemplateItem(BaseModel):
     name: str
-    default: bool  # 默认就在清单里；其余的由用户勾选
+    default: bool  # 常用的六项
 
 
 class DocumentOut(BaseModel):
