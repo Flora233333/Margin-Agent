@@ -82,10 +82,10 @@ def new_evidence_text(items: list[dict[str, Any]], results: list[dict[str, Any]]
     parts = []
     for result in sorted(results, key=lambda r: r["item_no"]):
         lines = [f"## {names[result['item_no']]}", *_found(result)]
-        if result["violation"] is not None:
-            lines.append("（这次补查没有做完，别的内容不能说成没有找到）")
-        elif not result["evidence"]:
-            lines.append("补查过了，没有找到。")
+        if result["missing"]:  # 写明问的是哪几个：一项最多补查 4 个问题，多出来的没有查过
+            finished = result["violation"] is None
+            outcome = "补查过，没有找到" if finished else "补查没有做完，还不知道有没有"
+            lines.append(f"{outcome}：{'；'.join(result['missing'])}")
         parts.append("\n".join(lines))
     return "\n\n".join(parts)
 

@@ -9,7 +9,7 @@ from margin.llm import LLMResponse
 from margin.research.evidence import EvidenceReply, check_reply, materials_of
 from margin.research.plan import confirmed_items, conversation, make_plan
 from margin.research.skill import CHECKLIST, Subject
-from margin.research.write import number_citations, write_draft
+from margin.research.write import new_evidence_text, number_citations, write_draft
 
 ITEM = {"no": 1, "name": "偿债能力", "question": "？", "report_lines": True,
         "metrics": ["2025 年 6 月末的资产负债率（合并口径）", "2025 年 6 月末的流动比率"]}
@@ -186,6 +186,13 @@ def test_items_with_the_same_name_keep_their_own_metrics():
     checklist = {"proposed": proposed, "confirmed": [{"name": p["name"]} for p in proposed]}
     metrics = [item["metrics"] for item in confirmed_items(checklist, SUBJECT)]
     assert metrics[-3:] == [["甲"], ["乙"], ["2022 年度的营业收入"]]
+
+
+def test_unanswered_questions_of_the_second_search_are_named():
+    """一项最多补查 4 个问题。只说“没有找到”，主模型会以为没派出去的第 5 个也查过了。"""
+    result = {"item_no": 1, "evidence": [], "derived": [], "missing": ["甲", "乙"]}
+    for violation, said_ in ((None, "没有找到：甲；乙"), ("max_turns", "还不知道有没有：甲；乙")):
+        assert said_ in new_evidence_text([ITEM], [{**result, "violation": violation}])
 
 
 def test_every_checklist_item_becomes_a_complete_question():

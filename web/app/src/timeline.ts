@@ -103,6 +103,7 @@ export interface ItemProgress {
   evidence: number // 核对通过的证据有几条
   missing: string[]
   violation: string | null // 不是正常查完的，是什么原因
+  recheckStopped?: boolean // 审核时要求的补查没有做完
 }
 
 interface ItemFinished extends Omit<ItemProgress, 'running'> {
@@ -312,7 +313,7 @@ export function applyEvent(timeline: Timeline, event: StreamEvent): Timeline {
           // 审核时要求的补查（round 2）找的不是清单里的指标，不影响这一项还缺什么
           [item_no]: {
             running: false, round,
-            ...(round === 2 ? { missing: a.items[item_no].missing, violation: a.items[item_no].violation }
+            ...(round === 2 ? { missing: a.items[item_no].missing, violation: a.items[item_no].violation, recheckStopped: violation !== null }
               : { missing, violation }),
             evidence: evidence + (round > 0 ? a.items[item_no].evidence : 0),
           },

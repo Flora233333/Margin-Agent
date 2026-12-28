@@ -108,7 +108,8 @@ def test_item_written_by_the_model_is_searched_by_its_metrics(db, live_redis):
     [document] = runs.get_run(db, OWNER, run_id)["checklist"]["documents"]
     runs.confirm_checklist(db, OWNER, run_id, 1, [{"name": "负债率"}], [document["id"]])
     llm = run_worker(db, live_redis)
-    assert result_of(db, run_id)[0]["status"] == "completed"
+    [item] = result_of(db, run_id)[0]["final"]["items"]
+    assert ([e["value"] for e in item["evidence"]], item["missing"]) == (["32.72%"], [])
     assert set(llm.questions) == {"根据甲公司的募集说明书，找出下面的内容，并引用原文："
                                   "2025 年 6 月末的资产负债率"}
 
@@ -277,7 +278,7 @@ def test_rebuttal_nobody_judged_is_left_to_the_user(db, live_redis):
 
 
 class SecondReviewFails(Reviewed):
-    """第二轮审核连不上，退回来的反驳主模型也没再处理；第三轮恢复，认可了那条反驳。"""
+    """第二轮审核连不上；第三轮恢复，认可了主模型的反驳。"""
 
     def reply(self, step, content):
         n = self.completions.count(step)
@@ -285,18 +286,20 @@ class SecondReviewFails(Reviewed):
             raise httpx.ConnectError("连不上")
         if step == "review" and n == 3:
             return json.dumps({"issues": []})
-        if step == "answer" and n == 3:
-            return json.dumps({"replies": []})
         return super().reply(step, content)
 
 
 def test_reviewer_catches_up_after_a_failed_round(db, live_redis):
-    """中间一轮没审成：下一轮要把没看过的改动、反驳和新证据一起给它，认可了的反驳不能又冒出来。"""
+    """中间一轮没审成：下一轮要把没看过的改动、反驳和新证据一起给它，认可了的反驳不能又冒出来。
+
+    已经反驳过的意见不退给主模型：两个模型常是同一个服务，那样写好的初稿可能交付不了。
+    """
     run_id = ready_to_search(db, live_redis)
     llm = run_worker(db, live_redis, SecondReviewFails())
     written = result_of(db, run_id)[0]["final"]["written"]
     assert (written["text"], written["to_confirm"]) == (FIXED, [])
     assert written["review"] == {"rounds": 3, "changed": 2, "failed": False}
+    assert llm.completions.count("answer") == 2  # 补查前后各一次
     last = llm.dialogues[-1]
     assert [m["role"] for m in last] == ["system", "user", "assistant", "user"]
     assert all(words in last[-1]["content"] for words in (

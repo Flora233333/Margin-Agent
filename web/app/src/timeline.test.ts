@@ -294,8 +294,8 @@ describe('深度调研', () => {
     { type: 'item_started', seq: 7, data: { attempt_id: 7, item_no: 1, round: 0 } },
     { type: 'item_started', seq: 8, data: { attempt_id: 7, item_no: 2, round: 0 } },
   ]
-  const done = (seq: number, item_no: number, round: number, evidence: number, missing: string[] = []): StreamEvent => ({
-    type: 'item_finished', seq, data: { attempt_id: 7, item_no, round, evidence, missing, violation: null },
+  const done = (seq: number, item_no: number, round: number, evidence: number, missing: string[] = [], violation: string | null = null): StreamEvent => ({
+    type: 'item_finished', seq, data: { attempt_id: 7, item_no, round, evidence, missing, violation },
   })
 
   test('等确认的时候不能当成已结束：断开推流的话，确认以后页面就再也不动了', () => {
@@ -336,13 +336,14 @@ describe('深度调研', () => {
       main(12, 2, 'review', { issues: [{}] }),
       main(13, 3, 'reply', { replies: [{ action: 'search' }] }),
       { type: 'item_started', seq: 14, data: { attempt_id: 7, item_no: 2, round: 2 } },
-      done(15, 2, 2, 2),
+      done(15, 2, 2, 2, [], 'max_turns'),
       main(16, 4, 'reply', { replies: [{ action: 'rewrite' }] }),
     ]
     const labels = [3, 4, 6, 7, 8].map((n) => researchLabel(play([...running, ...events.slice(0, n)]).attempts[0], 2))
     expect(labels).toEqual([
       '正在审核初稿…', '正在按审核意见修改…', '正在按审核意见补查…', '正在按审核意见修改…', '正在审核初稿…'])
-    expect(play([...running, ...events]).attempts[0].items[2]).toMatchObject({ evidence: 3, missing: ['2023 年度'] })
+    expect(play([...running, ...events]).attempts[0].items[2]).toMatchObject({
+      evidence: 3, missing: ['2023 年度'], violation: null, recheckStopped: true })
   })
 
   test('重新生成时沿用确认过的清单：后端不再发清单事件，页面照样知道有哪几项', () => {

@@ -122,6 +122,8 @@ class ResearchLLM:
             derived = [{"metric": "资产负债率比上年末上升", "expression": "E1 - E2",
                         "unit": "个百分点"}]
             return json.dumps({"evidence": RATIO_FACTS, "derived": derived})
+        if "清单里的这一项：负债率" in content:
+            return json.dumps({"evidence": RATIO_FACTS[:1]})
         # 现金流：第一次漏了 2024 年度和 2023 年度，审核要求补查时找到 2024 年度
         facts = [{**CASH_FACTS[1], "metric_no": 1}] if "找出下面的内容" in content \
             else CASH_FACTS[:1]

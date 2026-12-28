@@ -306,11 +306,17 @@ def news_of(handled: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """审核模型还没看过的处理里，要告诉它的：每句最后改成了什么，和还等着它判断的反驳。
 
     中间有一轮没审成时，同一句可能处理过两次：先改写、后来又反驳的，两件都要说；
-    先反驳、后来又改了的，反驳就不用再判断。
+    先反驳、后来又改了的，反驳就不用再判断；反驳了两条不同意见的，两条都要判断。
     """
-    last = {r["sentence"]: r for r in handled}
-    changed = {r["sentence"]: r for r in handled if r["action"] != "rebut"}
-    return [*changed.values(), *(r for r in last.values() if r["action"] == "rebut")]
+    changed: dict[int, dict[str, Any]] = {}
+    rebutted: dict[int, list[dict[str, Any]]] = {}
+    for r in handled:
+        if r["action"] == "rebut":
+            rebutted.setdefault(r["sentence"], []).append(r)
+        else:
+            changed[r["sentence"]] = r
+            rebutted.pop(r["sentence"], None)
+    return [*changed.values(), *(r for rs in rebutted.values() for r in rs)]
 
 
 def review(
@@ -321,7 +327,8 @@ def review(
     """审一轮。messages：审核的对话，最后一条是这一轮的要求。
 
     返回 {issues, sentences, failed}；同一句的几条意见合成一条。
-    rebuttals：上次审完以后主模型不同意的意见，正在等审核模型重新判断。
+    rebuttals：上次审完以后主模型不同意的意见，正在等审核模型重新判断。它仍然认为有错的，
+    把主模型的理由也附上；这一轮没审成的，留着下一轮再判断，不退给主模型。
     unhandled：主模型没有处理的意见。这次没人再提，也不能算通过，接着要它处理；
     同一句又有了新意见的，合在一起，不能只留新的。
     failed：审核模型没有给出能用的结果（包括连不上），只有程序核对的意见，初稿照样交付。
@@ -337,24 +344,25 @@ def review(
             raise
         log.warning("审核模型连不上，这一轮只核对数字：%s", exc)
         reply = None
-    if reply is None:
-        found = [*unhandled, *rebuttals, *found]  # 反驳还没有人判断过，不能当成谈拢了
-    else:
-        found = [*unhandled, *found]
+    found = [*unhandled, *found]
+    if reply is not None:
         found += [{"by": "model", **issue.model_dump()} for issue in reply.issues
                   if issue.sentence in by_no]
-    answers = {r["sentence"]: r["reason"] for r in rebuttals}
     merged: dict[int, dict[str, Any]] = {}
     for issue in found:
         no = issue["sentence"]
         same = merged.get(no)
         if same is None:
             merged[no] = {**issue, "section": by_no[no]["section"], "text": by_no[no]["text"]}
-            if no in answers:  # 到最后也没谈拢的话，请用户确认时两边的说法都要有
-                merged[no]["answer"] = answers[no]
-        elif issue["problem"] not in same["problem"]:  # 程序每一轮都会报同样的数字问题
-            same["problem"] += f"；{issue['problem']}"
+        else:
+            if issue["problem"] not in same["problem"].split("；"):  # 程序每一轮都会报同样的问题
+                same["problem"] += f"；{issue['problem']}"
             same["basis"] = sorted({*same["basis"], *issue["basis"]})
+    for r in rebuttals:  # 到最后也没谈拢的话，请用户确认时两边的说法都要有
+        if issue := merged.get(r["sentence"]):
+            # 同一句可能又有了别的问题，写明这个理由回应的是哪一条
+            about = "" if r["problem"] == issue["problem"] else f"（回应的是“{r['problem']}”）"
+            issue["answer"] = r["reason"] + about
     return {"issues": [merged[no] for no in sorted(merged)], "sentences": len(sentences),
             "failed": reply is None}
 

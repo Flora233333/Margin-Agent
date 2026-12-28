@@ -17,6 +17,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from ..budget import OutOfBudget
 from ..compose import TABLE_RULE
 from ..llm import ChatModel
 from ..retrieval import Corpus, HybridRetriever
@@ -120,7 +121,10 @@ def make_plan(llm: ChatModel, corpus: Corpus, question: str, doc_ids: list[str])
 
     模型的回复不能用时退回默认清单，文档选搜索结果的第一份，用户可以在确认时改；subject 是 None。
     """
-    reply = ask_json(llm, _opening(corpus, question, doc_ids), MAX_TOKENS, PlanReply)
+    try:
+        reply = ask_json(llm, _opening(corpus, question, doc_ids), MAX_TOKENS, PlanReply)
+    except OutOfBudget:  # 第一次问到一半断了，剩下的额度不够再问一次
+        reply = None
     chosen = doc_ids[:1]
     names = list(DEFAULT_ITEMS)
     own: list[OwnItem] = []

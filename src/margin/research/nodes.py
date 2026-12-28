@@ -2,7 +2,7 @@
 
     plan → confirm（停下等用户）→ prepare → 每项一个 search_item（最多同时 3 个）→ collect
          → write → review
-    review → 没有问题：finish
+    review → 没有问题：finish；没审成、又有反驳等着判断：直接再审一轮
            → 有问题：reply（主模型逐条处理）→ review，最多打回两次。
              reply 里要求补查的，先派 search_item，查完再回到 reply
 
@@ -246,8 +246,7 @@ class ResearchNodes:
         results, _ = self._numbered(state)
         summary = summarize(state["items"], results)
         sentences = reviewing.current_sentences(state["draft"], handled)
-        news = reviewing.news_of(handled[state["handled_seen"]:])
-        rebuttals = [r for r in news if r["action"] == "rebut"]
+        news, rebuttals = self._news(state), self.waiting(state)
         if state["review_chat"]:
             chat = [*state["review_chat"], reviewing.again_request(
                 news, new_evidence_text(state["items"], results[state["results_seen"]:]))]
@@ -266,6 +265,13 @@ class ResearchNodes:
             return done
         return {**done, "review_chat": [*chat, reviewing.review_reply(found["issues"])],
                 "handled_seen": len(handled), "results_seen": len(results)}
+
+    def _news(self, state: ResearchState) -> list[dict[str, Any]]:
+        return reviewing.news_of(state["handled"][state["handled_seen"]:])
+
+    def waiting(self, state: ResearchState) -> list[dict[str, Any]]:
+        """主模型不同意、还没有人判断过的意见。审核成功一次就清空了。"""
+        return [r for r in self._news(state) if r["action"] == "rebut"]
 
     def reply(self, state: ResearchState) -> ResearchState:
         """主模型逐条处理意见。要求补查的留到补查以后再处理一次，其他的现在就改。"""
@@ -287,9 +293,7 @@ class ResearchNodes:
         done = [{"issue": no, "action": r["action"], "text": r["new_text"],
                  "question": r.get("question"), "reason": r["reason"]}
                 for no, r in enumerate(replies, 1) if r["action"] != "none"]
-        # 上一轮没审成、退回来的反驳不算：它还在 handled 里等着判断，再记一份就重了
-        unhandled = [r for issue, r in zip(issues, replies, strict=True)
-                     if r["action"] == "none" and issue.get("action") != "rebut"]
+        unhandled = [r for r in replies if r["action"] == "none"]
         if back_from_search:  # 这次只处理了要补查的那几条，补查之前留下的接着留
             unhandled += state["unhandled"]
         return {
@@ -330,11 +334,13 @@ class ResearchNodes:
             return {"final": final, "written": {"error": state["error"]}}
         text = drop_invalid(reviewing.current_text(state["draft"], state["handled"]),
                             len(citations))
+        # 最后一轮也没审成的，还没人判断过的反驳不能当成谈拢了
+        unjudged = [{**r, "answer": r["reason"]} for r in self.waiting(state)]
         return {"final": final, "written": {
             "text": text,
             "citations": sorted({int(no) for no in CITE.findall(text)}),
             "unverified": [],
-            "to_confirm": reviewing.to_confirm(text, summary, state["issues"]),
+            "to_confirm": reviewing.to_confirm(text, summary, state["issues"] + unjudged),
             "review": {"rounds": state["reviews"],
                        "changed": sum(r["action"] != "rebut" for r in state["handled"]),
                        "failed": state["review_failed"]},

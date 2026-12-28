@@ -111,24 +111,26 @@ def test_comments_stay_on_their_sentence_after_others_are_split_or_deleted():
         (4, "偿债能力", "又改了一次。", None)]
 
 
-def test_new_problem_does_not_push_out_an_unsettled_one():
-    """审核连不上的那一轮，程序又报了这句的数字：以前没谈拢的口径问题还要留着，数字问题也不重复写。"""
-    class Broken:
-        def complete(self, *_args, **_kwargs):
-            return LLMResponse(content="？", reasoning=None, tool_calls=[], usage={})
-
-    sentences = split_sentences("2024 年度营业收入为 99 万元[1]。")
-    [number] = check_numbers(sentences, ITEMS)
-    rebuttal = handled(1, "rebut", problem=f"{number['problem']}；口径写错了", basis=[1])
-    [issue] = review(Broken(), [], sentences, ITEMS, [rebuttal], [])["issues"]
-    assert (issue["problem"], issue["answer"]) == (rebuttal["problem"], "有依据")
-
-
-def test_reviewer_is_told_about_a_rewrite_even_if_a_later_comment_was_rebutted():
-    """改写以后那一轮没审成，后来又反驳了程序的意见：不能只说反驳，审核模型会以为这句没动过。"""
-    done = [handled(1, "rebut"), handled(1, "rewrite", "新写法。"), handled(1, "rebut"),
+def test_reviewer_is_told_everything_it_missed_while_it_was_down():
+    """中间有一轮没审成。改写过的要说，不然它以为这句没动过；没人判断过的反驳一条都不能少。"""
+    done = [handled(1, "rebut"), handled(1, "rewrite", "新写法。"),
+            handled(1, "rebut", problem="甲"), handled(1, "rebut", problem="乙"),
             handled(2, "rebut"), handled(2, "delete")]
-    assert news_of(done) == [done[1], done[4], done[2]]
+    assert news_of(done) == [done[1], done[5], done[2], done[3]]
+
+
+def test_two_wrong_numbers_in_one_split_sentence_are_both_reported():
+    """两句都错，后一条的说明正好是前一条的一部分：不能当成同一个问题去掉。"""
+    class Silent:
+        def complete(self, *_args, **_kwargs):
+            return LLMResponse(content='{"issues": []}', reasoning=None, tool_calls=[], usage={})
+
+    text = "2024 年度营业收入为 110 万元[1]。2024 年度净亏损 10 万元[2]。"
+    sentences = [{"no": 1, "section": "", "text": text}]
+    [issue] = review(Silent(), [], sentences, ITEMS, [handled(1, "rebut", problem="期间")],
+                     [])["issues"]
+    assert issue["problem"].startswith("110万元") and "；10万元" in issue["problem"]
+    assert (issue["basis"], issue["answer"]) == ([1, 2], "有依据（回应的是“期间”）")
 
 
 def test_each_half_of_a_split_sentence_needs_its_own_citation():

@@ -37,8 +37,13 @@ def build_research_graph(
         return "reply" if "draft" in state else "write"
 
     def after_review(state: ResearchState) -> str:
-        # 打回过两次，再审还有意见的，不再改了，交给用户确认
-        return "reply" if state["issues"] and state["reviews"] <= MAX_SEND_BACK else "finish"
+        if state["reviews"] > MAX_SEND_BACK:  # 打回过两次，再审还有意见的，不再改了，交给用户确认
+            return "finish"
+        if state["issues"]:
+            return "reply"
+        # 这一轮没审成，主模型的反驳还没人判断。不能退给主模型：两个模型常是同一个服务，
+        # 审核连不上时它多半也连不上，写好的初稿就交付不了了
+        return "review" if nodes.waiting(state) else "finish"
 
     graph = StateGraph(ResearchState)
     graph.add_node("plan", nodes.plan)
@@ -60,7 +65,7 @@ def build_research_graph(
     graph.add_conditional_edges("collect", after_search, ["write", "reply"])
     graph.add_conditional_edges("write", lambda state: "finish" if state["error"] else "review",
                                 ["review", "finish"])
-    graph.add_conditional_edges("review", after_review, ["reply", "finish"])
+    graph.add_conditional_edges("review", after_review, ["reply", "review", "finish"])
     graph.add_conditional_edges("reply", lambda state: search(nodes.requested_jobs(state))
                                 or "review", ["search_item", "review"])
     graph.add_edge("finish", END)

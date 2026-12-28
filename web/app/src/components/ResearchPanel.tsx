@@ -267,7 +267,7 @@ function describeItem(progress: ItemProgress | undefined, active: boolean): stri
   if (progress.running) {
     return !active ? '没有查完' : progress.round === 2 ? '按审核意见补查' : '正在查'
   }
-  const found = `${progress.evidence} 条证据`
+  const found = `${progress.evidence} 条证据${progress.recheckStopped ? '，按审核意见补查时没有查完' : ''}`
   if (progress.violation && progress.missing.length > 0) { // 没查完的不能说成没找到
     return `${found}，${progress.violation === 'out_of_budget' ? '额度用完，' : ''}没有查完`
   }
