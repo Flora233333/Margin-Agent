@@ -261,8 +261,9 @@ def compose(llm: ChatModel, question: str, final: dict[str, Any], steps: list[St
         log.warning("撰写回答失败：%s", describe_error(exc))
         return {"error": describe_error(exc)}
     reply = response.content or ""
-    if not reply.strip():
-        # 思考型模型偶尔把 max_tokens 全用在思考上，正文是空的（finish_reason = length）
-        log.warning("撰写回答失败：模型没有输出正文（finish_reason=%s）", response.finish_reason)
-        return {"error": "empty_reply"}
+    if not reply.strip() or response.finish_reason == "length":
+        # 思考型模型偶尔把 max_tokens 用在思考上，正文是空的，或者写到一半就断了。半截的不如短答案
+        log.warning("撰写回答失败：没有写完（正文 %s 字，finish_reason=%s）",
+                    len(reply), response.finish_reason)
+        return {"error": "unfinished_reply"}
     return check(reply, question, final, citations, computations)

@@ -43,7 +43,8 @@ def build_llm(settings: Settings, model: str, replica: int = 0) -> OpenAICompati
     if urls:
         return OpenAICompatibleClient(urls[replica % len(urls)], model, extra_body=LOCAL_SAMPLING)
     return OpenAICompatibleClient(
-        settings.llm_base_url, model, settings.llm_api_key.get_secret_value(), parallel_tools=True
+        settings.llm_base_url, model, settings.llm_api_key.get_secret_value(), parallel_tools=True,
+        extra_body={"reasoning_effort": settings.llm_reasoning_effort},
     )
 
 

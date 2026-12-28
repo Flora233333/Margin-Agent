@@ -105,14 +105,14 @@ def test_stream_that_runs_past_total_timeout_is_aborted():
 
 
 def two_replica_settings() -> Settings:
-    return Settings(_env_file=None, llm_base_url="http://gateway/v1",
+    return Settings(_env_file=None, llm_reasoning_effort="low", llm_base_url="http://gateway/v1",
                     alias_path="a", database_url="postgresql://x",
                     local_models={"C2": ["http://gpu0/v1", "http://gpu1/v1"]})
 
 
 def test_self_trained_model_spreads_over_replicas_with_training_sampling():
     """自训模型：两个副本分到两张卡；请求按训练时的参数发（温度 0.6、开思考、单次 5000 token），
-    不然测到的不是训练出来的行为。不在表里的模型照旧走网关，不带这些参数。"""
+    不然测到的不是训练出来的行为。不在表里的模型照旧走网关，不带这些参数，只带设置里的思考强度。"""
     settings = two_replica_settings()
     sent = []
 
@@ -134,6 +134,8 @@ def test_self_trained_model_spreads_over_replicas_with_training_sampling():
         assert body["max_tokens"] == 5000
         assert body["chat_template_kwargs"] == {"enable_thinking": True}
     assert "temperature" not in sent[2][1] and sent[2][1]["max_tokens"] == 8192
+    assert sent[2][1]["reasoning_effort"] == "low"
+    assert "reasoning_effort" not in sent[0][1]
 
 
 def test_worker_keeps_one_client_per_replica(monkeypatch):

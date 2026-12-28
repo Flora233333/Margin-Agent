@@ -13,7 +13,7 @@ from .skill import system_prompt
 
 log = logging.getLogger(__name__)
 
-MAX_TOKENS = 8000  # 思考 + 1500 字以内的正文
+MAX_TOKENS = 16_000  # 思考 + 1500 字以内的正文；8000 时真跑有一份写到一半就用完了
 
 
 def number_citations(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -97,15 +97,18 @@ def write_draft(
         if kind == "content":
             on_text(text)
 
-    for _ in range(2):  # 思考型模型偶尔把长度全用在思考上，正文是空的：再试一次
+    # 思考型模型偶尔把长度用在思考上，正文是空的，或者写到一半就断了：再试一次。
+    # 写的时候页面只显示写了多少字，重写时字数会接着往上加，写完就换成正式的初稿
+    for _ in range(2):
         try:
             response = llm.complete(messages, MAX_TOKENS, on_delta=forward)
         except OutOfBudget as exc:
             return {"error": exc.error_code}
         text = response.content or ""
-        if text.strip():
+        if text.strip() and response.finish_reason != "length":
             break
-        log.warning("写初稿时模型没有输出正文（finish_reason=%s）", response.finish_reason)
+        log.warning("初稿没有写完（正文 %s 字，finish_reason=%s）",
+                    len(text), response.finish_reason)
     else:
-        return {"error": "empty_reply"}
+        return {"error": "unfinished_reply"}
     return {"text": drop_invalid(text, len(citations)).strip()}

@@ -4,10 +4,11 @@
 import pytest
 from research_script import CASH, DOC, RATIOS, corpus, fact
 
+from margin.llm import LLMResponse
 from margin.research.evidence import EvidenceReply, check_reply, materials_of
 from margin.research.plan import confirmed_items
 from margin.research.skill import CHECKLIST, Subject
-from margin.research.write import number_citations
+from margin.research.write import number_citations, write_draft
 
 ITEM = {"no": 1, "name": "偿债能力", "question": "？", "report_lines": True,
         "metrics": ["2025 年 6 月末的资产负债率（合并口径）", "2025 年 6 月末的流动比率"]}
@@ -183,3 +184,18 @@ def test_every_checklist_item_becomes_a_complete_question():
         assert "甲公司" in item["question"] and "{" not in item["question"]
         assert 1 <= len(item["metrics"]) <= 4
     assert items[-2]["question"] == "根据甲公司的募集说明书：应收账款账面价值是多少？"
+
+
+@pytest.mark.parametrize(("replies", "expected"), [
+    ([("## 盈利能力\n收入为 2", "length"), ("完整的初稿。", "stop")], {"text": "完整的初稿。"}),
+    ([("## 盈利能力\n收入为 2", "length"), ("", "length")], {"error": "unfinished_reply"}),
+])
+def test_half_written_draft_is_never_delivered(replies, expected):
+    """长度上限用完时，正文会断在半句话上。真跑时有一份这样的初稿少了五节，照样交付了。"""
+    class Model:
+        def complete(self, *_args, **_kwargs):
+            text, reason = replies.pop(0)
+            return LLMResponse(content=text, reasoning=None, tool_calls=[], usage={},
+                               finish_reason=reason)
+
+    assert write_draft(Model(), "问题", "甲公司", [], [], lambda _: None) == expected
