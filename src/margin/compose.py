@@ -2,10 +2,11 @@
 
 Harness 交出的只是短答案（例如 1204.63），页面要的是设计稿那样的回答：
 一句话结论 + 每个事实后面跟着 [n] 的段落 + 可选的“口径说明”。
-同一个模型、一份独立的提示词（prompts/compose.txt），一次不带工具的调用，流式推给前端。
-
-输入（实验 E2 的“输入 a”）：问题、提交结果、编号好的引用原文（带前后文）、计算、最新的工作笔记。
-不给每一步的思考：E2 里那样输入多 4 倍，回答里的数字反而更容易出错。
+由同一个模型写，流式推给前端。有两种写法：
+    - 通用大模型接着查资料的对话写（prompts/answer.txt）：读过的原文、前几轮的完整回答都在前面，
+      最后只加写作要求、编号好的引用和计算。前缀和上一次请求一样，输入大多能命中缓存；
+    - 自训小模型另开一次对话（prompts/compose.txt）：它只训练过查资料、交短答案。输入是
+      实验 E2 的“输入 a”：问题、提交结果、引用原文（带前后文）、计算、最新的工作笔记。
 
 模型写完后由代码校验，再写库：
     - 不存在的 [n] 删掉（只留下右侧真有那张卡片的编号）；
@@ -40,7 +41,9 @@ from .semaphore import SlotWaitCancelled
 
 log = logging.getLogger(__name__)
 
-PROMPT = (Path(__file__).parent / "prompts" / "compose.txt").read_text(encoding="utf-8")
+_PROMPTS = Path(__file__).parent / "prompts"
+PROMPT = (_PROMPTS / "compose.txt").read_text(encoding="utf-8")
+ANSWER_REQUEST = (_PROMPTS / "answer.txt").read_text(encoding="utf-8")
 # 思考 + 300 字以内的回答。原来是 4000，“帮我看看这家公司的风险”这类没有唯一答案的问题
 # 想得久，会把它全用在思考上、写不出正文
 MAX_TOKENS = 8000
@@ -53,6 +56,7 @@ NUMBER = re.compile(
     r"(?<![\d.])([−–－-]?(?:\d{1,3}(?:[,，]\d{3})+|\d+)(?:\.\d+)?)"
     r"\s*(亿元|百万元|万元|千元|元|[%％‰年月日])?"
 )
+POINTS = re.compile(r"\s*个?百分点")
 ISO_DATE = re.compile(r"(\d{4})[-./](\d{1,2})[-./](\d{1,2})(?!\d)")
 # 用相对“元”的十进制位数换算，只有明确标注金额单位时才移动小数点。
 MONEY_PLACES = {"元": 0, "千元": 3, "万元": 4, "百万元": 6, "亿元": 8}
@@ -134,23 +138,28 @@ def latest_note(steps: list[Step]) -> str:
     return notes[-1] if notes else ""
 
 
+def _materials(citations: list[dict[str, Any]], computations: list[str]) -> str:
+    """编号好的引用和计算结果。"""
+    lines = ["引用："]
+    for c in citations:
+        section = f"（章节：{c['section']}）" if c["section"] else ""
+        lines.append(f"[{c['no']}] {c['doc_id']} · {c['block_id']}{section}："
+                     f"…{c['before']}【{c['match']}】{c['after']}…")
+    if not citations:
+        lines.append("（无）")
+    return "\n".join([*lines, "", "计算：", *(computations or ["（无）"])])
+
+
 def render(question: str, final: dict[str, Any], citations: list[dict[str, Any]],
            computations: list[str], note: str) -> str:
-    """证据写成给模型看的文字（和实验 E2 的格式相同）。"""
+    """自训模型另开对话写回答时的输入（和实验 E2 的格式相同）。"""
     if final["name"] == "escalate":
         submitted = f"放弃作答（escalate）：{final['reason_code']}，{final['detail']}"
     else:
         submitted = "、".join(final["submitted"])
-    parts = [f"问题：{question}", f"提交结果：{submitted}", "", "引用："]
-    for c in citations:
-        section = f"（章节：{c['section']}）" if c["section"] else ""
-        parts.append(f"[{c['no']}] {c['doc_id']} · {c['block_id']}{section}："
-                     f"…{c['before']}【{c['match']}】{c['after']}…")
-    if not citations:
-        parts.append("（无）")
-    parts += ["", "计算：", *computations] if computations else ["", "计算：", "（无）"]
-    parts += ["", f"工作笔记（模型自己写的中间记录，不是证据）：{note or '（无）'}"]
-    return "\n".join(parts)
+    return "\n".join([
+        f"问题：{question}", f"提交结果：{submitted}", "", _materials(citations, computations), "",
+        f"工作笔记（模型自己写的中间记录，不是证据）：{note or '（无）'}"])
 
 
 def plain_number(number: str) -> str:
@@ -214,9 +223,12 @@ def check(text: str, question: str, final: dict[str, Any], citations: list[dict[
     # 留下一个 31，回答里编出来的“31 亿元”也会当成有出处
     grounded = _grounded_numbers([plain_dates(source) for source in sources])
     unverified = set()
-    for raw, unit in NUMBER.findall(plain_dates(CITE.sub("", text))):
-        plain = plain_number(raw)
+    answer = plain_dates(CITE.sub("", text))
+    for match in NUMBER.finditer(answer):
+        plain, unit = plain_number(match[1]), match[2] or ""
         value = Decimal(plain)
+        if POINTS.match(answer, match.end()):  # 表里的变动一列常写“0.34%”，指的就是 0.34 个百分点
+            unit = "%"
         # 表格和计算结果常没有单位，只允许原数值直接核对。
         if (value, unit.replace("％", "%")) not in grounded and (value, "") not in grounded:
             unverified.add(plain)
@@ -229,24 +241,38 @@ def check(text: str, question: str, final: dict[str, Any], citations: list[dict[
 
 def compose(llm: ChatModel, question: str, final: dict[str, Any], steps: list[Step],
             corpus: Corpus, on_text: Callable[[str], None] | None = None,
-            earlier: str = "") -> dict[str, Any]:
+            dialogue: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None,
+            ) -> dict[str, Any]:
     """写回答。on_text：正文片段一到就回调（worker 用它把片段推给前端逐字显示）。
 
-    earlier：追问时，前几轮的问题和结论。只给模型看，核对数字时不算出处：
-    上一轮说的“合并收入 80 亿元”，不能给这一轮的“母公司收入 80 亿元”作证。
+    dialogue：（到交卷为止的整个对话，工具说明）。传了就接着它写，不传就另开一次对话。
+    核对数字时只认这一轮的引用和计算，前面几轮的不算出处：上一轮说的“合并收入 80 亿元”，
+    不能给这一轮的“母公司收入 80 亿元”作证。
     """
     citations = citations_of(steps, corpus)
     computations = computations_of(steps)
-    asked = f"{question}\n\n{earlier}" if earlier else question
-    content = render(asked, final, citations, computations, latest_note(steps))
-    messages = [{"role": "system", "content": PROMPT}, {"role": "user", "content": content}]
 
     def forward(kind: str, text: str) -> None:
         if kind == "content" and on_text is not None:  # 思考片段不推：页面只显示回答正文
             on_text(text)
 
     try:
-        response = llm.complete(messages, MAX_TOKENS, on_delta=forward)
+        if dialogue is not None:
+            messages, schemas = dialogue
+            request = {"role": "user", "content":
+                       f"{ANSWER_REQUEST}\n{_materials(citations, computations)}"}
+            # 工具说明排在对话最前面，少了它前面的缓存全部作废。实测 DeepSeek 收到 none 就会去掉它，
+            # 所以先用 auto、靠提示词说明不要再查；还想调用工具的，才用 none 再问一次
+            for tool_choice in ("auto", "none"):
+                response = llm.chat([*messages, request], schemas, MAX_TOKENS, tool_choice,
+                                    on_delta=forward)
+                if not response.tool_calls:
+                    break
+        else:
+            content = render(question, final, citations, computations, latest_note(steps))
+            response = llm.complete([{"role": "system", "content": PROMPT},
+                                     {"role": "user", "content": content}],
+                                    MAX_TOKENS, on_delta=forward)
     except (
         LeaseLost,
         AttemptDeadlineExceeded,

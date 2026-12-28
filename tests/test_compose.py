@@ -1,6 +1,6 @@
 """撰写回答的代码校验：模型写的回答进库之前要过这一关。"""
 
-from fakes import FakeLLM
+from fakes import FakeLLM, call, say
 
 from margin.compose import check, citations_of, compose
 from margin.harness import Step
@@ -26,10 +26,25 @@ def test_unknown_refs_are_removed_and_unsourced_numbers_flagged():
 def test_numbers_from_the_previous_round_are_not_evidence():
     """上一轮答了合并收入 80 亿元，追问母公司的，模型又写 80 亿元、没有引用：要标成没核实。"""
     llm = FakeLLM([], compose="母公司营业收入为 80 亿元。")
-    written = compose(llm, "那母公司呢？", FINAL, [], Corpus([]),
-                      earlier="这是追问。\n问：合并营业收入？\n答：80 亿元。")
-    assert "80 亿元" in llm.last_input
+    before = [{"role": "user", "content": "合并营业收入？"},
+              {"role": "assistant", "content": "80 亿元。"}]
+    written = compose(llm, "那母公司呢？", FINAL, [], Corpus([]), dialogue=(before, []))
+    assert llm.last_messages[:2] == before
     assert written["unverified"] == ["80"]
+
+
+def test_model_that_still_wants_to_search_is_asked_once_more():
+    """该写回答了它又调用工具：正文是空的，不能就这样退回短答案。"""
+    replies = [call("search_docs", query="再查查"), say("营业收入为 80 亿元。")]
+    asked = []
+
+    class Model:
+        def chat(self, _messages, _tools, _max_tokens, tool_choice, on_delta):
+            asked.append(tool_choice)
+            return replies.pop(0)
+
+    written = compose(Model(), "营业收入？", FINAL, [], Corpus([]), dialogue=([], []))
+    assert (written["text"], asked) == ("营业收入为 80 亿元。", ["auto", "none"])
 
 
 def test_cited_table_row_comes_with_its_header_and_section():
@@ -86,7 +101,7 @@ def test_number_check_only_converts_between_compatible_units():
     source = "营收12.5亿元，利润12万元，毛利率3.5%，表内金额 | 87654 |"
     text = "营收12500亿元，利润12亿元，毛利率3.5亿元，表内金额8.77亿元。"
     assert check(text, source, FINAL, [], [])["unverified"] == ["12", "12500", "3.5", "8.77"]
-    correct = "营收125000万元，利润120000元，毛利率3.50％。"
+    correct = "营收125000万元，利润120000元，毛利率3.50％，提高3.5个百分点。"
     assert check(correct, source, FINAL, [], [])["unverified"] == []
 
 

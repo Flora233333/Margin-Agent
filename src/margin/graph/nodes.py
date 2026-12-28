@@ -221,8 +221,11 @@ class EpisodeNodes:
             if self.on_delta is not None:
                 self.on_delta(state["turn"] + 1, "answer", text, 0)
 
+        # 自训模型只训练过查资料，不能接着同一个对话写成段的回答
+        own_dialogue = state["harness_version"] in ONE_TOOL_PER_TURN
         with llm_call_scope("compose"):
             written = compose(self.llm, self.task["question"],
                               state["final"], self.ordered_steps(), self.registry.ctx.corpus,
-                              on_text=on_text, earlier=self.history.earlier())
+                              on_text=on_text, dialogue=None if own_dialogue else (
+                                  state["messages"], self.registry.schemas))
         return {"written": written}

@@ -18,7 +18,6 @@ from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
 from .budget import estimate_tokens
-from .compose import CITE
 from .harness.state import EpisodeState
 from .models import Attempt, Run
 
@@ -44,23 +43,6 @@ class History:
         return {**self.episode, "citations": [], "citation_reminded": False,
                 "reminded": [], "note": None,
                 "note_revision": 0, "note_allowed": False, "terminal": None, "final_answers": []}
-
-    def earlier(self) -> str:
-        """写回答的模型看不到前几轮，把前面的问题和结论也告诉它，否则不知道“那母公司呢”在问什么。
-
-        只给每轮回答的第一段（一句话结论）。只给问题不给结论时，它会猜前面答的是多少，
-        真跑时写过“和前面的合并数相同”。引用编号去掉：那是上一轮的编号，和这一轮的对不上。
-        """
-        if not self.rounds:
-            return ""
-        rounds = "\n".join(
-            f"问：{messages[0]['content']}\n答：{CITE.sub('', _first_paragraph(messages[-1]))}"
-            for messages in self.rounds)
-        return f"这是追问。同一个对话里前面问过（只用来看懂问题，里面的数字不是证据）：\n{rounds}"
-
-
-def _first_paragraph(message: Message) -> str:
-    return message["content"].split("\n\n")[0]
 
 
 def trim(rounds: list[list[Message]], limit: int = MAX_HISTORY_TOKENS) -> list[list[Message]]:

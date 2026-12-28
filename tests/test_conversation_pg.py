@@ -59,7 +59,11 @@ def test_follow_up_carries_the_whole_context_and_can_cite_what_was_read_before(d
     assert messages[1]["content"] == "甲公司2023年营业收入是多少？"
     assert (messages[-2]["content"], messages[-1]["content"]) == (
         "营业收入为120.50亿元[1]。", "净利润呢？")
-    assert "甲公司2023年营业收入是多少？" in llm.last_input  # 写回答的模型也知道在问哪家公司
+    # 写回答接在同一个对话后面：查资料时看过的都在，只多了交卷的结果和最后的写作要求
+    writing = llm.last_messages
+    assert writing[:len(messages)] == messages
+    assert [m["role"] for m in writing[len(messages):]] == ["assistant", "tool"] * 2 + ["user"]
+    assert "[1] jia_2023 · jia_2023_b0001" in writing[-1]["content"]
 
     detail = runs.get_run(db, OWNER, second)
     assert detail["title"] == "甲公司 2023 年营业收入"

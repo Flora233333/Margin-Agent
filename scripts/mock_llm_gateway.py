@@ -421,7 +421,9 @@ def create_server(
             body = self._read_json()
             model = str(body.get("model") or "DeepSeek")
             messages = body.get("messages") or []
-            has_tools = bool(body.get("tools"))
+            # 写回答也带着工具说明，要看最后一条是不是写作要求（prompts/answer.txt）
+            writing = str(messages[-1].get("content") or "").startswith("资料查完了")
+            has_tools = bool(body.get("tools")) and not writing
             is_stream = bool(body.get("stream"))
             purpose = "harness" if has_tools else ("compose" if is_stream else "understand")
             harness_step = _infer_harness_step(messages) if purpose == "harness" else None

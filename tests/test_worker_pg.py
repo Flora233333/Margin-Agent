@@ -279,8 +279,9 @@ def test_written_answer_is_checked_then_stored(db, load, live_redis):
 
     execute(db, load, lambda model: llm, live_redis, 1, "worker-a")
 
-    assert "[2] jia_2023 · jia_2023_b0001（章节：第三节 管理层讨论与分析）：…" in llm.last_input
-    assert "[3]" not in llm.last_input
+    told = llm.last_messages[1]["content"]
+    assert "[2] jia_2023 · jia_2023_b0001（章节：第三节 管理层讨论与分析）：…" in told
+    assert "[3]" not in told
     written = runs.get_run(db, OWNER, run_id)["attempts"][0]["final"]["written"]
     assert written == {"text": "年报披露营业收入120.5亿元[1]，同比增长12.4%[2]。",
                        "citations": [1, 2], "unverified": []}
@@ -739,7 +740,7 @@ def test_worker_killed_after_step_3_is_taken_over_with_continuous_steps_and_cita
     assert (detail["status"], attempt["status"]) == ("completed", "completed")
     assert [s["step_no"] for s in attempt["steps"]] == [0, 1, 2, 3, 4, 5, 6]
     assert attempt["final"]["written"]["citations"] == [1, 2]
-    assert "[1]" in llm_b.last_input and "[2]" in llm_b.last_input
+    assert all(no in llm_b.last_messages[1]["content"] for no in ("[1]", "[2]"))
 
     events, _ = runs.events_after(db, OWNER, run_id, 0)
     started_epochs = [e.payload["epoch"] for e in events if e.type == "attempt_started"]
