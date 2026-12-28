@@ -16,6 +16,7 @@ function makeCall(overrides: Partial<LLMCallOut> = {}): LLMCallOut {
     id: 1,
     item_no: 0,
     lease_epoch: 1,
+    taken_over: false,
     purpose: 'harness',
     step_no: 0,
     turn_retry: 0,
@@ -67,7 +68,7 @@ describe('CallLedger Token 汇总', () => {
 })
 
 describe('CallLedger 单行格式化', () => {
-  test('阶段名称与单轮重做、HTTP 退避重试、重新领取的角标对齐后端字段', () => {
+  test('阶段名称与单轮重做、HTTP 退避重试、中断后接手的角标对齐后端字段', () => {
     expect(formatCallStage(makeCall({ purpose: 'understand', step_no: null }))).toEqual({
       label: '理解题目',
       badges: [],
@@ -84,11 +85,17 @@ describe('CallLedger 单行格式化', () => {
           turn_retry: 1,
           http_retry: 2,
           lease_epoch: 2,
+          taken_over: true,
         }),
       ),
     ).toEqual({
       label: '第 3 轮',
-      badges: ['单轮重做', '重试 #2', '重新领取后'],
+      badges: ['单轮重做', '重试 #2', '中断后接着跑'],
+    })
+    // 深度调研确认清单后正常地再领一次，不是中断
+    expect(formatCallStage(makeCall({ item_no: 1, lease_epoch: 2 }))).toEqual({
+      label: '第 1 项 · 第 0 轮',
+      badges: [],
     })
   })
 

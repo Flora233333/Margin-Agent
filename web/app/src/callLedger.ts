@@ -117,9 +117,9 @@ export function formatCallStage(
   if (call.http_retry > 0) {
     badges.push(`重试 #${call.http_retry}`)
   }
-  if (call.lease_epoch > 1) {
-    // 不说“接管”：用户确认清单后也会重新领取。不写第几次：Worker 主动交出执行权时编号会多加 1
-    badges.push('重新领取后')
+  if (call.taken_over) {
+    // 不能看 lease_epoch 是不是大于 1：用户确认清单后会正常地再领一次，编号也会加 1
+    badges.push('中断后接着跑')
   }
   return { label, badges }
 }

@@ -692,6 +692,14 @@ def get_run(
                     }
                 )
 
+        # 哪几次领取是中断后接手的。用户确认清单后也会再领一次，那是正常的，不算。
+        # 旧记录没有 is_takeover，看不出来，当作不是
+        taken_over = {
+            (e["attempt_id"], e["epoch"])
+            for e in session.scalars(select(Event.payload).where(
+                Event.run_id == run_id, Event.type == "attempt_started"))
+            if e.get("is_takeover")
+        }
         calls_by_attempt: dict[int, list[dict[str, Any]]] = defaultdict(list)
         if attempt_ids:
             calls = session.execute(
@@ -705,6 +713,7 @@ def get_run(
                         "id": c.id,
                         "item_no": c.item_no,
                         "lease_epoch": c.lease_epoch,
+                        "taken_over": (c.attempt_id, c.lease_epoch) in taken_over,
                         "purpose": c.purpose,
                         "step_no": c.step_no,
                         "turn_retry": c.turn_retry,

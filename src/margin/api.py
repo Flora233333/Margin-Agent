@@ -318,6 +318,7 @@ class LLMCallOut(BaseModel):
     id: int
     item_no: int
     lease_epoch: int
+    taken_over: bool  # 上一个 Worker 中断了，由这次领取接着跑的
     purpose: str
     step_no: int | None
     turn_retry: int

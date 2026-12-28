@@ -59,6 +59,7 @@ export interface LLMCallOut {
   id: number
   item_no: number
   lease_epoch: number
+  taken_over: boolean // 上一个 Worker 中断了，由这次领取接着跑的
   purpose: string
   step_no: number | null
   turn_retry: number

@@ -325,14 +325,29 @@ def test_idempotency_checks_model_and_get_run_orders_calls_counts_takeovers_and_
         )
     second_lease = lease.claim(db, 1, "worker-b")
     assert second_lease is not None and second_lease.epoch == 2
+    lease.record_llm_call(db, second_lease, LLMCallRecord(
+            purpose="harness",
+            step_no=1,
+            turn_retry=0,
+            http_retry=0,
+            model="DeepSeek",
+            started_at=t_late + timedelta(seconds=200),
+            wait_ms=0,
+            first_token_ms=30,
+            duration_ms=400,
+            prompt_tokens=300,
+            completion_tokens=20,
+            status="ok",
+        ))
     assert runs.cancel_run(db, OWNER, run_id) == ("cancelled", True)
 
     slim = runs.get_run(db, OWNER, run_id, include_steps=False)["attempts"][0]
     assert slim["steps"] == []
     assert slim["created_at"] is not None
     assert slim["takeover_count"] == 1
-    assert [c["purpose"] for c in slim["llm_calls"]] == ["harness", "understand"]
+    assert [(c["purpose"], c["taken_over"]) for c in slim["llm_calls"]] == [
+        ("harness", False), ("understand", False), ("harness", True)]
 
     full = runs.get_run(db, OWNER, run_id, include_steps=True)["attempts"][0]
     assert len(full["steps"]) == 1
-    assert len(full["llm_calls"]) == 2
+    assert len(full["llm_calls"]) == 3
