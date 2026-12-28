@@ -1,13 +1,17 @@
-"""列清单：找出要查的文档，决定查哪几项。清单存进 runs.checklist，等用户确认（或修改）。
+"""列清单：找出要查的文档，决定查哪几项，认出公司和报告期。
 
-确认以后再认公司和报告期，只看选定的那几份：列清单时一次看 8 份候选，会把别家的报告期安过来
-（鼎捷数智的 1-6 月认成了另一份的 1-9 月，后面每一项都查不到）。
+存进 runs.checklist，等用户确认（或修改）。
+
+这几件事一次问完。以前认报告期要单独再问一次：一次看 8 份候选，曾经把别家的 1-9 月安到鼎捷数智头上。
+后来给每份候选都附上了报告期的定义和表格里的期间，合在一起问了 66 次（13 家公司），没有再认错。
 """
 
 from __future__ import annotations
 
+import json
 import re
 from collections import Counter
+from dataclasses import asdict
 from itertools import pairwise
 from typing import Any
 
@@ -16,7 +20,16 @@ from pydantic import BaseModel, Field
 from ..compose import TABLE_RULE
 from ..llm import ChatModel
 from ..retrieval import Corpus, HybridRetriever
-from .skill import DEFAULT_ITEMS, TEMPLATE, Subject, ask_json, unknown_subject
+from .skill import (
+    DEFAULT_ITEMS,
+    RULES,
+    TEMPLATE,
+    Message,
+    Subject,
+    ask_json,
+    next_request,
+    unknown_subject,
+)
 
 MAX_CANDIDATES = 8
 MAX_OWN_ITEMS = 2
@@ -43,19 +56,21 @@ class OwnItem(BaseModel):
     metrics: list[str] = Field(min_length=1, max_length=4)
 
 
-class PlanReply(BaseModel):
-    title: str = Field(min_length=1, max_length=40)
-    documents: list[int]
-    optional: list[str] = []
-    own: list[OwnItem] = []
-
-
 class SubjectReply(BaseModel):
+    """调研的是哪家公司、看哪几个期间。"""
+
     company: str = Field(min_length=1)
     doc_type: str = Field(min_length=1)
     period: str = Field(min_length=1)
     period_end: str = Field(min_length=1)
     last_year: int
+
+
+class PlanReply(SubjectReply):
+    title: str = Field(min_length=1, max_length=40)
+    documents: list[int]
+    optional: list[str] = []
+    own: list[OwnItem] = []
 
 
 def candidates(
@@ -96,13 +111,18 @@ def _table_periods(blocks: list[dict[str, Any]]) -> list[str]:
     return [period for period, _ in counts.most_common(6)]
 
 
+def _opening(corpus: Corpus, asked: str, doc_ids: list[str]) -> list[Message]:
+    """主模型这个对话的开头：总规则、列清单的要求和候选文档。"""
+    return [{"role": "system", "content": RULES},
+            next_request("plan", f"用户的要求：{asked}\n\n{_describe(corpus, doc_ids)}")]
+
+
 def make_plan(llm: ChatModel, corpus: Corpus, question: str, doc_ids: list[str]) -> dict[str, Any]:
     """列出清单。返回存进 runs.checklist 的内容，外加 title。
 
-    模型的回复不能用时退回默认清单，文档选搜索结果的第一份，用户可以在确认时改。
+    模型的回复不能用时退回默认清单，文档选搜索结果的第一份，用户可以在确认时改；subject 是 None。
     """
-    reply = ask_json(llm, "plan", f"用户的要求：{question}\n\n{_describe(corpus, doc_ids)}",
-                     MAX_TOKENS, PlanReply)
+    reply = ask_json(llm, _opening(corpus, question, doc_ids), MAX_TOKENS, PlanReply)
     chosen = doc_ids[:1]
     names = list(DEFAULT_ITEMS)
     own: list[OwnItem] = []
@@ -117,6 +137,7 @@ def make_plan(llm: ChatModel, corpus: Corpus, question: str, doc_ids: list[str])
         "proposed": [{"name": name} for name in names] + [item.model_dump() for item in own],
         "documents": [_reference(corpus, doc_id) for doc_id in chosen],
         "candidates": [_reference(corpus, doc_id) for doc_id in doc_ids],
+        "subject": reply and reply.model_dump(include=set(Subject.__dataclass_fields__)),
     }
 
 
@@ -125,14 +146,41 @@ def _reference(corpus: Corpus, doc_id: str) -> dict[str, Any]:
 
 
 def subject_of(
-    llm: ChatModel, corpus: Corpus, question: str, doc_ids: list[str]
+    llm: ChatModel, corpus: Corpus, question: str, doc_ids: list[str], checklist: dict[str, Any]
 ) -> Subject:
-    """用户选定的这些文档是哪家公司的、报告期是什么。"""
-    reply = ask_json(llm, "subject", f"用户的要求：{question}\n\n{_describe(corpus, doc_ids)}",
-                     MAX_TOKENS, SubjectReply)
-    if reply is None:
-        return unknown_subject([corpus.name_of(doc_id) for doc_id in doc_ids])
-    return Subject(**reply.model_dump())
+    """要调研的公司和报告期。列清单时已经认过，直接用。
+
+    用户换了文档，或者当时没认出来（包括以前列的、没有这一项的清单），拿选定的这几份重新问一次，
+    只取公司和报告期，清单还是用户确认的那份。
+    """
+    known = checklist.get("subject")
+    chosen = {corpus.document_ids[doc_id] for doc_id in doc_ids}
+    if known is None or chosen != {document["id"] for document in checklist["documents"]}:
+        asked = (f"{question}\n（用户后来选定了下面这些文档，不用再挑，全部选上；"
+                 "公司和期间按它们填，和上面说的公司不一样时以文档为准。）")
+        reply = ask_json(llm, _opening(corpus, asked, doc_ids), MAX_TOKENS, SubjectReply)
+        if reply is None:
+            return unknown_subject([corpus.name_of(doc_id) for doc_id in doc_ids])
+        known = reply.model_dump()
+    return Subject(**known)
+
+
+def conversation(
+    corpus: Corpus, question: str, doc_ids: list[str], checklist: dict[str, Any], subject: Subject
+) -> list[Message]:
+    """确认以后，主模型的对话从这里接着往下说：它列清单时看到的和答的，加上用户最后确认的结果。
+
+    按确认的内容重新拼，不用当时的原文：没选中的候选去掉，用户改过的以改后的为准；
+    重新生成和换 Worker 接着跑时，拼出来的也一样。
+    """
+    own = {item["name"]: item["question"] for item in checklist["proposed"] if "question" in item}
+    # 自己加的项把问题也写上：名字可能只是问题的前 30 个字
+    items = [{"name": item["name"], "question": asked}
+             if (asked := item.get("question") or own.get(item["name"])) else item["name"]
+             for item in checklist["confirmed"]]
+    reply = {"documents": list(range(1, len(doc_ids) + 1)), "items": items, **asdict(subject)}
+    return [*_opening(corpus, question, doc_ids),
+            {"role": "assistant", "content": json.dumps(reply, ensure_ascii=False)}]
 
 
 def confirmed_items(checklist: dict[str, Any], subject: Subject) -> list[dict[str, Any]]:

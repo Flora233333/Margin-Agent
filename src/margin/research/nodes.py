@@ -7,7 +7,13 @@
              reply 里要求补查的，先派 search_item，查完再回到 reply
 
 search_item 里面是一张小图：子 Agent 查资料（和普通问答同样的节点），查完马上整理这一项的证据。
-子 Agent 用自训的检索模型，提示词、10 个工具、一轮一个工具都和训练时一样；其余几步用主模型。
+子 Agent 用自训的检索模型，提示词、10 个工具、一轮一个工具都和训练时一样。
+
+一共四种对话，互相看不到：
+    主模型    从头到尾一个对话：列清单、写初稿、处理审核意见（状态里的 chat）
+    子 Agent  每一项一个，只看得到自己那一项的问题
+    整理证据  每一项一次，读子 Agent 读过的原文。原文长，几项又同时进行，不放进主模型的对话
+    审核      每一轮一次，只看初稿和证据
 """
 
 from __future__ import annotations
@@ -32,7 +38,8 @@ from ..retrieval import Corpus, HybridRetriever
 from . import plan as planning
 from . import review as reviewing
 from .evidence import extract, shown
-from .write import number_citations, summarize, write_draft
+from .skill import Message
+from .write import draft_request, number_citations, summarize, write_draft
 
 ASK_AGAIN = 4  # 补查时一次最多问几个指标（finalize 最多交 4 个答案）
 
@@ -42,6 +49,7 @@ class ResearchState(TypedDict, total=False):
 
     corpus: str  # 语料的标识，和普通问答的 corpus 一样用来发现文档换过版本
     company: str
+    chat: list[Message]  # 主模型的对话：列清单 → 写初稿 → 处理审核意见，每一步接着往下说
     items: list[dict[str, Any]]  # 每一项的编号、名字、问题、应该找到的指标
     # 每查完一项（或补查完一项）追加一条。几个子 Agent 同时写，所以用“追加”，不能整体覆盖
     results: Annotated[list[dict[str, Any]], add]
@@ -134,11 +142,14 @@ class ResearchNodes:
     def prepare(self, _state: ResearchState) -> ResearchState:
         """按用户最后确认的文档和清单，写出每个子 Agent 的问题。"""
         checklist = self.read_checklist()
+        doc_ids = list(self.retriever.doc_rows)
         # 不能记成 plan：确认以后预算已经换成正式的，plan 的调用不会往里退钱（budget.py）
         with llm_call_scope("subject"):
-            subject = planning.subject_of(self.main_llm, self.corpus, self.question,
-                                          list(self.retriever.doc_rows))
+            subject = planning.subject_of(self.main_llm, self.corpus, self.question, doc_ids,
+                                          checklist)
         return {"company": subject.company,
+                "chat": planning.conversation(self.corpus, self.question, doc_ids, checklist,
+                                              subject),
                 "items": planning.confirmed_items(checklist, subject)}
 
     def first_jobs(self, state: ResearchState) -> list[SearchJob]:
@@ -228,13 +239,15 @@ class ResearchNodes:
 
     def write(self, state: ResearchState) -> ResearchState:
         summary, citations = self._summary(state)
+        chat = [*state["chat"], draft_request(summary)]
         written = self._saved(step_no=1)
         if written is None:
             with llm_call_scope("write"):
-                written = write_draft(self.main_llm, self.question, state["company"], summary,
-                                      citations, self.on_text)
+                written = write_draft(self.main_llm, chat, citations, self.on_text)
             self._save("draft", {}, written, step_no=1)
-        return {"text": written.get("text", ""), "error": written.get("error"), "next_step": 2,
+        text = written.get("text", "")
+        return {"text": text, "error": written.get("error"), "next_step": 2,
+                "chat": [*chat, {"role": "assistant", "content": text}],
                 "reviews": 0, "review_failed": False, "changed": 0,
                 "issues": [], "rebuttals": [], "unhandled": [], "handled": []}
 
@@ -256,11 +269,13 @@ class ResearchNodes:
         step_no, issues = state["next_step"], state["issues"]
         searched = any(r["round"] == 2 for r in state["results"])  # 整个调研只补查一次
         back_from_search = any(issue.get("action") == "search" for issue in issues)
+        summary, _ = self._summary(state)
+        chat = [*state["chat"], reviewing.answer_request(state["chat"], state["text"], summary,
+                                                         issues, can_search=not searched)]
         saved = self._saved(step_no=step_no)
         if saved is None:
-            summary, _ = self._summary(state)
             with llm_call_scope("reply"):
-                answers = reviewing.answer(self.main_llm, state["text"], summary, issues,
+                answers = reviewing.answer(self.main_llm, chat, len(issues),
                                            can_search=not searched)
             saved = {"replies": [{**issue, **a, "text": issue["text"], "new_text": a.get("text")}
                                  for issue, a in zip(issues, answers, strict=True)]}
@@ -276,7 +291,12 @@ class ResearchNodes:
         if back_from_search:  # 这次只处理了要补查的那几条，补查之前留下的接着留
             rebuttals += state["rebuttals"]
             unhandled = unhandled + state["unhandled"]
+        done = [{"issue": no, "action": r["action"], "text": r["new_text"],
+                 "question": r.get("question"), "reason": r["reason"]}
+                for no, r in enumerate(saved["replies"], 1) if r["action"] != "none"]
         return {
+            "chat": [*chat, {"role": "assistant",
+                             "content": json.dumps({"replies": done}, ensure_ascii=False)}],
             "next_step": step_no + 1, "text": text, "rebuttals": rebuttals,
             # 前面的句子改长或删掉以后编号会变，没动过的那几句换成新的编号
             "issues": reviewing.renumber(by_action["search"], numbers),

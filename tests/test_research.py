@@ -198,4 +198,4 @@ def test_half_written_draft_is_never_delivered(replies, expected):
             return LLMResponse(content=text, reasoning=None, tool_calls=[], usage={},
                                finish_reason=reason)
 
-    assert write_draft(Model(), "问题", "甲公司", [], [], lambda _: None) == expected
+    assert write_draft(Model(), [], [], lambda _: None) == expected

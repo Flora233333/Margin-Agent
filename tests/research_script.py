@@ -11,7 +11,7 @@ from sqlalchemy import insert, select
 
 from margin.llm import LLMResponse
 from margin.models import Document
-from margin.research.skill import system_prompt
+from margin.research.skill import RULES, prompt
 from margin.retrieval import Corpus, HybridRetriever
 from margin.worker import execute
 
@@ -36,9 +36,9 @@ BLOCKS = [
       for n, body in ((3, "本公司、发行人指甲公司。"), (4, "保荐机构指乙证券。"))),
 ]
 ITEMS = [{"name": "偿债能力"}, {"name": "现金流"}]
-PLAN = {"title": "甲公司调研初稿", "documents": [1], "optional": [], "own": []}
-SUBJECT = {"company": "甲公司", "doc_type": "募集说明书", "period": "2025 年 1-6 月",
-           "period_end": "2025 年 6 月末", "last_year": 2024}
+PLAN = {"title": "甲公司调研初稿", "documents": [1], "optional": [], "own": [],
+        "company": "甲公司", "doc_type": "募集说明书", "period": "2025 年 1-6 月",
+        "period_end": "2025 年 6 月末", "last_year": 2024}
 
 
 def fact(source: int, metric_no: int | None, metric: str, value: str, unit: str | None,
@@ -76,6 +76,7 @@ class ResearchLLM:
         self.questions: list[str] = []
         self.completions: list[str] = []
         self.inputs: list[str] = []
+        self.dialogues: list[list[dict]] = []
 
     def chat(self, messages, _tools, _max_tokens, _tool_choice, on_delta=None) -> LLMResponse:
         question = messages[1]["content"]
@@ -95,9 +96,12 @@ class ResearchLLM:
         ][turn]
 
     def complete(self, messages, _max_tokens, on_delta=None) -> LLMResponse:
-        steps = ("plan", "subject", "evidence", "write", "review", "answer")
-        step = {system_prompt(name): name for name in steps}[messages[0]["content"]]
-        content = messages[1]["content"]
+        # 主模型的对话里，提示词写在最后一句的开头；单独开的对话写在系统提示词里
+        content = messages[-1]["content"]
+        told = content if messages[0]["content"] == RULES else messages[0]["content"]
+        [step] = [name for name in ("plan", "evidence", "write", "review", "answer")
+                  if prompt(name) in told]
+        self.dialogues.append(messages)
         self.completions.append(step)
         self.inputs.append(content)
         text = self.reply(step, content)
@@ -108,8 +112,6 @@ class ResearchLLM:
     def reply(self, step: str, content: str) -> str:
         if step == "plan":
             return json.dumps(PLAN)
-        if step == "subject":
-            return json.dumps(SUBJECT)
         if step == "write":
             return DRAFT
         if step == "review":

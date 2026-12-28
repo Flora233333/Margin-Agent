@@ -30,20 +30,32 @@ DEFAULT_ITEMS = [item["name"] for item in CHECKLIST if item["default"]]
 Reply = TypeVar("Reply", bound=BaseModel)
 
 
-def system_prompt(step: str) -> str:
-    """总规则 + 这一步的提示词（plan / subject / evidence / write）。"""
-    return f"{RULES}\n\n{(SKILL_DIR / f'{step}.md').read_text(encoding='utf-8').strip()}"
+Message = dict[str, Any]
+
+
+def prompt(step: str) -> str:
+    """这一步的提示词（plan / evidence / write / review / answer）。"""
+    return (SKILL_DIR / f"{step}.md").read_text(encoding="utf-8").strip()
+
+
+def separate(step: str, content: str) -> list[Message]:
+    """单独开一次对话，看不到主模型的对话。整理证据时几项同时进行，原文又长；审核要独立判断。"""
+    return [{"role": "system", "content": f"{RULES}\n\n{prompt(step)}"},
+            {"role": "user", "content": content}]
+
+
+def next_request(step: str, content: str) -> Message:
+    """主模型的对话里接着说的一句：列清单、写初稿、处理审核意见是同一个对话，前面做过什么它都看得到。"""
+    return {"role": "user", "content": f"{prompt(step)}\n\n{content}"}
 
 
 def ignore(_kind: str, _text: str) -> None:
     """收到片段什么也不做。传它是为了走流式：60 秒没有新内容就能发现接口卡住了。"""
 
 
-def ask_json(llm: ChatModel, step: str, content: str, max_tokens: int,
+def ask_json(llm: ChatModel, messages: list[Message], max_tokens: int,
              reply_type: type[Reply]) -> Reply | None:
     """请模型按 JSON 回答。格式不对就再问一次，还不对返回 None。"""
-    messages = [{"role": "system", "content": system_prompt(step)},
-                {"role": "user", "content": content}]
     for _ in range(2):
         text = llm.complete(messages, max_tokens, on_delta=ignore).content or ""
         # 模型偶尔会把 JSON 包在 ```json 代码块里，只取第一个 { 到最后一个 } 之间
@@ -51,7 +63,7 @@ def ask_json(llm: ChatModel, step: str, content: str, max_tokens: int,
         try:
             return reply_type.model_validate_json(match.group(0) if match else text)
         except ValidationError as exc:
-            log.warning("%s 这一步的回复不是要求的 JSON：%s", step, exc.errors(
+            log.warning("回复不是要求的 JSON（%s）：%s", reply_type.__name__, exc.errors(
                 include_url=False, include_input=False)[:3])
     return None
 

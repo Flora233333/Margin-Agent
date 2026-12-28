@@ -24,7 +24,7 @@ from ..harness.calc import compute
 from ..harness.citation import cuts_number, match_citation
 from ..llm import ChatModel
 from ..retrieval import Corpus
-from .skill import ask_json
+from .skill import ask_json, separate
 
 log = logging.getLogger(__name__)
 
@@ -390,7 +390,7 @@ def extract(
     if not materials:
         return nothing
     try:
-        reply = ask_json(llm, "evidence", _render(item, materials, corpus), MAX_TOKENS,
+        reply = ask_json(llm, separate("evidence", _render(item, materials, corpus)), MAX_TOKENS,
                          EvidenceReply)
     except OutOfBudget as exc:
         return {**nothing, "violation": exc.error_code}

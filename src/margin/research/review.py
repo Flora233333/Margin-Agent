@@ -6,7 +6,8 @@
     answer    主模型对每条意见选一种处理：改写这句、删掉这句、要求补查、反驳
 处理完再审一轮，因为改过的句子可能又有新问题。最多打回两次，还没谈拢的交给用户（待人工确认）。
 
-审核模型只看初稿和证据，看不到主模型的思考过程，免得被它带着走。
+审核模型单独开一次对话，只看初稿和证据，看不到主模型的对话，免得被它带着走。
+主模型在自己的对话里处理意见：前面的证据和它写的初稿都看得到。
 主模型被告知“意见可能有错”：不说的话它容易全部照改，把对的也改错。
 """
 
@@ -27,12 +28,12 @@ from ..compose import CITE, MONEY_PLACES, NUMBER, plain_dates, plain_number
 from ..harness.answers import round_half_up
 from ..llm import ChatModel, is_retryable_for_attempt
 from .evidence import ADJUSTED
-from .skill import ask_json
+from .skill import Message, ask_json, next_request, separate
 from .write import evidence_text
 
 log = logging.getLogger(__name__)
 
-MAX_TOKENS = 10_000  # 思考 + 意见，或者改写后的句子
+MAX_TOKENS = 16_000  # 思考 + 意见，或者改写后的句子；10,000 时真跑有一份两遍都用完，那一轮等于没审
 MAX_SEND_BACK = 2  # 最多打回几次
 
 # 一句话到句号为止，后面紧跟的引用编号也算这一句的
@@ -279,7 +280,7 @@ def review(
             f"- “{r['text']}”\n  意见：{r['problem']}\n  不同意的理由：{r['answer']}"
             for r in rebuttals)
     try:
-        reply = ask_json(llm, "review", content, MAX_TOKENS, ReviewReply)
+        reply = ask_json(llm, separate("review", content), MAX_TOKENS, ReviewReply)
     except OutOfBudget:
         reply = None
     except Exception as exc:
@@ -306,25 +307,34 @@ def review(
             "failed": reply is None}
 
 
-def answer(
-    llm: ChatModel, text: str, items: list[dict[str, Any]], issues: list[dict[str, Any]],
+def answer_request(
+    chat: list[Message], text: str, items: list[dict[str, Any]], issues: list[dict[str, Any]],
     *, can_search: bool,
-) -> list[dict[str, Any]]:
-    """请主模型逐条处理意见。返回和 issues 一一对应的处理；没处理的 action 是 none。"""
+) -> Message:
+    """接在主模型对话后面的一句：初稿现在的样子和审核意见。"""
     asked = "\n".join(
         f"意见 {no}（{'程序核对' if issue['by'] == 'program' else '审核模型'}）：第 "
         f"{issue['sentence']} 句“{issue['text']}”\n  问题：{issue['problem']}"
         + (f"\n  依据：{''.join(f'[{n}]' for n in issue['basis'])}" if issue["basis"] else "")
         for no, issue in enumerate(issues, 1))
     note = "" if can_search else "\n\n这一次不能再补查了，action 不能选 search。"
-    content = (f"全部证据：\n\n{evidence_text(items)}\n\n\n初稿：\n\n"
-               f"{_numbered(split_sentences(text))}\n\n\n审核意见：\n{asked}{note}")
+    evidence = evidence_text(items)
+    if any(evidence in message["content"] for message in chat):
+        evidence = "没有变，就是前面给过的那些。"
+    return next_request("answer", f"全部证据：\n\n{evidence}\n\n\n初稿：\n\n"
+                        f"{_numbered(split_sentences(text))}\n\n\n审核意见：\n{asked}{note}")
+
+
+def answer(
+    llm: ChatModel, messages: list[Message], count: int, *, can_search: bool
+) -> list[dict[str, Any]]:
+    """请主模型逐条处理意见。返回和 count 条意见一一对应的处理；没处理的 action 是 none。"""
     try:
-        reply = ask_json(llm, "answer", content, MAX_TOKENS, AnswerReply)
+        reply = ask_json(llm, messages, MAX_TOKENS, AnswerReply)
     except OutOfBudget:
         reply = None
     given = {handling.issue: handling for handling in reply.replies} if reply else {}
-    return [_usable(given.get(no), can_search) for no in range(1, len(issues) + 1)]
+    return [_usable(given.get(no), can_search) for no in range(1, count + 1)]
 
 
 def _usable(handling: Handling | None, can_search: bool) -> dict[str, Any]:

@@ -73,7 +73,11 @@ def test_confirmed_checklist_is_searched_topped_up_once_and_written(db, live_red
 
     confirm(db, run_id)
     second = run_worker(db, live_redis, semaphore=ModelSemaphore(live_redis, 5))
-    assert "plan" not in second.completions  # 确认以后不重新列清单
+    assert "plan" not in second.completions  # 确认以后不重新列清单，也不再问一遍公司和报告期
+    # 写初稿接在列清单的对话后面；整理证据和审核各开各的
+    assert [[m["role"] for m in d] for step, d in
+            zip(second.completions, second.dialogues, strict=True) if step != "evidence"] == [
+        ["system", "user", "assistant", "user"], ["system", "user"]]
     attempt, steps, progress = result_of(db, run_id)
     assert (attempt["status"], sorted(steps), sorted(progress)) == ("completed", STEPS, PROGRESS)
     assert attempt["final"]["written"]["text"] == DRAFT
@@ -162,11 +166,38 @@ def test_reviewed_draft_is_fixed_searched_again_and_disputes_go_to_the_user(db, 
     main = [(s["step_no"], s["tool_name"]) for s in attempt["steps"] if s["item_no"] == 0]
     assert main == list(enumerate(
         ["plan", "draft", "review", "reply", "reply", "review", "reply", "review"]))
+    # 处理意见接在写初稿的对话后面；补查带来新证据的那次，要把证据重新给一遍
+    answers = [d for step, d in zip(llm.completions, llm.dialogues, strict=True)
+               if step == "answer"]
+    assert [len(d) for d in answers] == [6, 8, 10]
+    assert [d[4]["content"] for d in answers] == [DRAFT] * 3
+    unchanged = ["没有变，就是前面给过的那些" in d[-1]["content"] for d in answers]
+    assert unchanged == [True, False, True]
     second_review = [content for content in llm.inputs if "要审核的初稿" in content][1]
     assert "不同意的理由：[2] 就是 1.70" in second_review
     with Session(db) as session:  # 追问“刚才那句为什么改了”要答得上来
         [messages] = session.get(Attempt, 1).context["rounds"]
     assert "意见：没写口径" in messages[2]["content"]
+
+
+def test_changed_documents_are_recognised_again(db, live_redis):
+    """列清单时认的是模型选的那份文档。用户确认时换了一份，还用原来的公司和报告期，每一项都会查错。"""
+    run_id = submit(db)
+    run_worker(db, live_redis)
+    with db.begin() as conn:  # 当时选的是另一份
+        conn.execute(text("""UPDATE runs SET checklist = checklist || '{"documents": [{"id": 999}],
+            "subject": {"company": "乙公司", "doc_type": "年报", "period": "2023 年度",
+                        "period_end": "2023 年末", "last_year": 2022}}'"""))
+    document = runs.get_run(db, OWNER, run_id)["checklist"]["candidates"][0]["id"]
+    runs.confirm_checklist(db, OWNER, run_id, 1, ITEMS, [document])
+
+    llm = run_worker(db, live_redis)
+    assert llm.completions[0] == "plan"
+    assert all("根据甲公司" in question for question in llm.questions)
+    assert result_of(db, run_id)[0]["final"]["company"] == "甲公司"
+    [writing] = [d for step, d in zip(llm.completions, llm.dialogues, strict=True)
+                 if step == "write"]
+    assert "乙公司" not in str(writing)
 
 
 class Forgetful(ResearchLLM):

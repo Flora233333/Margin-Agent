@@ -9,7 +9,7 @@ from typing import Any
 from ..budget import OutOfBudget
 from ..compose import drop_invalid
 from ..llm import ChatModel
-from .skill import system_prompt
+from .skill import Message, next_request
 
 log = logging.getLogger(__name__)
 
@@ -81,18 +81,18 @@ def evidence_text(summary: list[dict[str, Any]]) -> str:
     return "\n\n".join(parts)
 
 
+def draft_request(summary: list[dict[str, Any]]) -> Message:
+    return next_request("write", f"全部证据：\n\n{evidence_text(summary)}")
+
+
 def write_draft(
-    llm: ChatModel, question: str, company: str, summary: list[dict[str, Any]],
-    citations: list[dict[str, Any]], on_text: Callable[[str], None],
+    llm: ChatModel, messages: list[Message], citations: list[dict[str, Any]],
+    on_text: Callable[[str], None],
 ) -> dict[str, Any]:
-    """写初稿，返回 {text}。
+    """写初稿，返回 {text}。messages：主模型到这里为止的对话，最后一条是写初稿的要求和证据。
 
     写不出来返回 {error}：已经查到的证据照样交付，页面显示证据和“初稿没有写成”。
     """
-    content = (f"用户的要求：{question}\n公司：{company}\n\n全部证据：\n\n{evidence_text(summary)}")
-    messages = [{"role": "system", "content": system_prompt("write")},
-                {"role": "user", "content": content}]
-
     def forward(kind: str, text: str) -> None:
         if kind == "content":
             on_text(text)
